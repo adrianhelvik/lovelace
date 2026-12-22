@@ -5,9 +5,9 @@
 # ///
 """Export a self-contained listening and FFT comparison for physical takes.
 
-Pass completed imitate_voice.py or trace_voice.py fit directories. Open
-the output HTML locally to compare the reference, initial physical render,
-and full fit on each take's original timeline.
+Pass completed imitate_voice.py or trace_voice.py fit, sustain or listen
+directories. Open the output HTML locally to compare performances on
+each take's original timeline.
 """
 
 import argparse
@@ -63,8 +63,12 @@ def read_fit(folder):
     voice = metadata.get("reference_voice") if isinstance(metadata, dict) else None
     if not isinstance(voice, str) or not voice.strip():
         raise ValueError(f"{metrics} must name the reference voice")
+    if metadata.get("initialization") == "listen":
+        tracks = (("reference", "Reference"), ("physical", "Listener"))
+    else:
+        tracks = (("reference", "Reference"), ("start", "Initial"), ("physical", "Full fit"))
     stages = []
-    for key, label in (("reference", "Reference"), ("start", "Initial"), ("physical", "Full fit")):
+    for key, label in tracks:
         file = folder / f"{key}.wav"
         with sf.SoundFile(file) as audio:
             if audio.samplerate != RATE or audio.channels != 1:
@@ -90,7 +94,7 @@ def main(argv=None):
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("directories", metavar="FIT", nargs="+", type=Path,
-                        help="completed imitation fit directory from either script")
+                        help="completed imitation fit directory or listener take")
     parser.add_argument("--output", type=Path, required=True, help="new standalone HTML file")
     args = parser.parse_args(argv)
     try:

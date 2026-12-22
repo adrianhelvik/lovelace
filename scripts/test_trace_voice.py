@@ -121,6 +121,11 @@ class ExampleRenderer:
     def follow(self, reference, passes, *, timing, frication=False, aspirated_vowels=False, quiet_notes=False):
         return gestures((self.samples + HOP - 1) // HOP + 1)
 
+    def listen(self, reference, model, semitones):
+        rows = gestures((self.samples + HOP - 1) // HOP + 1)
+        rows[:, 25] *= 2 ** (semitones / 12)
+        return rows
+
     def render(self, controls):
         gains = np.repeat(controls[:, 31], HOP)[RESPONSE:RESPONSE + self.samples]
         return tone(duration=self.samples / RATE) * (.65 * gains)
@@ -174,6 +179,94 @@ class TraceTests(unittest.TestCase):
             curve.write_text(text)
             with self.subTest(text=text), self.assertRaises(ValueError):
                 trace.curve_values(curve, 12, 1400)
+
+    def test_listen_cli_defaults_to_the_reference_listener_and_heart(self):
+        source = self.folder / "input.wav"
+        destination = self.folder / "take"
+        with patch("trace_voice.listen", return_value={}) as listen, redirect_stdout(StringIO()):
+            trace.main(["listen", str(source), str(destination)])
+        listen.assert_called_once_with(
+            source, destination, Path("target/release/examples/voice_mirror"), trace.LISTENER_MODEL,
+            profile="af_heart", semitones=0.,
+        )
+
+    @patch("trace_voice.Renderer", ExampleRenderer)
+    def test_listen_publishes_self_contained_replay_and_provenance(self):
+        source = self.folder / "input.wav"
+        executable = self.folder / "voice_mirror"
+        model = self.folder / "listener.model"
+        executable.write_bytes(b"test voice executable")
+        model.write_bytes(b"test listener data")
+        waveform = tone(duration=.233)
+        sf.write(source, waveform, RATE, subtype="FLOAT")
+        for profile in ("af_heart", "am_michael"):
+            with self.subTest(profile=profile), redirect_stdout(StringIO()) as output:
+                destination = self.folder / profile / "take"
+                trace.main([
+                    "listen", str(source), str(destination), "--renderer", str(executable),
+                    "--model", str(model), "--profile", profile, "--semitones", "-3.5",
+                ])
+                report = json.loads(output.getvalue())
+                self.assertEqual(report, json.loads((destination / "metrics.json").read_text()))
+                self.assertEqual(report["initialization"], "listen")
+                self.assertEqual(report["semitones"], -3.5)
+                self.assertEqual(report["output_profile"], profile)
+                self.assertEqual(report["command"], [
+                    str(executable.resolve()), "--capture", "--listen", str(model.resolve()),
+                    "--profile", profile, "--semitones", "-3.5",
+                ])
+                files = {
+                    "source": source, "renderer": executable, "model": model,
+                    **{name: destination / name for name in ("motion.tsv", "physical.wav", "reference.wav")},
+                }
+                self.assertEqual(report["sha256"], {name: trace.digest(path) for name, path in files.items()})
+                replay = destination / "replay.wav"
+                trace.render(destination / "motion.tsv", replay, executable)
+                self.assertEqual(replay.read_bytes(), (destination / "physical.wav").read_bytes())
+                _, samples, body = read_motion(destination / "motion.tsv")
+                self.assertEqual((samples, body), (len(waveform), profile))
+
+    def test_listen_rejects_invalid_cli_options_and_source_without_publishing(self):
+        source = self.folder / "stereo.wav"
+        sf.write(source, np.column_stack((tone(), tone())), RATE, subtype="FLOAT")
+        executable = self.folder / "voice_mirror"
+        model = self.folder / "listener.model"
+        executable.touch()
+        model.touch()
+        destination = self.folder / "take"
+        argv = [
+            "listen", str(source), str(destination), "--renderer", str(executable), "--model", str(model),
+        ]
+        for flags, message in (
+            (["--profile", "af_nicole"], "invalid choice"),
+            (["--semitones", "nan"], "semitones must be finite"),
+            ([], "expected one mono voice"),
+        ):
+            with self.subTest(flags=flags), redirect_stderr(StringIO()) as stderr:
+                with self.assertRaises(SystemExit):
+                    trace.main([*argv, *flags])
+                self.assertIn(message, stderr.getvalue())
+                self.assertFalse(destination.exists())
+
+    @patch("trace_voice.Renderer", ExampleRenderer)
+    def test_listen_refuses_to_publish_when_the_recording_changes(self):
+        source = self.folder / "input.wav"
+        executable = self.folder / "voice_mirror"
+        model = self.folder / "listener.model"
+        destination = self.folder / "take"
+        sf.write(source, tone(), RATE, subtype="FLOAT")
+        executable.touch()
+        model.touch()
+        original = ExampleRenderer.listen
+
+        def changed_recording(body, wave, model, semitones):
+            sf.write(source, tone(hz=380.), RATE, subtype="FLOAT")
+            return original(body, wave, model, semitones)
+
+        with patch.object(ExampleRenderer, "listen", changed_recording):
+            with self.assertRaisesRegex(RuntimeError, "source changed"):
+                trace.listen(source, destination, executable, model)
+        self.assertFalse(destination.exists())
 
     @patch("trace_voice.Renderer", ExampleRenderer)
     def test_stream_has_no_model_input_and_can_seed_a_longer_fit(self):

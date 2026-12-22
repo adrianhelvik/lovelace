@@ -3,6 +3,7 @@
 import re
 import subprocess
 from dataclasses import dataclass
+from numbers import Real
 from operator import index
 from pathlib import Path
 
@@ -18,6 +19,7 @@ _TIMEOUT = 60
 MIN_SAMPLES = RATE // 20
 MAX_SAMPLES = RATE * 20
 PROFILES = ("af_heart", "af_bella", "am_michael", "af_nicole")
+LISTENER_PROFILES = ("af_heart", "am_michael")
 _CONTROLS = (
     *((f"oral_{i:02d}_mm2", 0, 2500) for i in range(22)),
     ("velum_mm2", 0, 400),
@@ -74,6 +76,18 @@ def _profile_name(profile: str | None) -> str | None:
     if profile is not None and (not isinstance(profile, str) or profile not in PROFILES):
         raise ValueError("unknown physical voice profile")
     return profile
+
+
+def _listen_args(profile: str | None, model: Path, semitones: float) -> list[str]:
+    if profile not in LISTENER_PROFILES:
+        raise ValueError("listener requires the af_heart or am_michael profile")
+    if (isinstance(semitones, (bool, np.bool_)) or not isinstance(semitones, Real)
+            or not -24. <= semitones <= 24.):
+        raise ValueError("semitones must be finite and from -24 to 24")
+    return [
+        "--capture", "--listen", str(Path(model)), "--profile", profile,
+        "--semitones", str(float(semitones)),
+    ]
 
 
 def _floats(values) -> tuple[np.ndarray, np.ndarray]:
@@ -156,6 +170,16 @@ class Renderer:
             (frames, _COLUMNS),
         )
         return _poses(output, self.samples, 2).astype(np.float32, copy=True)
+
+    def listen(self, wave, model: Path, semitones: float = 0.) -> np.ndarray:
+        """Capture aligned listener controls, including the final replay command."""
+        args = _listen_args(self.profile, model, semitones)
+        _, audio = _floats(wave)
+        if audio.shape != (self.samples,):
+            raise ValueError("listening needs one mono waveform of the configured sample count")
+        # The native stream drains its history at EOF, including partial hops.
+        rows = self._run(args, audio, (_hops(self.samples) + 1, _COLUMNS))
+        return _poses(rows, self.samples, 2).astype(np.float32, copy=True)
 
     def follow(self, wave, passes: int, *, timing="standard", frication=False,
                aspirated_vowels=False, quiet_notes=False) -> np.ndarray:

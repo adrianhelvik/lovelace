@@ -6,6 +6,10 @@
 //! physical gestures. An optional correction pass plays a few variations
 //! and estimates which small movement will bring the sound closer.
 //!
+//! Alternatively, [`MovementModel`] maps short windows of sound to physical
+//! targets with a trained controller. Both approaches use the same stream
+//! protocol and the same pressure-driven renderer.
+//!
 //! Each completed [`Frame`] contains both the movement and the aligned
 //! synthesized sound. The [`Renderer`] has no access to the microphone,
 //! a learned model or a recording. Pitch changes follow estimation.
@@ -36,6 +40,7 @@ mod controls;
 mod correction;
 mod frication;
 mod guide;
+mod listener;
 mod mixer;
 mod projection;
 mod renderer;
@@ -52,6 +57,7 @@ use std::{error::Error, fmt, sync::Arc};
 use tracker::Tracker;
 
 pub use super::tract::reflex::ReflexVibrato;
+pub use listener::MovementModel;
 pub use renderer::{Renderer, Target};
 
 const RATE: usize = super::SAMPLE_RATE as usize;
@@ -207,20 +213,23 @@ impl PreparedVoice {
             self.quiet_notes,
         );
         let delay = tracker.delay() + correction::delay(timing) * corrections + 1;
-        Ok(Revoicer {
+        let geometry = Geometry {
             tracker,
             correction: Correction::new(self.profile, corrections, timing, refine_frication)?,
-            renderer: Renderer::primed(self.profile)?,
-            delay,
             intervals: [0.0; tracker::HISTORY],
-            previous: None,
-            last_interval: 0.0,
             tick: 0,
-            accepted: 0,
-            previous_mic: refine_frication.then_some([0.0; HOP]),
-            emitted: 0,
-            closing: false,
-        })
+        };
+        let feedback = if refine_frication {
+            Feedback::Frication
+        } else {
+            Feedback::None
+        };
+        Revoicer::new(
+            Driver::Geometry(Box::new(geometry)),
+            self.profile,
+            delay,
+            feedback,
+        )
     }
 }
 
@@ -244,6 +253,8 @@ pub enum StreamError {
     Interval(f32),
     /// No input can be appended after starting to drain a take.
     Finished,
+    /// The learned controller produced an invalid intermediate result.
+    Controller,
     /// The simulator rejected a calculated target.
     Instrument(PhysicalControlError),
 }
@@ -257,6 +268,7 @@ impl fmt::Display for StreamError {
                 "expected a semitone interval from -24 to 24, got {value}"
             ),
             Self::Finished => f.write_str("the take is already ending"),
+            Self::Controller => f.write_str("invalid state in the movement model"),
             Self::Instrument(error) => error.fmt(f),
         }
     }
@@ -270,27 +282,82 @@ impl From<PhysicalControlError> for StreamError {
     }
 }
 
+struct Geometry {
+    tracker: Tracker,
+    correction: Correction,
+    intervals: [f32; tracker::HISTORY],
+    tick: usize,
+}
+
+impl Geometry {
+    fn push(
+        &mut self,
+        input: AudioHop,
+        semitones: f32,
+    ) -> Result<Option<(Target, f32, AudioHop)>, StreamError> {
+        self.intervals[self.tick % self.intervals.len()] = semitones;
+        self.tick += 1;
+        let Some(estimate) = self.tracker.push(input) else {
+            return Ok(None);
+        };
+        debug_assert_eq!(estimate.index + self.tracker.delay() + 1, self.tick);
+        let interval = self.intervals[estimate.index % self.intervals.len()];
+        Ok(self
+            .correction
+            .push(estimate.row, estimate.audio, interval)?)
+    }
+}
+
+enum Driver {
+    Geometry(Box<Geometry>),
+    Learned(Box<listener::Listener>),
+}
+
+enum Feedback {
+    None,
+    Frication,
+    Level(mixer::Level),
+}
+
 /// A bounded-history controller and its output instrument.
 ///
 /// Use one stream per independent performance. Pushing blocks needs no
 /// additional heap allocation. The algorithmic delay excludes input and
 /// output devices, queuing and the time needed to compute each block.
 pub struct Revoicer {
-    tracker: Tracker,
-    correction: Correction,
+    driver: Driver,
     renderer: Renderer,
     delay: usize,
-    intervals: [f32; tracker::HISTORY],
     previous: Option<(Target, AudioHop)>,
     last_interval: f32,
-    tick: usize,
     accepted: usize,
-    previous_mic: Option<AudioHop>,
+    feedback: Feedback,
+    mic_tail: [f32; RESPONSE],
     emitted: usize,
     closing: bool,
 }
 
 impl Revoicer {
+    fn new(
+        driver: Driver,
+        profile: Option<PhysicalProfile>,
+        delay: usize,
+        feedback: Feedback,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            driver,
+            renderer: Renderer::primed(profile)?,
+            delay,
+            previous: None,
+            last_interval: 0.0,
+            accepted: 0,
+            feedback,
+            mic_tail: [0.0; RESPONSE],
+            emitted: 0,
+            closing: false,
+        })
+    }
+
     /// Number of initial calls to [`Self::push`] that return no audio.
     /// The first frame is returned on the following call.
     pub fn delay_hops(&self) -> usize {
@@ -343,18 +410,11 @@ impl Revoicer {
     }
 
     fn advance(&mut self, input: AudioHop) -> Result<Option<Frame>, StreamError> {
-        let slot = self.tick % self.intervals.len();
-        self.intervals[slot] = self.last_interval;
-        self.tick += 1;
-        let Some(estimate) = self.tracker.push(input) else {
-            return Ok(None);
+        let decision = match &mut self.driver {
+            Driver::Geometry(path) => path.push(input, self.last_interval)?,
+            Driver::Learned(path) => path.push(input, self.last_interval)?,
         };
-        debug_assert_eq!(estimate.index + self.tracker.delay() + 1, self.tick);
-        let interval = self.intervals[estimate.index % self.intervals.len()];
-        let Some((mut target, shift, microphone)) =
-            self.correction
-                .push(estimate.row, estimate.audio, interval)?
-        else {
+        let Some((mut target, shift, microphone)) = decision else {
             return Ok(None);
         };
         // Retune only the final instrument. The corrective probes continue
@@ -367,21 +427,25 @@ impl Revoicer {
         }
         self.renderer.set_target(target)?;
         let mut raw = [0.0; HOP];
-        if let Some(previous) = &mut self.previous_mic {
-            // The voice takes RESPONSE samples to speak. Compare the raw
-            // hop with the same part of the input, before alignment below.
-            let mut aligned = [0.0; HOP];
-            aligned[..RESPONSE].copy_from_slice(&previous[HOP - RESPONSE..]);
-            aligned[RESPONSE..].copy_from_slice(&microphone[..HOP - RESPONSE]);
-            let presence = frication::ease(f64::from(target.jet.strength), 0.1, 0.55)
-                * (1.0 - frication::ease(f64::from(target.voice.adduction), 0.30, 0.68));
-            let level = frication::Rapid::measure(&aligned);
-            target.gains[1] = self
-                .renderer
-                .render_with_frication(&mut raw, level, presence);
-            *previous = microphone;
-        } else {
-            self.renderer.render(&mut raw);
+        // Compare the body to the same slice of microphone time before
+        // compensating for its acoustic response below.
+        let mut aligned = [0.0; HOP];
+        aligned[..RESPONSE].copy_from_slice(&self.mic_tail);
+        aligned[RESPONSE..].copy_from_slice(&microphone[..HOP - RESPONSE]);
+        self.mic_tail.copy_from_slice(&microphone[HOP - RESPONSE..]);
+        match &mut self.feedback {
+            Feedback::None => self.renderer.render(&mut raw),
+            Feedback::Frication => {
+                let presence = frication::ease(f64::from(target.jet.strength), 0.1, 0.55)
+                    * (1.0 - frication::ease(f64::from(target.voice.adduction), 0.30, 0.68));
+                let level = frication::Rapid::measure(&aligned);
+                target.gains[1] = self
+                    .renderer
+                    .render_with_frication(&mut raw, level, presence);
+            }
+            Feedback::Level(level) => {
+                target.gains = self.renderer.render_at_level(&mut raw, &aligned, level);
+            }
         }
 
         let Some((target, previous)) = self.previous.replace((target, raw)) else {

@@ -122,7 +122,7 @@ pub(super) fn capture(
 
 /// A bounded-delay stream returns aligned audio after filling its
 /// history. Drain it at EOF even for takes shorter than the lookahead.
-pub(super) fn geometry(
+pub(super) fn follow(
     mut input: impl Read,
     mut output: impl Write,
     mut stream: Revoicer,
@@ -332,48 +332,94 @@ mod tests {
         }
     }
 
+    fn movement_model() -> crate::renderer::MovementModel {
+        let bytes = include_bytes!("../../../../examples/voice/imitation/listener.model");
+        crate::renderer::MovementModel::decode(bytes).unwrap()
+    }
+
+    #[test]
+    fn learned_interval_follows_the_input_block_through_the_tail() {
+        use crate::renderer::StreamError;
+
+        let model = movement_model();
+        assert!(model.stream(PhysicalProfile::Bella).is_err());
+        let mut plain = model.stream(PhysicalProfile::Heart).unwrap();
+        let mut tuned = model.stream(PhysicalProfile::Heart).unwrap();
+        assert_eq!(tuned.delay_hops(), 4);
+        let mut bad = [0.0; HOP];
+        bad[43] = f32::NAN;
+        assert_eq!(tuned.push(&bad, 0.0), Err(StreamError::NonFinite(43)));
+        assert_eq!(
+            tuned.push(&[0.0; HOP], 25.0),
+            Err(StreamError::Interval(25.0))
+        );
+
+        let shifts: [f32; 8] = [-7., 1., 0., 3., 5., -12., 12., -4.];
+        for tick in 0..shifts.len() + tuned.delay_hops() {
+            let (a, b) = if let Some(&interval) = shifts.get(tick) {
+                let hop = std::array::from_fn(|i| 0.12 * (0.055 * (tick * HOP + i) as f32).sin());
+                (
+                    plain.push(&hop, 0.0).unwrap(),
+                    tuned.push(&hop, interval).unwrap(),
+                )
+            } else {
+                (plain.finish().unwrap(), tuned.finish().unwrap())
+            };
+            if tick < tuned.delay_hops() {
+                assert_eq!((a, b), (None, None));
+                continue;
+            }
+            let (a, b) = (a.unwrap(), b.unwrap());
+            let index = tick - tuned.delay_hops();
+            assert_eq!((a.index, b.index), (index, index));
+            let expected = a.target.voice.pitch_hz * (shifts[index] / 12.0).exp2();
+            assert_eq!(b.target.voice.pitch_hz, expected);
+            assert_eq!(a.target.voice.oral_areas_mm2, b.target.voice.oral_areas_mm2);
+        }
+        assert_eq!(tuned.finish().unwrap(), None);
+        assert!(tuned.trailing_target().is_some());
+        assert_eq!(tuned.push(&[0.0; HOP], 0.0), Err(StreamError::Finished));
+    }
+
+    #[test]
+    fn learned_capture_drains_partial_hops_and_replays_exactly() {
+        let model = movement_model();
+        for profile in [PhysicalProfile::Heart, PhysicalProfile::Michael] {
+            check_alignment(Some(profile), || model.stream(profile).unwrap());
+        }
+    }
+
     #[test]
     #[ignore = "plays the full posture bank, run in release mode"]
     fn geometry_drains_short_takes_and_replays_the_aligned_samples() {
-        use lovelace_vocal::synthesis::revoice::{PreparedVoice, RESPONSE};
+        let voice = crate::renderer::PreparedVoice::new(None).unwrap();
+        check_alignment(None, || voice.stream(1).unwrap());
+    }
 
-        let voice = PreparedVoice::new(None).unwrap();
+    fn check_alignment(profile: Option<PhysicalProfile>, make_stream: impl Fn() -> Revoicer) {
+        use crate::renderer::RESPONSE;
         let sound = microphone(39);
         for length in [0, 1, 3 * HOP + 11, 38 * HOP, 39 * HOP - 1] {
             let input = &sound[..length * 4];
             let mut live = Vec::new();
-            geometry(
-                chopped(input, 13),
-                &mut live,
-                voice.stream(1).unwrap(),
-                3.0,
-                false,
-            )
-            .unwrap();
+            follow(chopped(input, 13), &mut live, make_stream(), 3.0, false).unwrap();
             assert_eq!(live.len(), input.len());
 
             let mut motion = Vec::new();
-            geometry(
-                chopped(input, 29),
-                &mut motion,
-                voice.stream(1).unwrap(),
-                3.0,
-                true,
-            )
-            .unwrap();
+            follow(chopped(input, 29), &mut motion, make_stream(), 3.0, true).unwrap();
             if input.is_empty() {
                 assert!(motion.is_empty());
                 continue;
             }
             assert_eq!(motion.len(), (length.div_ceil(HOP) + 1) * 4 * COLUMNS);
             let mut wave = Vec::new();
-            replay(chopped(&motion, 31), &mut wave, None, None, false).unwrap();
+            replay(chopped(&motion, 31), &mut wave, profile, None, false).unwrap();
             assert_eq!(&wave[4 * RESPONSE..][..input.len()], live);
         }
 
         for invalid in [&sound[..3], &f32::NAN.to_le_bytes()] {
             let mut output = Vec::new();
-            assert!(geometry(invalid, &mut output, voice.stream(0).unwrap(), 0.0, false).is_err());
+            assert!(follow(invalid, &mut output, make_stream(), 0.0, false).is_err());
             assert!(output.is_empty());
         }
     }

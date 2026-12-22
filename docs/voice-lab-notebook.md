@@ -2528,3 +2528,132 @@ airway to ring down. All 38 development movements reproduced their
 waveforms exactly after saving and loading. The same check passed
 for the example after adding vibrato. I hear the question clearly
 and still hear a hard change of colour on the last sung syllable.
+
+## 22 December · A voice in four blocks
+
+Can the movement player follow a singer whose words and notes it has
+never seen? We kept the physical body and changed the input. The
+[listener](../crates/vocal/src/synthesis/revoice/listener.rs) hears
+40 ms and 12 ms Hann windows. The analysis uses up to 10 ms of sound
+after the movement time. Two temporal layers each add one 5 ms block
+of lookahead. Two more layers use only the past. A separate tracker
+compares repetitions in two frequency bands and follows competing
+pitch paths. Its decision fits inside the same delay. The first four
+120-sample blocks return no audio. The fifth returns block zero.
+
+The 647,156-byte checkpoint learned from the first 180 training scores
+rendered in both Kokoro profiles. The targets came from fitting the
+physical instrument to each performance. Some movements give similar
+sounds. To avoid insisting on a single reconstruction of the mouth, we
+also trained a forward predictor on measured responses to perturbed
+commands. During learning it estimates the acoustic consequences of
+the listener's choices. At performance time the pressure-driven
+instrument takes over.
+
+### What improved the words?
+
+In a preliminary split we reserved every ninth line starting with the
+third. With the same offline pitch track, fitting the movements alone
+gave 98 recognition edits on the 38 development takes. Including the
+predicted sound in training gave 34. The deployed controller used
+all 180 lines and short-context pitch. Its remaining level error was
+most apparent at changes of register.
+
+We compared measured input power to the predicted output of a copy
+of the mixer with the original gains. A shared trim preserves the
+relative strength of the two sources. A second preview checks peak
+headroom before committing the command. The physical voice advances
+once. All 38 live movements and 2,203,320 samples matched the research
+renderer exactly. Replaying the captures without the microphone or
+learned controller reproduced every sample too.
+
+| Same 38 development takes | Local shape error | Local level error | Samples at or above ±0.9999 | Word edits in 256 |
+| --- | ---: | ---: | ---: | ---: |
+| Original listener | 4.30 dB | 2.37 dB | 94 | 29 |
+| Peak protection alone | 4.30 dB | 2.36 dB | 0 | 29 |
+| Level and peak control | 4.29 dB | 1.62 dB | 0 | 28 |
+
+The guide itself incurred nine word edits. The listener had seven in
+speech, fourteen in song and seven in transitions. The room example
+[goes up a minor third](../examples/voice/imitation/room-listener.wav).
+The bends on “rise” survive. I still hear a hard edge on the long vowel
+and an abrupt vowel change at the end of “Did you hear it?”
+
+### Check the instrument on people
+
+On 22 full [vocadito](https://arxiv.org/abs/2110.05580) development
+recordings by 15 singers, the pitch detector found the annotated pitch
+within 50 cents on 95.2% of voiced frames at input. Heart and Michael
+gave 91.7% and 91.9% respectively. Heart up three semitones reached
+92.1% against the shifted annotations. On two passages each from
+20 [LibriSpeech](https://www.openslr.org/12/) development readers,
+the input incurred 15 edits in 651 words. Without level control the
+two replays incurred 159 and 175. With it the counts were 134 and 155.
+We retained measurements only for these human transfer trials.
+
+An instructive failure was emphasizing high frequencies before
+estimating pitch. This improved transposed singing to 94.7%, but
+recognition of unshifted speech deteriorated to 163 and 194 edits.
+Training the same controller on 270 lines gave 132 and 135 speech
+edits, while singing pitch agreement fell to 90.9% and 91.8%.
+We kept the 180-line controller for this release. These development
+comparisons have influenced design decisions. They cannot establish
+human listening quality or performance on unseen users.
+
+A release build on an Apple M4 allocated no heap memory in the measured
+stream after setup. Processing 18,361 consecutive blocks took 7.55 s
+for 91.8 s of input. Mean time was 0.41 ms and the 99th percentile
+was 0.88 ms. Ten measured calls exceeded 5 ms under competing load
+and the worst took 33 ms. A lower-priority run had 91 late calls.
+These are elapsed processing times on a busy host. Neither run used
+a microphone device, real-time thread or hardware output buffer.
+
+## 22 December · Which octave did the folds hear?
+
+On “gleam” in “Pink shells catch the gleam of sunrise,” the automatic
+reference itself chose about 330 Hz. The strongest spectral line was
+around 660 Hz. At three 80 ms slices the half-frequency component was
+33.5–36.8 dB below the peak. A longer repeat can win by a small margin
+on a nearly periodic waveform. A listener scored against just that
+reference can be rewarded for sounding an octave low.
+
+We replayed the movements while recording fold displacement, glottal
+flow and the final waveform. At 1.62 s the guide's dominant peak was
+659 Hz. The microphone controller requested 329 Hz. Displacement, flow
+and output each repeated near 329 Hz. In the separate score performance
+the folds followed the high note. The same error in a summary table
+can therefore describe two quite different events. Keep the written
+pitch, the estimated pitch of the guide, the actual command and the
+two mechanical traces separate.
+
+### Does a more complicated source help?
+
+[Zhang's reduced model](https://escholarship.org/uc/item/0tk993zm)
+and the [review of coupled vibration modes](https://doi.org/10.1098/rstb.2024.0018)
+suggest a tractable test. We gave the fold cover an additional
+longitudinal displacement, with opposite signs toward the two ends
+and zero weighted mean. We let local displacement and velocity affect
+gap, pressure work and collision at each of the three integration sites.
+Switching off participation recovered the original samples exactly.
+
+Moderate participation preserved all 10,994 supported development
+frames and barely changed the sustained spectral balance. With stronger
+coupling in a narrow high-pressure region at 620 Hz, a new interaction
+survived halving the simulation timestep. A neighboring apparent
+improvement proved sensitive to timestep even in the control. The mode
+shape, mass and coupling were hypotheses. We have no anatomical
+measurement for these two virtual voices. This experiment stays out
+of the player.
+
+A different test removed common changes in harmonic timing. It
+suppressed the deliberate frequency modulation in a calibration signal
+by 44–47 dB. Across 251 matched vowel windows, Kokoro still had about
+2.2 dB more energy close to harmonics in the 2.3–4.7 kHz band and
+5.3 dB more at 4.7–7.4 kHz. In the room-screened subset of a 165-note
+[VocalSet](https://zenodo.org/records/1203819) study, the median
+differences in upper harmonic amplitude and phase after common timing
+correction were about 3.5% and 2.6°. The physical singer gave 1.2%
+and 0.35°, close to the straighter human examples. Kokoro gave 6.6%
+and 5.6°. We need measurements across more matched vowels before
+setting a target. Simply adding vibrato cannot reproduce these
+differences between harmonics.

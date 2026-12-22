@@ -94,6 +94,21 @@ impl Renderer {
         self.mixer.mix(output, block, self.target_gains);
     }
 
+    /// Preview the two source gains before committing the state of the mixer.
+    /// The returned gains are part of the movement, so replay needs no input.
+    pub(super) fn render_at_level(
+        &mut self,
+        output: &mut AudioHop,
+        microphone: &AudioHop,
+        level: &mut super::mixer::Level,
+    ) -> [f32; 2] {
+        let mut sources = [[0.0; 2]; HOP];
+        self.voice.render_sources(&mut sources);
+        self.target_gains = level.choose(microphone, self.mixer, &sources, self.target_gains);
+        self.mixer.mix(output, &sources, self.target_gains);
+        self.target_gains
+    }
+
     pub(super) fn render_with_frication(
         &mut self,
         output: &mut AudioHop,

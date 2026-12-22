@@ -63,6 +63,14 @@ class VoiceSpectrumTests(unittest.TestCase):
             self.assertEqual([len(decode(track)) for track in take["tracks"]], [count] * 3)
             self.assertEqual(take["rms"], -23.)
 
+    def test_listener_compares_the_recording_with_a_single_physical_take(self):
+        folder = self.fit("room", "Guide")
+        receipt = {"reference_voice": "Guide", "initialization": "listen"}
+        (folder / "metrics.json").write_text(json.dumps(receipt), encoding="utf-8")
+        (folder / "start.wav").unlink()
+        take = read_fit(folder)
+        self.assertEqual([track["name"] for track in take["tracks"]], ["Reference", "Listener"])
+
     def test_shared_headroom_preserves_rms_match_and_wave_shape(self):
         sample = tone()
         peak = np.zeros(MIN_SAMPLES)

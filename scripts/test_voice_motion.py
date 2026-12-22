@@ -258,6 +258,41 @@ class TransportTests(unittest.TestCase):
         self.assertTrue(options["check"])
         self.assertGreater(options["timeout"], 0)
 
+    def test_listen_captures_unpadded_audio_and_one_final_replay_row(self):
+        audio = np.full(self.samples, .12, dtype="<f4")
+        frames = (self.samples + HOP - 1) // HOP + 1
+        with patch("voice_motion.subprocess.run") as run:
+            run.return_value.stdout = valid_poses(frames).astype("<f4").tobytes()
+            body = Renderer(Path("voice_mirror"), "am_michael", self.samples)
+            poses = body.listen(audio, Path("listener.model"), -2.5)
+            self.assertEqual(run.call_args.args[0][1:], [
+                "--capture", "--listen", "listener.model", "--profile", "am_michael",
+                "--semitones", "-2.5",
+            ])
+            self.assertEqual(run.call_args.kwargs["input"], audio.tobytes())
+            self.assertTrue(poses.flags.writeable)
+            np.testing.assert_array_equal(poses, valid_poses(frames))
+            for invalid in (b"", np.full((frames, 39), np.nan, dtype="<f4").tobytes()):
+                with self.subTest(size=len(invalid)), self.assertRaises(RuntimeError):
+                    run.return_value.stdout = invalid
+                    body.listen(audio, Path("listener.model"))
+
+    def test_listen_rejects_invalid_parameters_before_starting(self):
+        audio = np.zeros(self.samples, dtype=np.float32)
+        model = Path("listener.model")
+        body = self.make_renderer()
+        with patch("voice_motion.subprocess.run") as run:
+            for profile in (None, "af_bella", "af_nicole"):
+                with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, "profile"):
+                    Renderer(body.executable, profile, self.samples).listen(audio, model)
+            for interval in (True, -24.1, 24.1, np.nan, np.inf, "4"):
+                with self.subTest(interval=interval), self.assertRaisesRegex(ValueError, "semitones"):
+                    body.listen(audio, model, interval)
+            for wave in (audio[:-1], audio[:, None], np.full_like(audio, np.nan)):
+                with self.assertRaises(ValueError):
+                    body.listen(wave, model)
+            run.assert_not_called()
+
     def test_replay_batch_uses_one_call_and_trims_each_take(self):
         frames = 11
         poses = valid_poses(frames)

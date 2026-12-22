@@ -132,14 +132,14 @@ canvas { display: block; width: 100%; }
     </div>
     <button type="button" id="loop" aria-pressed="false" title="Repeat from the selected time for up to 0.75 seconds">Loop 0.75 s</button>
     <div class="flex" id="sourceGroup" role="group" aria-label="Listen to">
-      <button type="button" id="listenRef" aria-pressed="false"><span class="dot ref"></span>Kokoro</button>
+      <button type="button" id="listenRef" aria-pressed="false"><span class="dot ref"></span>Reference</button>
       <button type="button" id="listenFit" aria-pressed="true"><span class="dot fit"></span>Physical</button>
     </div>
   </div>
   <div id="error" role="alert"></div>
   <div id="scope">
     <div class="row line">
-      <strong>Kokoro</strong>
+      <strong>Reference</strong>
       <span class="mono flex">−88 <span class="gradient"></span>−19 dBFS</span>
     </div>
     <div class="plot">
@@ -170,7 +170,7 @@ canvas { display: block; width: 100%; }
     <span class="mono" id="readout"></span>
   </div>
   <div class="plot">
-    <canvas id="slice" aria-label="Spectrum at cursor, orange for Kokoro and mint for physical"></canvas>
+    <canvas id="slice" aria-label="Spectrum at cursor, orange for the reference and mint for the physical voice"></canvas>
     <span class="freq mono"><span>−10</span><span>−30</span><span>−50</span><span>−70</span><span>−90</span></span>
   </div>
   <div class="row mono axis" id="frequencyAxis"></div>
@@ -519,7 +519,7 @@ function selectTake() {
   element("stageName").textContent = take.tracks[stage].name;
   element("speaker").textContent = take.voice;
   element("footer").textContent = "Drag across the plots to move in time. Switch voices during playback. " +
-    "Hover over the FFT for Kokoro / physical levels. Matched to " + take.rms + " dBFS RMS per take. Difference shows smoothed power, capped at ±13 dB.";
+    "Hover over the FFT to compare the reference and physical levels. Matched to " + take.rms + " dBFS RMS per take. Difference shows smoothed power, capped at ±13 dB.";
   maps();
 }
 

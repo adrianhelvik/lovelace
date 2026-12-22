@@ -14,7 +14,7 @@ Choose the input that best describes the performance.
 | A score with learned movements | IPA, a continuous amount of singing and a choice of two voices | [Play a new line from IPA](#play-a-new-line-from-ipa) |
 | A saved performance | The score and a new posture every 5 ms, with optional transposition | [Imitate one take](#imitate-one-take) |
 | An unaccompanied recording | Editable movements every 5 ms, without a score or transcript | [Fit by ear](#fit-a-performance-from-sound-alone) |
-| A microphone | Live pitch shifting and physical gestures inferred from sound | [Follow without a model](#follow-a-microphone-without-a-model) |
+| A microphone | Live pitch shifting and physical gestures inferred from sound | [20 ms listener](#follow-a-voice-in-20-ms) or [physical search](#follow-a-microphone-without-a-model) |
 | A control stream | Pressure, fold posture, tube cross sections, velum and oral obstruction | [Change the sound in flight](#change-the-sound-in-flight) |
 
 All six compute the waveform locally. The voice pack is needed to
@@ -448,6 +448,88 @@ and prepares a bank of vowel postures before reading. The example
 streams raw samples through standard input and output. Device routing,
 latency compensation and mixing with the dry signal belong to the host.
 The follower handles vowels and pitch better than complete words.
+
+### Follow a voice in 20 ms
+
+Listen to the [guide](../examples/voice/imitation/continuum.wav), then
+[Michael three semitones higher](../examples/voice/imitation/room-listener.wav).
+Listen for the three notes in “rise” and the return to speech. Both files
+have 119,760 samples. Only the first is a Kokoro performance.
+
+For the second, a [small movement model](../examples/voice/imitation/listener.model)
+infers the airway shape, fold posture, pressure and turbulent source from
+sound. A separate tracker estimates pitch. The same physical instrument
+that plays a written score produces the new waveform. Every 5 ms it
+can save the 39 commands needed to replay that interval. There is no
+guide audio in the mix.
+
+To reproduce the example and compare the two waveforms locally, use
+a new output directory.
+
+```sh
+cargo build --release -p lovelace-vocal --example voice_mirror
+mirror=target/release/examples/voice_mirror
+uv run scripts/trace_voice.py listen examples/voice/imitation/continuum.wav room-live \
+  --renderer "$mirror" --profile am_michael --semitones 3
+uv run scripts/trace_voice.py render room-live/motion.tsv replay.wav --renderer "$mirror"
+uv run scripts/voice_spectrum.py room-live --output room-live.html
+```
+
+The file adapter accepts a single dry voice, 0.05 to 20 seconds, at
+8–192 kHz. It converts to 24 kHz and may raise a quiet input. It saves
+the analyzed recording in `reference.wav`, editable `motion.tsv`, the
+replayed `physical.wav` and the settings and hashes in `metrics.json`.
+Keep the directory local for a private recording. Replay alone needs
+just the motion file and the renderer. Run `listen` without the last two
+flags for Heart at the input pitch. The two profiles select the anatomy
+and movement style, with no requirement to identify the original singer.
+
+For a continuous stream, supply mono 24 kHz little-endian float32
+samples. This path keeps input gain fixed and clips finite samples to
+±1. At end of input it drains the last blocks and trims the last partial
+block to the original sample count.
+
+```sh
+"$mirror" --listen examples/voice/imitation/listener.model --profile af_heart \
+  --semitones 3 < input.f32le > output.f32le
+```
+
+For a host callback, decode [`MovementModel`](../crates/vocal/src/synthesis/revoice/listener.rs)
+and construct a stream **off the audio thread**. Share the model between
+streams. Pass each take to its own stream.
+
+```rust
+use lovelace_vocal::synthesis::{revoice::{AudioHop, MovementModel}, PhysicalProfile};
+
+let model = MovementModel::decode(&model_bytes)?;
+let mut stream = model.stream(PhysicalProfile::Heart)?;
+assert_eq!(stream.delay_hops(), 4);
+for (block, interval) in microphone {
+    let input: AudioHop = block;
+    if let Some(frame) = stream.push(&input, interval)? {
+        output(frame.index, frame.audio, frame.target);
+    }
+}
+while let Some(frame) = stream.finish()? {
+    output(frame.index, frame.audio, frame.target);
+}
+let tail = stream.trailing_target();
+```
+
+Each input is 120 samples. The fifth call returns the first aligned
+block. The interval may vary by block within ±24 semitones. The tracker
+listens at the input pitch. Moving the output too far can break a vowel
+or flip the folds into another register. To replay, append the trailing
+target from a nonempty take, start a `Renderer::primed` with the same
+profile and discard the initial 96 samples. Keep the original length.
+The stream handles this alignment for live sound.
+
+Allow extra time for audio devices, buffering and scheduling. The
+[measurements](voice-lab-notebook.md#22-december--a-voice-in-four-blocks)
+include late blocks on a busy machine. Compare with
+[physical posture search](#follow-a-microphone-without-a-model) if you
+want a controller with no learned parameters.
+
 
 ### Follow a microphone without a model
 

@@ -6,6 +6,7 @@
 """Turn an IPA score or a dry voice recording into editable physical movements.
 
 Score predicts movements from IPA and melody without a reference recording.
+Listen captures movements from mono audio with the live listener model.
 
 Fit can start with the movement observer, physical postures or the streaming controller.
 Sustain refines the held notes of a finished fit using its saved reference and motion.
@@ -34,11 +35,12 @@ from scipy.signal import resample_poly
 
 from voice_inversion import GAINS, PITCH, PITCH_TRACKS, Inversion
 from voice_motion import (
-    HOP, MAX_MOTION_BYTES, MAX_SAMPLES, MIN_SAMPLES, NAMES, PROFILES, RATE,
-    Renderer, _poses, decode_motion, encode_motion, read_motion,
+    HOP, LISTENER_PROFILES, MAX_MOTION_BYTES, MAX_SAMPLES, MIN_SAMPLES, NAMES, PROFILES, RATE,
+    Renderer, _listen_args, _poses, decode_motion, encode_motion, read_motion,
 )
 
 MODEL = Path(__file__).resolve().parents[1] / "examples/voice/imitation/two-voices.model"
+LISTENER_MODEL = MODEL.with_name("listener.model")
 MAX_ITERATIONS = 20
 MAX_JOBS = 4
 PITCH_TRACK_HELP = ("offline pitch analysis with masking checks for singing and additional "
@@ -170,8 +172,9 @@ def save_fit(folder, destination, renderer, controls, wave, metrics, inputs, has
     if not np.array_equal(np.asarray(replay, dtype=np.float32).view(np.uint32),
                           np.asarray(wave, dtype=np.float32).view(np.uint32)):
         raise RuntimeError("the saved movements did not reproduce the selected waveform")
-    if hashes != {name: digest(path) for name, path in inputs.items()}:
-        raise RuntimeError("the renderer or observer changed during fitting")
+    changed = [name for name, path in inputs.items() if hashes[name] != digest(path)]
+    if changed:
+        raise RuntimeError(f"{', '.join(changed)} changed while preparing the take")
     write_wave(folder / "physical.wav", wave)
     metrics["sha256"] = {**hashes, **{p.name: digest(p) for p in sorted(folder.iterdir())}}
     report = json.dumps(metrics, allow_nan=False, indent=2)
@@ -418,6 +421,36 @@ def score(source, destination, planner, renderer, *, profile="af_heart", intonat
         return save_fit(folder, destination, body, take.controls, wave, metrics, inputs, hashes)
 
 
+def listen(source, destination, executable, model=LISTENER_MODEL, *, profile="af_heart", semitones=0.):
+    """Capture an editable take from the live listener and verify its replay."""
+    if destination.exists() or destination.is_symlink():
+        raise ValueError(f"{destination} already exists")
+    model = Path(model).resolve()
+    command = _listen_args(profile, model, semitones)
+    inputs = {"source": source.resolve(), "renderer": Path(executable).resolve(), "model": model}
+    hashes = {name: digest(path) for name, path in inputs.items()}
+    reference, gain = load_audio(inputs["source"])
+    body = Renderer(inputs["renderer"], profile, len(reference))
+    controls = body.listen(reference, model, semitones)
+    wave = body.render(controls)
+    metrics = {
+        "reference_voice": source.stem or "Recording",
+        "rate": RATE,
+        "samples": body.samples,
+        "input_gain": gain,
+        "output_profile": profile,
+        "initialization": "listen",
+        "iterations": 0,
+        "semitones": float(semitones),
+        "command": [str(body.executable), *command],
+    }
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as stage:
+        folder = Path(stage)
+        write_wave(folder / "reference.wav", reference)
+        return save_fit(folder, destination, body, controls, wave, metrics, inputs, hashes)
+
+
 def render(motion, destination, executable, *, transpose=0., curve=None, profile=None):
     """The gesture file is the sole source of the replayed performance."""
     if destination.exists() or destination.is_symlink():
@@ -561,6 +594,15 @@ def main(argv=None):
     timing.add_argument("--timing", type=Path, help="one positive sample count per phone")
     timing.add_argument("--native-time", action="store_true", help="keep all native phone lengths")
 
+    listening = commands.add_parser("listen", help="capture and replay the live listener's physical movements")
+    listening.add_argument("source", type=Path, help="mono WAV, 0.05 to 20 seconds")
+    listening.add_argument("directory", type=Path, help="new directory for reference, motion and replay")
+    listening.add_argument("--renderer", type=Path, default=examples / "voice_mirror",
+                           help="voice_mirror executable")
+    listening.add_argument("--profile", choices=LISTENER_PROFILES, default="af_heart")
+    listening.add_argument("--model", type=Path, default=LISTENER_MODEL, help="VOCMAP1 listener model")
+    listening.add_argument("--semitones", type=float, default=0., help="pitch interval from -24 to 24 semitones")
+
     fitting = commands.add_parser("fit", help="capture and refine movements from an unaccompanied voice")
     fitting.add_argument("source", type=Path, help="mono audio, 0.05 to 20 seconds")
     fitting.add_argument("directory", type=Path, help="new directory for movements, measurements and audio")
@@ -635,6 +677,11 @@ def main(argv=None):
             metrics = score(args.source, args.directory, args.planner, args.renderer,
                             profile=args.profile, intonation=args.intonation,
                             timing=args.timing, native_time=args.native_time)
+            print(json.dumps(metrics, indent=2))
+            return
+        if args.action == "listen":
+            metrics = listen(args.source, args.directory, args.renderer, args.model,
+                             profile=args.profile, semitones=args.semitones)
             print(json.dumps(metrics, indent=2))
             return
         if args.action == "render":

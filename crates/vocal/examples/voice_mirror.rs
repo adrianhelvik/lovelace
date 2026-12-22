@@ -1,8 +1,9 @@
 //! Drive the pressure-based voice from a stream of microphone samples.
 //!
 //! The geometry controller listens with a bank of physically played
-//! postures. The learned controller uses the PHYS49A observer. Either
-//! can emit movements for later replay, without any microphone samples.
+//! postures. The movement model uses short spectra and a fixed-delay
+//! pitch path. Both support the same capture and replay protocol. The
+//! older PHYS49A observer remains available through `--model`.
 //!
 //!     cargo run --release -p lovelace-vocal --example voice_mirror -- \
 //!         --geometry 2 --semitones 3 < input.f32le > output.f32le
@@ -41,6 +42,7 @@ const HELP: &str = "\
 Usage:
   voice_mirror --geometry PASSES [--timing MODE] [--frication] [--aspirated-vowels]
               [--quiet-notes] [--capture] [--profile NAME] [--semitones N]
+  voice_mirror --listen PATH [--capture] [--profile NAME] [--semitones N]
   voice_mirror --model PATH [--profile NAME] [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --capture --model PATH [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --replay [--medial] [--profile NAME] [--batch-frames COUNT]
@@ -53,6 +55,9 @@ Audio is mono 24 kHz f32le. Captures are 39-float f32le movement rows.
                          Rate 3.5 to 8.25 Hz, variation 0 to 0.35, nonzero u32
                          seed and 1 to 4200 hops. Return one f32le excursion
                          per 5 ms, with a typical settled peak near 1.
+  --listen PATH          Use a VOCMAP1 movement model with a 20 ms delay.
+                         Default af_heart. Also supports am_michael.
+                         Align and drain at EOF as with --geometry.
   --geometry PASSES      Estimate gestures without a model. Use 0 to 3 correction
                          passes. Preparation takes seconds. Audio is aligned and
                          drained at EOF. Capture writes one row per hop plus a
@@ -68,10 +73,10 @@ Audio is mono 24 kHz f32le. Captures are 39-float f32le movement rows.
                          by louder input, at the existing output delay.
   --model PATH           Use a PHYS49A observer with a 25 ms control delay.
                          Append silence to preserve the delayed tail.
-  --capture              Write movements instead of audio. Model capture needs
+  --capture              Write movements instead of audio. --model capture needs
                          whole 120-sample hops and starts on the fifth hop.
   --replay               Read movements and write 120 samples per row.
-                         Replay a geometry capture with the same profile.
+                         Use the capture profile for --geometry or --listen.
                          Skip the first 96 samples and keep the input length.
   --medial               Replay 41-float rows with depth and rounding ratios appended.
   --batch-frames COUNT   Reset replay for each take of COUNT rows.
@@ -112,6 +117,11 @@ enum Action {
         frication: bool,
         aspirated_vowels: bool,
         quiet_notes: bool,
+        semitones: f32,
+        capture: bool,
+    },
+    Listen {
+        model: PathBuf,
         semitones: f32,
         capture: bool,
     },
@@ -167,6 +177,7 @@ impl Options {
         }
         let (mut model, mut profile, mut semitones, mut analysis_scale) = (None, None, None, None);
         let (mut mode, mut batch_frames, mut geometry, mut timing) = (None, None, None, None);
+        let mut listener = None;
         let mut medial = false;
         let (mut frication, mut aspirated_vowels) = (false, false);
         let mut quiet_notes = false;
@@ -206,6 +217,7 @@ impl Options {
             if !matches!(
                 flag,
                 "--model"
+                    | "--listen"
                     | "--geometry"
                     | "--timing"
                     | "--profile"
@@ -244,6 +256,7 @@ impl Options {
                         .ok_or("--tract-slopes expects a frequency count from 1 to 64")?;
                     tract_slopes.replace(count).is_some()
                 }
+                "--listen" => listener.replace(PathBuf::from(value)).is_some(),
                 "--model" => model.replace(PathBuf::from(value)).is_some(),
                 "--profile" => {
                     let name = value.to_str().ok_or("expected a profile name")?;
@@ -267,6 +280,35 @@ impl Options {
             if previous {
                 return Err(format!("{flag} can be supplied only once"));
             }
+        }
+        if let Some(path) = listener {
+            if model.is_some()
+                || geometry.is_some()
+                || timing.is_some()
+                || frication
+                || aspirated_vowels
+                || quiet_notes
+                || medial
+                || mode == Some(Mode::Replay)
+                || batch_frames.is_some()
+                || tract_slopes.is_some()
+                || with_gain
+                || analysis_scale.is_some()
+            {
+                return Err("--listen accepts only --profile, --semitones and --capture".into());
+            }
+            let voice = profile.unwrap_or(PhysicalProfile::Heart);
+            if !matches!(voice, PhysicalProfile::Heart | PhysicalProfile::Michael) {
+                return Err("--listen expects af_heart or am_michael".into());
+            }
+            return Ok(Some(Self {
+                profile: Some(voice),
+                action: Action::Listen {
+                    model: path,
+                    semitones: semitones.unwrap_or(0.0),
+                    capture: mode == Some(Mode::Capture),
+                },
+            }));
         }
         if let Some(count) = tract_slopes {
             if mode.is_some()
@@ -343,7 +385,7 @@ impl Options {
                 return Err("--batch-frames requires --replay".into());
             }
             let settings = Analysis {
-                model: model.ok_or("choose --geometry PASSES or --model PATH")?,
+                model: model.ok_or("choose --geometry PASSES, --listen PATH or --model PATH")?,
                 semitones: semitones.unwrap_or(0.0),
                 scale: analysis_scale.unwrap_or(1.0),
             };
@@ -474,7 +516,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             } else {
                 voice.stream_with_timing(corrections, timing)?
             };
-            wire::geometry(input, output, stream, semitones, capture)
+            wire::follow(input, output, stream, semitones, capture)
+        }
+        Action::Listen {
+            model,
+            semitones,
+            capture,
+        } => {
+            let mut bytes = Vec::new();
+            std::fs::File::open(model)?
+                .take(renderer::MovementModel::MAX_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            let voice = renderer::MovementModel::decode(&bytes)?;
+            let stream = voice.stream(options.profile.unwrap_or(PhysicalProfile::Heart))?;
+            wire::follow(input, output, stream, semitones, capture)
         }
         Action::Live(settings) => {
             let model = Model::new(&settings.model)?;
@@ -566,6 +621,36 @@ mod tests {
             vec!["--model", "x", "--model", "y"],
         ] {
             assert!(parse(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn listener_is_an_independent_aligned_stream() {
+        let options = parse(&["--capture", "--listen", "listen.model", "--semitones", "-3"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(options.profile, Some(PhysicalProfile::Heart));
+        assert!(matches!(
+            options.action,
+            Action::Listen {
+                semitones: -3.0,
+                capture: true,
+                ..
+            }
+        ));
+        for invalid in [
+            &["--geometry", "0"][..],
+            &["--model", "x"],
+            &["--replay"],
+            &["--profile", "af_nicole"],
+            &["--timing", "standard"],
+            &["--listen", "y"],
+            &["--analysis-scale", "0.95"],
+            &["--tract-slopes", "3"],
+            &["--quiet-notes"],
+        ] {
+            let args = [&["--listen", "x"][..], invalid].concat();
+            assert!(parse(&args).is_err(), "{args:?}");
         }
     }
 
