@@ -18,6 +18,7 @@ import math
 import os
 import sys
 import tempfile
+from numbers import Real
 from pathlib import Path
 
 if __name__ == "__main__":
@@ -32,7 +33,7 @@ from scipy.signal import resample_poly
 from voice_inversion import GAINS, PITCH, Inversion
 from voice_motion import (
     HOP, MAX_MOTION_BYTES, MAX_SAMPLES, MIN_SAMPLES, NAMES, PROFILES, RATE,
-    Renderer, decode_motion, encode_motion, read_motion,
+    Renderer, _poses, decode_motion, encode_motion, read_motion,
 )
 
 MODEL = Path(__file__).resolve().parents[1] / "examples/voice/imitation/two-voices.model"
@@ -72,12 +73,20 @@ def load_audio(path):
     return (signal * gain).astype(np.float32), float(gain)
 
 
-def curve_values(path, frames, samples):
-    """Interpolate written performance changes on the original time axis."""
+def _read_curve(path):
     with path.open("rb") as stream:
         text = stream.read(256 * 1024 + 1)
     if len(text) > 256 * 1024:
         raise ValueError("the movement curve is too large")
+    return text
+
+
+def curve_values(path, frames, samples):
+    """Interpolate written performance changes on the original time axis."""
+    return _decode_curve(_read_curve(path), frames, samples)
+
+
+def _decode_curve(text, frames, samples):
     lines = text.decode("utf-8").splitlines()
     columns = lines[0].split("\t") if lines else []
     if (len(columns) < 2 or columns[0] != "seconds" or len(set(columns)) != len(columns)
@@ -378,22 +387,36 @@ def nasal_mark(terminal_nasal):
         raise ValueError("set the nasal onset in seconds, for example 2.5925") from error
 
 
-def shape(motion, destination, executable, *, terminal_nasal=None, vibrato=(),
+def shape(motion, destination, executable, *, transpose=0., curve=None, retarget=False,
+          terminal_nasal=None, vibrato=(),
           vibrato_rate=None, vibrato_variation=None, vibrato_seed=None, vibrato_lead=None):
-    """Shape the notes first so a final nasal can carry their new pitch."""
-    from voice_nasal import terminal_nasal as apply_nasal
-    from voice_vibrato import vibrato as apply_vibrato
-
+    """Edit the performance before shaping vibrato and its terminal nasal."""
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"{destination} already exists")
+    if not isinstance(retarget, bool):
+        raise ValueError("retarget must be a boolean")
+    if (not isinstance(transpose, Real) or isinstance(transpose, (bool, np.bool_))
+            or not -24. <= transpose <= 24.):
+        raise ValueError("transpose must be between -24 and 24 semitones")
     options = (vibrato_rate, vibrato_variation, vibrato_seed, vibrato_lead)
     if not vibrato and any(value is not None for value in options):
         raise ValueError("motor settings require --vibrato START END CENTS")
-    if not vibrato and terminal_nasal is None:
-        raise ValueError("supply --vibrato or --terminal-nasal to shape the motion")
+    has_gesture = bool(vibrato) or terminal_nasal is not None
+    if not has_gesture and not transpose and curve is None and not retarget:
+        raise ValueError("supply --transpose, --curve, --vibrato or --terminal-nasal to shape the motion")
 
     source = read_fit_file(motion, MAX_MOTION_BYTES)
-    controls, samples, profile = decode_motion(source)
+    original, samples, profile = decode_motion(source)
+    curve_data = _read_curve(curve) if curve is not None else None
+    changes = _decode_curve(curve_data, len(original), samples) if curve_data is not None else {}
+    controls = perform(original, transpose, changes) if transpose or changes else original
+    if retarget and np.array_equal(original[:, PITCH], controls[:, PITCH]):
+        raise ValueError("--retarget requires a nonzero pitch edit from --transpose or --curve")
+    if not has_gesture and np.array_equal(original, controls):
+        raise ValueError("the transpose and curve do not change any movement commands")
+    if not retarget:
+        controls = _poses(controls, samples, 2)
+
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
         folder = Path(scratch)
@@ -401,8 +424,23 @@ def shape(motion, destination, executable, *, terminal_nasal=None, vibrato=(),
         inputs = {"renderer": renderer.executable, "source_motion": motion}
         hashes = {"renderer": digest(renderer.executable), "source_motion": hashlib.sha256(source).hexdigest()}
         metrics = {"action": "shape", "rate": RATE, "samples": samples, "output_profile": profile or "generic"}
+        if transpose:
+            metrics["transpose_semitones"] = float(transpose)
+        if curve_data is not None:
+            inputs["source_curve"] = curve
+            hashes["source_curve"] = hashlib.sha256(curve_data).hexdigest()
+            metrics["curve_fields"] = list(changes)
+        if retarget:
+            from voice_pitch_edit import retarget_pitch
+
+            dynamics = {name: values for name, values in changes.items() if name != "semitones"}
+            anchor = perform(original, 0., dynamics)
+            controls, receipt = retarget_pitch(renderer, anchor, controls)
+            metrics["pitch_retarget"] = receipt
 
         if vibrato:
+            from voice_vibrato import vibrato as apply_vibrato
+
             rate = 5.4 if vibrato_rate is None else vibrato_rate
             variation = .18 if vibrato_variation is None else vibrato_variation
             seed = 722 if vibrato_seed is None else vibrato_seed
@@ -420,13 +458,19 @@ def shape(motion, destination, executable, *, terminal_nasal=None, vibrato=(),
                 # Give each new phrase a fresh motor disturbance while keeping the take repeatable.
                 seed = seed % (2**32 - 1) + 1
         if terminal_nasal is not None:
+            from voice_nasal import terminal_nasal as apply_nasal
+
             phoneme, onset = nasal_mark(terminal_nasal)
             controls, wave, (first, last) = apply_nasal(renderer, controls, phoneme, onset)
             metrics["terminal_nasal"] = {
                 "phoneme": phoneme, "onset_seconds": onset, "first_changed_row": first, "last_changed_row": last,
             }
+        if not has_gesture:
+            wave = renderer.render(controls)
         if digest(motion) != hashes["source_motion"]:
             raise RuntimeError("the source motion changed during shaping")
+        if curve_data is not None and digest(curve) != hashes["source_curve"]:
+            raise RuntimeError("the source curve changed during shaping")
         return save_fit(folder, destination, renderer, controls, wave, metrics, inputs, hashes)
 
 
@@ -462,10 +506,14 @@ def main(argv=None):
     sustained.add_argument("--renderer", type=Path, required=True, help="voice_mirror executable")
     sustained.add_argument("--pitch-track", choices=PITCH_TRACKS, help="pitch analysis (default follows the previous fit)")
 
-    shaping = commands.add_parser("shape", help="apply a score gesture to an existing motion")
+    shaping = commands.add_parser("shape", help="edit pitch, dynamics or a score gesture in an existing motion")
     shaping.add_argument("motion", type=Path, help="saved motion.tsv")
     shaping.add_argument("directory", type=Path, help="new directory for the shaped motion and replay")
     shaping.add_argument("--renderer", type=Path, required=True, help="voice_mirror executable")
+    shaping.add_argument("--transpose", type=float, default=0., help="change pitch by up to 24 semitones")
+    shaping.add_argument("--curve", type=Path, help="TSV with seconds and semitones, gain_db or pressure_ratio")
+    shaping.add_argument("--retarget", action="store_true",
+                         help="fit the level and tone of steady voiced notes after a pitch edit")
     shaping.add_argument("--vibrato", nargs=3, metavar=("START", "END", "CENTS"), type=float, action="append",
                          default=[], help="shape one held note in seconds, depth 0–120 cents (repeat for more notes)")
     shaping.add_argument("--vibrato-rate", type=float, metavar="HZ",
@@ -502,7 +550,8 @@ def main(argv=None):
             return
         if args.action == "shape":
             metrics = shape(
-                args.motion, args.directory, args.renderer, terminal_nasal=args.terminal_nasal,
+                args.motion, args.directory, args.renderer, transpose=args.transpose, curve=args.curve,
+                retarget=args.retarget, terminal_nasal=args.terminal_nasal,
                 vibrato=args.vibrato, vibrato_rate=args.vibrato_rate, vibrato_variation=args.vibrato_variation,
                 vibrato_seed=args.vibrato_seed, vibrato_lead=args.vibrato_lead,
             )

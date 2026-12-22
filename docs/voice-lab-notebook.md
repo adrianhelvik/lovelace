@@ -1740,3 +1740,62 @@ sound exaggerated on the same vowel. A quick puff remained at the
 end of “home” until we added the timed /m/ gesture. The test is a
 listening observation and a check on control, with no blinded
 preference or identity result.
+
+## 22 December · A vowel in another key
+
+Unshifted [“sea”](../examples/voice/imitation/sea.wav) supplies
+a useful anchor. Transpose the fold command up seven semitones.
+The first few harmonics now fall on different parts of the same
+tract response. What can the singer do to keep this recognisably
+the same vowel?
+
+We played both keys with the requested pressure and gain curves.
+For [retargeting](voice-physics.md#change-key-without-losing-the-vowel)
+we measured up to 96 harmonics, separated energy between them and
+looked for stable stretches where pitch tracking agreed with the
+command in both performances. This excluded many short or changing
+sounds. A plain pitch shift remains in force there.
+
+On the remaining notes we tried a local gain correction and changes
+in five smooth regions along the mouth and throat. Derivatives of
+the frozen acoustic tube proposed the oral motion. A check on the
+response peaks rejected large resonance shifts. If the upper band
+was still far out of balance, we also tried a change in medial depth
+and rounding. Each proposed correction had to survive a fresh replay
+of the moving folds and tract. The new control sequence can then
+play without the anchor or the search.
+
+### What changed in the sound?
+
+We compared five other performances shifted by ±4, ±9 and ±12
+semitones. One downward octave request put two fields below 32 Hz
+where the original still had evidence of pitch. The guard rejected
+it. For that pair only, we explicitly supplied a 32 Hz tail to all
+methods. Twenty-nine requests were used as written.
+
+| Across the 30 paired edits | Plain shift | First trial | Gated correction |
+| --- | ---: | ---: | ---: |
+| Median absolute error of the 2.3–4.7 kHz band relative to H1 | 2.13 dB | 1.49 dB | 1.35 dB |
+| Median whole-take mean absolute level error | 1.67 dB | 0.43 dB | 1.19 dB |
+| Mean harmonic colour loss, lower is better | 10.55 | 8.84 | 8.99 |
+| Mean voiced coverage | 95.00% | 95.27% | 94.96% |
+
+The first trial corrected levels over a wider interval. It matched
+level better over a whole take. The narrower gate protected more
+of the original moving gestures. Seventeen pairs improved on
+harmonic colour loss by more than 0.05 compared with plain shifts,
+and none worsened by that margin. In four selected comparisons
+the same gain correction alone left harmonic colour close to the
+plain shift. A corrected level alone would have missed much of
+the benefit. These observations share five performances and use
+the unshifted physical sound as the target.
+
+I could still hear a whistle on “sea” an octave up. A more modest
+[change on “rain”](../examples/voice/imitation/rain-lift.wav)
+let the vowel rise out of an otherwise unchanged phrase. We
+checked movements before 2.025 s and after 3.49 s against the
+[original](../examples/voice/imitation/hear-the-rain.motion.tsv).
+Those rows were identical. The later waveform can still differ
+because the physical instrument carries its state through the edit.
+For the hearing check, the opening samples up to 2.026 s agreed
+exactly. The new take replayed sample for sample from its saved rows.

@@ -13,7 +13,7 @@ import soundfile as sf
 
 import trace_voice as trace
 import voice_inversion as inverse
-from voice_motion import HOP, RATE, RESPONSE, TAIL, read_motion
+from voice_motion import HOP, RATE, RESPONSE, TAIL, encode_motion, read_motion
 
 
 def tone(hz=222., duration=.24, rate=RATE):
@@ -287,6 +287,153 @@ class TraceTests(unittest.TestCase):
         self.assertNotIn(b"PEAK", destination.read_bytes()[:80])
         with self.assertRaises(ValueError):
             trace.render(motion, destination, executable)
+
+
+@patch("trace_voice.Renderer", ExampleRenderer)
+class PitchShapeTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.motion = self.folder / "source.tsv"
+        self.curve = self.folder / "curve.tsv"
+        self.renderer = self.folder / "voice_mirror"
+        self.renderer.touch()
+        self.samples = 5801
+        self.profile = "af_nicole"
+
+    def source(self, *, medial=False, pitch=222.):
+        rows = gestures((self.samples + RESPONSE + HOP - 1) // HOP)
+        rows[:, 25] = pitch
+        if medial:
+            rows = np.column_stack((rows, np.full(len(rows), .95), np.full(len(rows), 1.05)))
+        self.motion.write_bytes(encode_motion(rows, self.samples, self.profile))
+        return read_motion(self.motion)[0]
+
+    def run_shape(self, destination, *options):
+        stream = StringIO()
+        with redirect_stdout(stream):
+            trace.main(["shape", str(self.motion), str(destination), "--renderer", str(self.renderer), *options])
+        return json.loads(stream.getvalue())
+
+    def test_pitch_and_curve_match_legacy_render_in_both_motion_formats(self):
+        self.curve.write_text("seconds\tsemitones\tgain_db\tpressure_ratio\n0\t-2\t-4\t.7\n.2\t3\t-2\t.9\n")
+        for version in (1, 2):
+            with self.subTest(version=version):
+                original = self.source(medial=version == 2)
+                destination = self.folder / f"shape-{version}"
+                options = ("--transpose", "5", "--curve", str(self.curve))
+                data = self.run_shape(destination, *options)
+                output = destination / "motion.tsv"
+                rows, samples, profile = read_motion(output)
+                self.assertTrue(output.read_bytes().startswith(f"# voice-motion-v{version}\t".encode()))
+                self.assertEqual((samples, profile), (self.samples, self.profile))
+                self.assertEqual(data, json.loads((destination / "metrics.json").read_text()))
+                self.assertEqual(data["output_profile"], profile)
+                self.assertEqual(data["transpose_semitones"], 5.)
+                self.assertNotIn("pitch_retarget", data)
+                self.assertEqual(data["sha256"]["source_motion"], trace.digest(self.motion))
+                self.assertEqual(data["sha256"]["source_curve"], trace.digest(self.curve))
+                self.assertEqual(data["sha256"]["motion.tsv"], trace.digest(output))
+                wanted = trace.perform(original, 5., trace.curve_values(self.curve, len(rows), samples))
+                np.testing.assert_array_equal(rows, wanted)
+                direct, replay = (self.folder / f"{name}-{version}.wav" for name in ("direct", "replay"))
+                trace.render(self.motion, direct, self.renderer, transpose=5., curve=self.curve)
+                trace.render(output, replay, self.renderer)
+                self.assertEqual(direct.read_bytes(), replay.read_bytes())
+                self.assertEqual(replay.read_bytes(), (destination / "physical.wav").read_bytes())
+                self.assertEqual(data["sha256"]["physical.wav"], trace.digest(replay))
+
+    def test_dynamics_only_can_publish_without_pitch_retargeting(self):
+        original = self.source()
+        self.curve.write_text("seconds\tgain_db\tpressure_ratio\n0\t-6\t.8\n")
+        output = self.folder / "dynamics"
+        info = self.run_shape(output, "--curve", str(self.curve))
+        rows, _, _ = read_motion(output / "motion.tsv")
+        np.testing.assert_array_equal(rows[:, 25], original[:, 25])
+        np.testing.assert_allclose(rows[:, 23], .8 * original[:, 23])
+        np.testing.assert_allclose(rows[:, 31:33], 10 ** (-6 / 20) * original[:, 31:33])
+        self.assertEqual(info["curve_fields"], ["gain_db", "pressure_ratio"])
+        self.assertNotIn("pitch_retarget", info)
+
+    def test_retarget_uses_authored_dynamics_and_precedes_reflex_and_nasal(self):
+        original = self.source()
+        self.curve.write_text("seconds\tsemitones\tgain_db\tpressure_ratio\n0\t1\t-6\t.8\n")
+        changes = trace.curve_values(self.curve, len(original), self.samples)
+        order = []
+
+        def retarget(renderer, anchor, shifted):
+            order.append("retarget")
+            self.assertEqual(renderer.profile, self.profile)
+            np.testing.assert_array_equal(anchor, trace.perform(original, 0., {
+                "gain_db": changes["gain_db"], "pressure_ratio": changes["pressure_ratio"],
+            }))
+            np.testing.assert_array_equal(shifted, trace.perform(original, 4., changes))
+            medial = np.tile(np.array([.94, 1.08], dtype=np.float32), (len(shifted), 1))
+            return np.column_stack((shifted, medial)), {"status": "assisted"}
+
+        def vibrato(renderer, rows, start, end, cents, **motor):
+            order.append("vibrato")
+            self.assertEqual(rows.shape[1], 41)
+            rows = rows.copy()
+            rows[7, 25] += 2.
+            return rows, renderer.render(rows), (7, 7)
+
+        def nasal(renderer, rows, phoneme, onset):
+            order.append("terminal_nasal")
+            self.assertAlmostEqual(rows[7, 25], float(trace.perform(original, 4., changes)[7, 25]) + 2.)
+            return rows, renderer.render(rows), (8, 8)
+
+        destination = self.folder / "combined"
+        with (patch("voice_pitch_edit.retarget_pitch", side_effect=retarget),
+              patch("voice_vibrato.vibrato", side_effect=vibrato),
+              patch("voice_nasal.terminal_nasal", side_effect=nasal)):
+            report = self.run_shape(destination, "--terminal-nasal", "n", ".15", "--retarget",
+                                    "--vibrato", ".03", ".16", "20", "--curve", str(self.curve), "--transpose", "4")
+        self.assertEqual(order, ["retarget", "vibrato", "terminal_nasal"])
+        self.assertEqual(report["pitch_retarget"], {"status": "assisted"})
+        edited, _, body = read_motion(destination / "motion.tsv")
+        self.assertEqual((edited.shape[1], body), (41, self.profile))
+
+    def test_invalid_or_inactive_edit_leaves_the_destination_unpublished(self):
+        self.source()
+        destination = self.folder / "missing-parent" / "shape"
+        for options in ((), ("--transpose", "0"), ("--transpose", "25"), ("--transpose", "nan"), ("--retarget",)):
+            with self.subTest(options=options), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                self.run_shape(destination, *options)
+            self.assertFalse(destination.parent.exists())
+        for text, extra in (
+            ("seconds\tsemitones\n0\t-5\n", ("--transpose", "5")),
+            ("seconds\tsemitones\n0\t20\n", ("--transpose", "5")),
+            ("seconds\tgain_db\n0\t-8\n", ("--retarget",)),
+            ("seconds\tpressure_ratio\n0\tinf\n", ()),
+        ):
+            self.curve.write_text(text)
+            with self.subTest(text=text, extra=extra), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                self.run_shape(destination, "--curve", str(self.curve), *extra)
+            self.assertFalse(destination.parent.exists())
+        self.source(pitch=1800.)
+        with self.assertRaisesRegex(ValueError, "pitch_hz"):
+            trace.shape(self.motion, destination, self.renderer, transpose=12.)
+        destination.parent.mkdir()
+        destination.symlink_to(self.folder / "absent")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            trace.shape(self.motion, destination, self.renderer, transpose=-3.)
+        self.assertTrue(destination.is_symlink())
+
+    def test_changed_curve_is_rejected_before_publication(self):
+        self.source()
+        self.curve.write_text("seconds\tgain_db\n0\t-1\n")
+        destination = self.folder / "shape"
+        render = ExampleRenderer.render
+
+        def change_curve(renderer, rows):
+            self.curve.write_text("seconds\tgain_db\n0\t-2\n")
+            return render(renderer, rows)
+
+        with patch.object(ExampleRenderer, "render", change_curve), self.assertRaisesRegex(RuntimeError, "source curve changed"):
+            trace.shape(self.motion, destination, self.renderer, curve=self.curve)
+        self.assertFalse(destination.exists())
 
 
 @patch("trace_voice.Renderer", ExampleRenderer)

@@ -933,10 +933,58 @@ ending in a previous fit. Mark the onset by ear. Two overlapping
 gestures can be mistaken for a single ending. The three places of
 closure can sound similar, especially after /i/.
 
+#### Change key without losing the vowel
+
+Listen to [the fitted performance](../examples/voice/imitation/hear-the-rain.wav)
+and [the edit](../examples/voice/imitation/rain-lift.wav). The singer
+speaks, lifts the word “rain” by three semitones, holds the vowel with
+a light vibrato, then returns to speech.
+
+```sh
+mirror=target/release/examples/voice_mirror
+takes=examples/voice/imitation
+uv run scripts/trace_voice.py shape "$takes/hear-the-rain.motion.tsv" lifted \
+  --renderer "$mirror" --curve "$takes/rain-lift.tsv" --retarget \
+  --vibrato 2.215 3.18 48 --vibrato-rate 5.2
+```
+
+The [curve](../examples/voice/imitation/rain-lift.tsv) also varies
+pressure and level. For a whole phrase, try `--transpose 4` in
+place of `--curve`. Either option can be used on its own. Combine
+them to add a constant interval to a moving melody. Use `shape`
+to keep editable [movements](#record-the-movements-and-play-them-back)
+in the new directory alongside `physical.wav` and `metrics.json`.
+A fresh `render` of the saved rows plays the edit without needing
+the original recording, curve or retargeting step.
+
+`--retarget` is an optional offline check for a nonzero pitch change.
+The instrument plays the movement at both pitches with your written
+level and pressure changes. On steady, reliably voiced portions it
+tries to bring the new vowel closer to the original in loudness and
+harmonic balance. It can adjust the fold gain and, for shifts up to
+an octave, the oral widths and the depth and rounding of the fold
+edges. An accepted fold edit can upgrade a v1 file to v2. Large
+transpositions can still whistle or lose voicing.
+
+The `pitch_retarget` entry in `metrics.json` lists the adjustments.
+Each pair in `notes[].rows` gives a zero-based first row and an
+exclusive end row, in 5 ms steps. `oral` and `medial` indicate the
+two kinds of posture change. An assisted note can have level
+correction alone. Short or unstable material can keep the plain
+pitch change. The report also lists any out-of-range pitch commands
+limited in inactive passages and counts saturated fold gains.
+Detected out-of-range voiced pitches are rejected.
+
+The order is always the same. Apply the written curve and key,
+try the vowel correction, perform any vibrato gestures in the order
+given, then shape the final nasal. A curve containing just gain
+or pressure works without `--retarget`. See the [listening tests
+and limits](voice-lab-notebook.md#22-december--a-vowel-in-another-key).
+
 #### Change the performance
 
-For a different key, use `--transpose 3` on render. For a different
-contour, edit [rise.tsv](../examples/voice/imitation/rise.tsv). The
+For audio alone use `render --transpose 3`. To change the contour,
+edit [rise.tsv](../examples/voice/imitation/rise.tsv). The
 `seconds` column increases along the original take. Include any of the
 following columns. Changes interpolate linearly, holding the nearest
 value beyond each end of the curve.
@@ -952,8 +1000,9 @@ playback. The instrument rejects changes outside its physical limits.
 For finer control edit the unit-labelled columns in `motion.tsv`.
 Preserve the first two lines, the number of rows and the 5 ms grid.
 Try changing `velum_mm2` over a few rows approaching a nasal consonant,
-or `spread_fraction` on a sustained vowel. Anatomy can be overridden
-with `--profile`, including `--profile generic`.
+or `spread_fraction` on a sustained vowel. On `render` you can override
+anatomy with `--profile`, including `--profile generic`. The `shape`
+command retains the anatomy from the movement file.
 
 The inverse problem has several solutions. Spectral agreement can
 improve even when measured tongue motion agrees less well. Listen to
