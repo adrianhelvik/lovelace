@@ -21,6 +21,9 @@ pub(super) const MAX_DELAY: usize = delay(Timing::Standard.pitch_lookahead());
 const RIVAL_MIN_HZ: f32 = 145.0;
 const RIVAL_CONFIDENCE: f32 = 0.80;
 const RIVAL_HISTORY: usize = 29;
+const QUIET_HISTORY_HOPS: usize = 14;
+const QUIET_AGREEMENT_HOPS: usize = 10;
+const QUIET_MIN_HZ: f32 = 116.0;
 const FIR_RADIUS: usize = 51;
 const BRIGHT_RADIUS: usize = 40;
 const FIR: usize = 2 * FIR_RADIUS + 1;
@@ -149,7 +152,7 @@ impl Front {
         }
     }
 
-    fn observe(&mut self) -> Evidence {
+    fn observe(&mut self, quiet_notes: bool) -> (Evidence, f32) {
         let low = &self.low.samples()[..WINDOW];
         let bright = &self.bright.samples()[..WINDOW];
         let center = WINDOW / 2;
@@ -160,11 +163,23 @@ impl Front {
             .fold(0.0_f32, f32::max);
         self.peak = (self.peak * 0.998).max(local_peak).max(0.001);
 
-        Evidence {
+        let evidence = Evidence {
             activity: local_peak / self.peak,
             low: self.low_correlation(low),
             bright: paired_correlation(bright, &self.pair_window),
-        }
+        };
+        // Look for steady upper-band energy in an otherwise quiet window.
+        // The absolute peak floor is about -66 dBFS on the filtered input.
+        let quiet_hz = if quiet_notes
+            && evidence.activity < 0.095
+            && local_peak > 0.00048
+            && has_upper_band_energy(low, bright, center)
+        {
+            quiet_candidate(&evidence)
+        } else {
+            0.0
+        };
+        (evidence, quiet_hz)
     }
 
     fn low_correlation(&self, x: &[f32]) -> Scores {
@@ -182,6 +197,54 @@ impl Front {
             }
         })
     }
+}
+
+fn has_upper_band_energy(low: &[f32], bright: &[f32], center: usize) -> bool {
+    // Measure each side of the center separately, from 2 to about 12 ms.
+    const GAP: usize = 12;
+    const RADIUS: usize = 74;
+    let band =
+        |range: std::ops::Range<usize>| range.map(|i| (bright[i] - low[i]).powi(2)).sum::<f32>();
+    let early = band(center - RADIUS..center - GAP);
+    let late = band(center + GAP..center + RADIUS);
+    let window = &bright[center - RADIUS..center + RADIUS];
+    let total = dot(window, window);
+    early.min(late) > 0.09 * early.max(late) && early + late > 0.06 * total
+}
+
+fn quiet_candidate(evidence: &Evidence) -> f32 {
+    let score = |i: usize| 0.16 * evidence.low[i] + 0.84 * evidence.bright[i];
+    let mut pitch = 0.0;
+    let mut best = 0.0;
+    // Search beyond the accepted F0 range so a strong out-of-range
+    // peak can win and be rejected instead of making an octave error.
+    for i in 7..=53 {
+        let [left, center, right] = [score(i - 1), score(i), score(i + 1)];
+        if !(center >= 0.70 && center >= left && center > right) {
+            continue;
+        }
+        let (offset, quality) = refine_peak(left, center, right);
+        if quality < 0.89 {
+            continue;
+        }
+        let lag = i as f32 + offset;
+        let merit = quality - 0.036 * (lag / 20.0).log2();
+        if merit > best {
+            best = merit;
+            pitch = LOW_RATE / lag;
+        }
+    }
+    pitch
+}
+
+#[inline]
+fn refine_peak(left: f32, center: f32, right: f32) -> (f32, f32) {
+    // Interpolating the quality as well as the lag avoids favoring a
+    // subharmonic that happens to line up with an integer bin.
+    let offset =
+        (0.5 * (left - right) / (left - 2.0 * center + right).min(-1.0e-7)).clamp(-0.5, 0.5);
+    let quality = (center + 0.25 * (right - left) * offset).min(1.0);
+    (offset, quality)
 }
 
 fn raised_cosine<const WIDTH: usize>() -> [f32; WIDTH] {
@@ -277,8 +340,7 @@ impl Frame {
             if !(b >= a && b > c && b >= 0.15) {
                 continue;
             }
-            let offset = (0.5 * (a - c) / (a - 2.0 * b + c).min(-1.0e-7)).clamp(-0.5, 0.5);
-            let quality = (b + 0.25 * (c - a) * offset).min(1.0);
+            let (offset, quality) = refine_peak(a, b, c);
             let lag = i as f32 + offset;
             let frequency = LOW_RATE / lag;
             if !(MIN_PITCH_HZ..=MAX_PITCH_HZ).contains(&frequency) {
@@ -398,6 +460,7 @@ impl<const N: usize> Path<N> {
         Pitch {
             hz: if voiced > silent { pitch } else { 0.0 },
             confidence,
+            quiet_note: false,
         }
     }
 }
@@ -415,12 +478,40 @@ fn transition(a: &Node, b: &Node, pitch_motion: f32, voicing_switch: f32) -> f32
 pub(super) struct Pitch {
     pub(super) hz: f32,
     pub(super) confidence: f32,
+    pub(super) quiet_note: bool,
 }
 
 #[derive(Clone, Copy)]
 struct Rival {
-    pitch: Pitch,
+    hz: f32,
+    confidence: f32,
     activity: f32,
+}
+
+struct QuietHistory([f32; QUIET_HISTORY_HOPS]);
+
+impl QuietHistory {
+    fn record(&mut self, index: usize, hz: f32) {
+        self.0[index % QUIET_HISTORY_HOPS] = hz;
+    }
+
+    fn confirmed(&self, center: usize, seen: usize) -> Option<Pitch> {
+        let hz = self.0[center % QUIET_HISTORY_HOPS];
+        if !(QUIET_MIN_HZ..=MAX_PITCH_HZ).contains(&hz) {
+            return None;
+        }
+        // Include only observations already consumed by the guide. The
+        // center keeps the same lookahead in either timing mode.
+        let agreeing = (seen.saturating_sub(QUIET_HISTORY_HOPS)..seen)
+            .map(|i| self.0[i % QUIET_HISTORY_HOPS])
+            .filter(|candidate| (*candidate / hz - 1.0).abs() <= 0.08)
+            .count();
+        (agreeing >= QUIET_AGREEMENT_HOPS).then_some(Pitch {
+            hz,
+            confidence: 0.81,
+            quiet_note: true,
+        })
+    }
 }
 
 pub(super) struct Guide {
@@ -431,24 +522,24 @@ pub(super) struct Guide {
     rivals_seen: usize,
     accepted: usize,
     lookahead: usize,
+    quiet_notes: Option<QuietHistory>,
 }
 
 impl Guide {
-    pub(super) fn new(timing: Timing) -> Self {
+    pub(super) fn new(timing: Timing, quiet_notes: bool) -> Self {
         Self {
             front: Front::new(),
             primary: Path::new(),
             bright: Path::new(),
             rivals: [Rival {
-                pitch: Pitch {
-                    hz: 0.0,
-                    confidence: 0.0,
-                },
+                hz: 0.0,
+                confidence: 0.0,
                 activity: 0.0,
             }; RIVAL_HISTORY],
             rivals_seen: 0,
             accepted: 0,
             lookahead: timing.pitch_lookahead(),
+            quiet_notes: quiet_notes.then_some(QuietHistory([0.0; QUIET_HISTORY_HOPS])),
         }
     }
 
@@ -464,26 +555,31 @@ impl Guide {
         if self.accepted < FRONT_HOPS {
             return None;
         }
-        let evidence = self.front.observe();
+        let (evidence, quiet_hz) = self.front.observe(self.quiet_notes.is_some());
         let pitch = self.bright.advance(&evidence, Track::Bright, 0).unwrap();
         self.rivals[self.rivals_seen % self.rivals.len()] = Rival {
-            pitch,
+            hz: pitch.hz,
+            confidence: pitch.confidence,
             activity: evidence.activity,
         };
+        if let Some(history) = &mut self.quiet_notes {
+            history.record(self.rivals_seen, quiet_hz);
+        }
         self.rivals_seen += 1;
         let mut frame = self
             .primary
             .advance(&evidence, Track::Primary, self.lookahead)?;
-        let center = (self.rivals_seen - 1 - self.lookahead) % self.rivals.len();
+        let center = self.rivals_seen - 1 - self.lookahead;
         let Rival {
-            pitch: rival,
+            hz: rival_hz,
+            confidence: rival_confidence,
             activity,
-        } = self.rivals[center];
+        } = self.rivals[center % self.rivals.len()];
 
         // Allow a well-supported upper pitch to correct a subharmonic.
         // Require agreement over a longer stretch when the center is quiet.
-        if rival.hz >= RIVAL_MIN_HZ && rival.confidence >= RIVAL_CONFIDENCE && frame.hz > 0.0 {
-            let ratio = rival.hz / frame.hz;
+        if rival_hz >= RIVAL_MIN_HZ && rival_confidence >= RIVAL_CONFIDENCE && frame.hz > 0.0 {
+            let ratio = rival_hz / frame.hz;
             let harmonic = ratio.round();
             if (2.0..=4.0).contains(&harmonic) && (ratio / harmonic - 1.0).abs() < 0.085 {
                 let mut active = 0;
@@ -494,7 +590,7 @@ impl Guide {
                     .round()
                     .clamp(9.0, RIVAL_HISTORY as f32) as usize;
                 for i in self.rivals_seen.saturating_sub(span)..self.rivals_seen {
-                    let hz = self.rivals[i % self.rivals.len()].pitch.hz;
+                    let hz = self.rivals[i % self.rivals.len()].hz;
                     if hz >= RIVAL_MIN_HZ {
                         active += 1;
                         low = low.min(hz);
@@ -502,8 +598,17 @@ impl Guide {
                     }
                 }
                 if active >= (7 * span).div_ceil(9) && high <= 1.17 * low {
-                    frame.hz = rival.hz;
+                    frame.hz = rival_hz;
                 }
+            }
+        }
+        if frame.hz == 0.0 {
+            if let Some(quiet) = self
+                .quiet_notes
+                .as_ref()
+                .and_then(|history| history.confirmed(center, self.rivals_seen))
+            {
+                return Some(quiet);
             }
         }
         Some(frame)
@@ -518,7 +623,7 @@ mod tests {
     fn pitch_and_silence_commit_after_the_same_fixed_delay() {
         for (timing, expected_delay) in [(Timing::Standard, 9), (Timing::Responsive, 7)] {
             for frequency in [0.0, 98.0, 243.0] {
-                let mut guide = Guide::new(timing);
+                let mut guide = Guide::new(timing, true);
                 assert_eq!(guide.delay(), expected_delay);
                 for hop in 0..64 {
                     let input = std::array::from_fn(|i| {
@@ -530,6 +635,7 @@ mod tests {
                     assert_eq!(result.is_some(), hop >= expected_delay);
                     if hop >= expected_delay + 15 {
                         let pitch = result.unwrap();
+                        assert!(!pitch.quiet_note);
                         if frequency == 0.0 {
                             assert_eq!(pitch.hz, 0.0);
                             assert_eq!(pitch.confidence, 0.0);
@@ -541,6 +647,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn quiet_notes_recover_a_masked_vowel_and_ignore_quiet_hum() {
+        const VOWEL_HZ: f32 = 343.0;
+        let vowel = |time: f32| {
+            let phase = std::f32::consts::TAU * VOWEL_HZ * time;
+            phase.sin() + 0.35 * (2.0 * phase).sin() + 0.24 * (3.0 * phase).sin()
+        };
+        let hum = |time: f32| {
+            let phase = std::f32::consts::TAU * 60.0 * time;
+            phase.sin() + 0.17 * (2.0 * phase).sin()
+        };
+        for timing in [Timing::Standard, Timing::Responsive] {
+            let mut stock = Guide::new(timing, false);
+            let mut quiet = Guide::new(timing, true);
+            let mut quiet_hum = Guide::new(timing, true);
+            let delay = stock.delay();
+            assert_eq!(quiet.delay(), delay);
+            for hop in 0..200 {
+                let input = |tail: fn(f32) -> f32| {
+                    std::array::from_fn(|i| {
+                        let time = (hop * HOP + i) as f32 / RATE as f32;
+                        match hop {
+                            0..=45 => 0.38 * vowel(time),
+                            61..=145 => 0.002 * tail(time),
+                            _ => 0.0,
+                        }
+                    })
+                };
+                let plain = stock.push(&input(vowel));
+                let recovered = quiet.push(&input(vowel));
+                let noise = quiet_hum.push(&input(hum));
+                assert_eq!(plain.is_some(), recovered.is_some());
+                if (90 + delay..=130 + delay).contains(&hop) {
+                    assert_eq!(plain.unwrap().hz, 0.0);
+                    let note = recovered.unwrap();
+                    assert!(note.quiet_note);
+                    assert!((note.hz - VOWEL_HZ).abs() < 2.0);
+                    assert_eq!(noise.unwrap().hz, 0.0);
+                }
+                if hop > 170 + delay {
+                    assert_eq!(recovered.unwrap().hz, 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_lag_evidence_does_not_prefer_the_octave_below() {
+        let mut scores = [0.0; LAGS];
+        // The strongest integer bin is near twice the actual period.
+        scores[8..=10].copy_from_slice(&[0.50, 0.88, 0.87]);
+        scores[18..=20].copy_from_slice(&[0.84, 0.94, 0.90]);
+        let evidence = Evidence {
+            low: scores,
+            bright: scores,
+            activity: 0.02,
+        };
+        assert!((625.0..660.0).contains(&quiet_candidate(&evidence)));
     }
 
     #[test]

@@ -121,6 +121,7 @@ pub struct PreparedVoice {
     profile: Option<PhysicalProfile>,
     bank: Arc<Bank>,
     aspiration: Option<Arc<Aspiration>>,
+    quiet_notes: bool,
 }
 
 impl PreparedVoice {
@@ -131,6 +132,7 @@ impl PreparedVoice {
             profile,
             bank: Arc::new(Bank::new(profile)?),
             aspiration: None,
+            quiet_notes: false,
         })
     }
 
@@ -146,6 +148,16 @@ impl PreparedVoice {
             self.aspiration = Some(Arc::new(self.bank.measure_aspiration(self.profile)?));
         }
         Ok(self)
+    }
+
+    /// Recover strongly periodic notes masked by a much louder part of the take.
+    ///
+    /// Recovered notes can use enough pressure and contact to sustain phonation
+    /// while keeping the measured level as the gain target. This adds no probes
+    /// during preparation and uses the existing lookahead for either timing.
+    pub fn with_quiet_notes(mut self) -> Self {
+        self.quiet_notes = true;
+        self
     }
 
     /// Start a take with [`Timing::Standard`].
@@ -188,7 +200,12 @@ impl PreparedVoice {
         if corrections > 3 {
             return Err("expected zero to three correction passes".into());
         }
-        let tracker = Tracker::new(Arc::clone(&self.bank), self.aspiration.clone(), timing);
+        let tracker = Tracker::new(
+            Arc::clone(&self.bank),
+            self.aspiration.clone(),
+            timing,
+            self.quiet_notes,
+        );
         let delay = tracker.delay() + correction::delay(timing) * corrections + 1;
         Ok(Revoicer {
             tracker,

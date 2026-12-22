@@ -223,6 +223,23 @@ class TransportTests(unittest.TestCase):
                               "--timing", "responsive", "--profile", "af_heart"])
             np.testing.assert_array_equal(poses, valid_poses(frames))
 
+    def test_quiet_notes_combine_with_existing_live_settings(self):
+        audio = np.full(self.samples, .02, dtype="<f4")
+        frames = (self.samples + HOP - 1) // HOP + 1
+        renderer = self.make_renderer()
+        with patch("voice_motion.subprocess.run") as run:
+            run.return_value.stdout = valid_poses(frames).astype("<f4").tobytes()
+            for invalid in ("off", 1, None):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "quiet_notes"):
+                    renderer.follow(audio, 2, quiet_notes=invalid)
+            run.assert_not_called()
+            poses = renderer.follow(audio, 0, timing="responsive", frication=True,
+                                    aspirated_vowels=True, quiet_notes=np.bool_(True))
+            self.assertEqual(run.call_args.args[0][1:],
+                             ["--capture", "--geometry", "0", "--frication", "--aspirated-vowels",
+                              "--quiet-notes", "--timing", "responsive", "--profile", "af_heart"])
+            np.testing.assert_array_equal(poses, valid_poses(frames))
+
     def test_capture_pad_and_argument_separation(self):
         frames = (self.samples + HOP - 1) // HOP + TAIL
         with patch("voice_motion.subprocess.run") as run:

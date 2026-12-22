@@ -2004,3 +2004,64 @@ were unchanged throughout. No movement rows changed in the returning
 speech, although the earlier vibrating state can affect later samples.
 This remains a small test with synthetic guides and familiar identities.
 Both controls are [optional](voice-physics.md#carry-the-level-across-a-change-of-pitch-or-vowel).
+
+## 22 December · Can the folds still sing softly?
+
+A 135 Hz /u/ almost disappeared in live replay. Its level fell so
+far below a previous vowel that the guide reported silence. When
+we supplied the period alone, the controller still asked for about
+17 Pa before corrections. The folds never started. A recorded singer
+can sound quiet for many reasons, including microphone distance.
+Equating every such drop with a fall in lung pressure can erase the
+voice.
+
+We tested [a second pass over the existing live observations](../crates/vocal/src/synthesis/revoice/guide.rs).
+At a local peak below 9.5% of the recent peak, check for energy on
+both sides of the window and a strong autocorrelation peak. Interpolate
+both the lag and its height. Our first attempt interpolated only the
+lag and picked half the intended frequency in 39 frames near the top
+of the range. Require ten of the last fourteen observations to agree
+within 8% and fill only unvoiced gaps between 116 and 700 Hz.
+
+On those frames the [controller](../crates/vocal/src/synthesis/revoice/tracker.rs)
+can raise pressure and adduction toward floors of 560 Pa and 0.77,
+respectively. Gain still follows the observed level. We chose these
+settings on the generic instrument. They have no physiological
+calibration for individual singers.
+
+### Measure the sound as well as the gesture
+
+Six synthetic vowels with exact phase trajectories covered 92–692 Hz.
+We reduced each middle note by 32–44 dB, leaving louder neighbours.
+Each note contributed 170 scheduled observations at 5 ms intervals.
+We counted a replay as correct when its level exceeded −68 dBFS and
+a separate high-pass autocorrelation analysis found pitch within
+50 cents of the schedule. Level error is the mean absolute difference
+between guide and replay. These are development examples. Adjacent
+frames share audio.
+
+| Timing and correction passes | Correct before | Correct with quiet notes | Level error before | Level error after |
+| --- | ---: | ---: | ---: | ---: |
+| Standard, zero | 312 | 764 | 19.72 dB | 9.36 dB |
+| Standard, three | 335 | 864 | 4.93 dB | 0.50 dB |
+| Responsive, three | 334 | 860 | 4.44 dB | 0.42 dB |
+
+At three standard passes, the guide recovered 520 correct observations
+and the physical sound gained 529. The quiet /u/ went from 0 to 170.
+The 528 and 692 Hz vowels gained 126 and 93 correct frames. They also
+gained thirteen incorrect ones even though the requested pitch was
+within tolerance on all thirteen. In a level-matched listen, /u/
+still buzzed and the highest vowel kept breaking up. A command can
+keep its previous pitch through silence. Inspecting the commands
+alone would have counted 1,010 of 1,020 as correct.
+
+With low-frequency interference the six quiet cases stayed unchanged.
+On synthetic breaths, frication, stops, decaying transients, electrical
+hum and silence, the option added no guide detections. Four ordinary
+synthetic readings kept their samples in the zero-pass control.
+The live path already followed the middle F4 of a separate phrase
+and its samples stayed identical. All 42 public captures, including
+that phrase, matched the experimental instrument and replayed from
+the saved motions. The standard three-pass delay stayed at 145 ms
+and the responsive one at 105 ms. [Try the option](voice-physics.md#keep-a-soft-note-after-a-loud-one)
+on a dry, isolated voice.

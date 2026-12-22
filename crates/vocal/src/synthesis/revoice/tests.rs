@@ -10,6 +10,7 @@ fn instrument() -> PreparedVoice {
         profile: None,
         bank: Arc::new(Bank::test_postures()),
         aspiration: None,
+        quiet_notes: false,
     }
 }
 
@@ -54,6 +55,26 @@ fn every_accepted_block_is_returned_once_including_short_takes() {
             }
             assert_eq!(stream.trailing_target().is_some(), count > 0);
         }
+    }
+}
+
+#[test]
+fn quiet_notes_preserve_the_stream_clock_and_silent_output() {
+    let stock = instrument();
+    let quiet = instrument().with_quiet_notes();
+    for timing in TIMINGS {
+        let mut before = stock.stream_with_frication(1, timing).unwrap();
+        let mut after = quiet.stream_with_frication(1, timing).unwrap();
+        let delay = before.delay_hops();
+        assert_eq!(after.delay_hops(), delay);
+        for i in 0..delay + 4 {
+            let expected = before.push(&[0.0; HOP], 0.0).unwrap();
+            let actual = after.push(&[0.0; HOP], 0.0).unwrap();
+            assert_eq!(actual.is_some(), i >= delay);
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(drain(&mut after), drain(&mut before));
+        assert_eq!(after.trailing_target(), before.trailing_target());
     }
 }
 

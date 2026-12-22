@@ -277,7 +277,7 @@ def sustain(previous, destination, executable, *, pitch_track=None, balance_join
 
 def fit(source, destination, executable, model=None, *, profile=None, scale=None,
         iterations=6, jobs=2, progress=None, initial="observer", passes=None,
-        timing=None, pitch_track="standard", frication=False, aspirated_vowels=False,
+        timing=None, pitch_track="standard", frication=False, aspirated_vowels=False, quiet_notes=False,
         refine_holds=False, balance_joins=False, refine_release=False):
     """Initialize and improve one motion trajectory, checking replay from disk."""
     if initial not in ("observer", "geometry", "stream"):
@@ -288,6 +288,8 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
         raise ValueError("frication must be a boolean")
     if not isinstance(aspirated_vowels, (bool, np.bool_)):
         raise ValueError("aspirated_vowels must be a boolean")
+    if not isinstance(quiet_notes, (bool, np.bool_)):
+        raise ValueError("quiet_notes must be a boolean")
     if not isinstance(refine_holds, (bool, np.bool_)):
         raise ValueError("refine_holds must be a boolean")
     options = hold_options(balance_joins, refine_release)
@@ -301,6 +303,8 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
         raise ValueError("--frication requires --initial stream")
     elif aspirated_vowels:
         raise ValueError("--aspirated-vowels requires --initial stream")
+    elif quiet_notes:
+        raise ValueError("--quiet-notes requires --initial stream")
     if pitch_track not in PITCH_TRACKS:
         raise ValueError("expected standard or singing pitch analysis")
     if pitch_track == "singing" and not (iterations or refine_holds):
@@ -323,6 +327,7 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
     elif initial == "stream":
         captured = renderer.follow(
             reference, passes, timing=timing, frication=frication, aspirated_vowels=aspirated_vowels,
+            quiet_notes=quiet_notes,
         )
     else:
         captured = renderer.capture(reference, inputs["model"], scale)
@@ -363,6 +368,7 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
             **({"correction_passes": int(passes), "timing": timing} if initial == "stream" else {}),
             **({"frication": True} if frication else {}),
             **({"aspirated_vowels": True} if aspirated_vowels else {}),
+            **({"quiet_notes": True} if quiet_notes else {}),
             "iterations": iterations,
             **({"pitch_track": pitch_track} if pitch_track == "singing" else {}),
             "initial_error_db": history[0] if history else None,
@@ -517,6 +523,8 @@ def main(argv=None):
                          help="refine strong oral frication for --initial stream")
     fitting.add_argument("--aspirated-vowels", action="store_true",
                          help="match unvoiced vowel color with diffuse breath for --initial stream")
+    fitting.add_argument("--quiet-notes", action="store_true",
+                         help="recover strongly periodic quiet notes after louder sounds for --initial stream")
     fitting.add_argument("--model", type=Path, help="PHYS49A model for observer initialization")
     fitting.add_argument("--profile", choices=PROFILES, help="physical anatomy for playback")
     fitting.add_argument("--analysis-scale", type=float, help="observer input formant scale, 0.65 to 1.45")
@@ -598,6 +606,7 @@ def main(argv=None):
             profile=args.profile, scale=args.analysis_scale, iterations=args.iterations,
             jobs=args.jobs, progress=progress, initial=args.initial, passes=args.passes, timing=args.timing,
             pitch_track=args.pitch_track, frication=args.frication, aspirated_vowels=args.aspirated_vowels,
+            quiet_notes=args.quiet_notes,
             refine_holds=args.refine_holds, balance_joins=args.balance_joins, refine_release=args.refine_release,
         )
         print(json.dumps(metrics, indent=2))

@@ -40,7 +40,7 @@ use observer::HOP;
 const HELP: &str = "\
 Usage:
   voice_mirror --geometry PASSES [--timing MODE] [--frication] [--aspirated-vowels]
-              [--capture] [--profile NAME] [--semitones N]
+              [--quiet-notes] [--capture] [--profile NAME] [--semitones N]
   voice_mirror --model PATH [--profile NAME] [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --capture --model PATH [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --replay [--medial] [--profile NAME] [--batch-frames COUNT]
@@ -64,6 +64,8 @@ Audio is mono 24 kHz f32le. Captures are 39-float f32le movement rows.
                          oral frication with the existing output delay.
   --aspirated-vowels     Geometry only. Use diffuse breath through measured
                          vowel and nasal postures for unvoiced color.
+  --quiet-notes          Geometry only. Recover strongly periodic notes masked
+                         by louder input, at the existing output delay.
   --model PATH           Use a PHYS49A observer with a 25 ms control delay.
                          Append silence to preserve the delayed tail.
   --capture              Write movements instead of audio. Model capture needs
@@ -109,6 +111,7 @@ enum Action {
         timing: renderer::Timing,
         frication: bool,
         aspirated_vowels: bool,
+        quiet_notes: bool,
         semitones: f32,
         capture: bool,
     },
@@ -166,6 +169,7 @@ impl Options {
         let (mut mode, mut batch_frames, mut geometry, mut timing) = (None, None, None, None);
         let mut medial = false;
         let (mut frication, mut aspirated_vowels) = (false, false);
+        let mut quiet_notes = false;
         let mut tract_slopes = None;
         let mut with_gain = false;
         while let Some(flag) = args.next() {
@@ -178,6 +182,7 @@ impl Options {
                 "--medial" => Some(&mut medial),
                 "--frication" => Some(&mut frication),
                 "--aspirated-vowels" => Some(&mut aspirated_vowels),
+                "--quiet-notes" => Some(&mut quiet_notes),
                 _ => None,
             };
             if let Some(enabled) = toggle {
@@ -270,6 +275,7 @@ impl Options {
                 || timing.is_some()
                 || frication
                 || aspirated_vowels
+                || quiet_notes
                 || medial
                 || batch_frames.is_some()
                 || semitones.is_some()
@@ -294,6 +300,9 @@ impl Options {
         if aspirated_vowels && geometry.is_none() {
             return Err("--aspirated-vowels requires --geometry".into());
         }
+        if quiet_notes && geometry.is_none() {
+            return Err("--quiet-notes requires --geometry".into());
+        }
         let mode = mode.unwrap_or(Mode::Live);
         if medial && mode != Mode::Replay {
             return Err("--medial requires --replay".into());
@@ -306,7 +315,7 @@ impl Options {
             {
                 return Err(
                     "--geometry accepts only --timing, --frication, --aspirated-vowels, \
-                     --capture, --profile and --semitones"
+                     --quiet-notes, --capture, --profile and --semitones"
                         .into(),
                 );
             }
@@ -315,6 +324,7 @@ impl Options {
                 timing: timing.unwrap_or_default(),
                 frication,
                 aspirated_vowels,
+                quiet_notes,
                 semitones: semitones.unwrap_or(0.0),
                 capture: mode == Mode::Capture,
             }
@@ -444,12 +454,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             timing,
             frication,
             aspirated_vowels,
+            quiet_notes,
             semitones,
             capture,
         } => {
             let voice = renderer::PreparedVoice::new(options.profile)?;
             let voice = if aspirated_vowels {
                 voice.with_aspirated_vowels()?
+            } else {
+                voice
+            };
+            let voice = if quiet_notes {
+                voice.with_quiet_notes()
             } else {
                 voice
             };
@@ -574,6 +590,7 @@ mod tests {
                 timing: renderer::Timing::Standard,
                 frication: false,
                 aspirated_vowels: false,
+                quiet_notes: false,
                 semitones: -4.0,
                 capture: true
             }
@@ -650,6 +667,51 @@ mod tests {
                 "--aspirated-vowels",
                 "--aspirated-vowels",
             ],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn quiet_notes_are_an_independent_geometry_option() {
+        for (timing, name) in [
+            (renderer::Timing::Standard, "standard"),
+            (renderer::Timing::Responsive, "responsive"),
+        ] {
+            let options = parse(&[
+                "--quiet-notes",
+                "--geometry",
+                "2",
+                "--timing",
+                name,
+                "--aspirated-vowels",
+                "--frication",
+                "--capture",
+            ])
+            .unwrap()
+            .unwrap();
+            assert!(matches!(
+                options.action,
+                Action::Geometry {
+                    corrections: 2,
+                    timing: selected,
+                    frication: true,
+                    aspirated_vowels: true,
+                    quiet_notes: true,
+                    capture: true,
+                    ..
+                } if selected == timing
+            ));
+        }
+        for args in [
+            vec!["--quiet-notes"],
+            vec!["--model", "model.bin", "--quiet-notes"],
+            vec!["--capture", "--model", "model.bin", "--quiet-notes"],
+            vec!["--replay", "--quiet-notes"],
+            vec!["--tract-slopes", "2", "--quiet-notes"],
+            vec!["--reflex", "4", "0", "1", "20", "--quiet-notes"],
+            vec!["--geometry", "2", "--quiet-notes", "--quiet-notes"],
+            vec!["--geometry", "2", "--replay", "--quiet-notes"],
         ] {
             assert!(parse(&args).is_err(), "{args:?}");
         }

@@ -181,6 +181,7 @@ struct Observation {
     tracked_hz: f64,
     confidence: f64,
     voiced: bool,
+    quiet_note: bool,
     aspiration: f64,
     db: f64,
     active: f64,
@@ -193,6 +194,7 @@ impl Observation {
         tracked_hz: START_PITCH_HZ,
         confidence: 0.,
         voiced: false,
+        quiet_note: false,
         aspiration: 0.,
         db: -90.,
         active: 0.,
@@ -242,6 +244,7 @@ impl Tracker {
         bank: Arc<Bank>,
         aspiration: Option<Arc<Aspiration>>,
         timing: Timing,
+        quiet_notes: bool,
     ) -> Self {
         Self {
             oral: Path::new(&bank.vowels, 12.),
@@ -249,7 +252,7 @@ impl Tracker {
             bank,
             aspiration,
             analysis: Analysis::new(),
-            guide: Guide::new(timing),
+            guide: Guide::new(timing, quiet_notes),
             filter: Rumble::default(),
             audio: [[0.; HOP]; HISTORY],
             power: [[0.; HOP]; HISTORY],
@@ -275,7 +278,11 @@ impl Tracker {
         self.audio[i % HISTORY] = input;
         self.power[i % HISTORY] = input.map(|v| self.filter.power(v));
         self.pushed += 1;
-        let Pitch { hz, confidence } = self.guide.push(&input)?;
+        let Pitch {
+            hz,
+            confidence,
+            quiet_note,
+        } = self.guide.push(&input)?;
         let guide_delay = self.guide.delay();
         let n = i - guide_delay;
         let center = super::local_sample(n, HISTORY);
@@ -338,6 +345,7 @@ impl Tracker {
             tracked_hz: self.strong_pitch.unwrap_or(self.pitch),
             confidence: f64::from(confidence),
             voiced,
+            quiet_note,
             aspiration: aspirated.map_or(0., |(_, weight)| weight),
             db,
             active,
@@ -414,6 +422,14 @@ impl Tracker {
             .max((0.006 + drive * confidence * 0.32) as f32)
             .min(24.);
         row[JET_GAIN] = row[JET_GAIN].max((0.006 + drive * 0.22) as f32).min(24.);
+        if obs.quiet_note {
+            // Even a quiet radiated signal needs enough pressure and contact
+            // for the folds to oscillate. Match the quiet level with gain.
+            let support = ease(obs.rms, -76., -59.) as f32;
+            row[PRESSURE] = row[PRESSURE].max(560. * support);
+            row[ADDUCTION] = row[ADDUCTION].max(0.77 * support);
+            row[FOLD_GAIN] = (0.66 * 10_f64.powf(adjustment / 20.) as f32 * support).max(0.006);
+        }
         Estimate {
             index,
             row,
@@ -443,7 +459,7 @@ mod tests {
             spectrum: shape(bank.turbulence[0].energy),
             db: -36.,
         }));
-        let mut tracker = Tracker::new(Arc::clone(&bank), Some(atlas), Timing::Standard);
+        let mut tracker = Tracker::new(Arc::clone(&bank), Some(atlas), Timing::Standard, false);
         // One fully aspirated center frame and two jet frames give a half mix.
         tracker.observations[1] = Observation {
             aspiration: 1.,
@@ -472,7 +488,7 @@ mod tests {
             })
         };
         for (timing, milliseconds) in [(Timing::Standard, 65), (Timing::Responsive, 55)] {
-            let mut tracker = Tracker::new(Arc::clone(&bank), None, timing);
+            let mut tracker = Tracker::new(Arc::clone(&bank), None, timing, false);
             let delay = tracker.delay();
             assert_eq!(delay * HOP, milliseconds * RATE / 1000);
             for hop in 0..5 * HISTORY {

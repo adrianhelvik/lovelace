@@ -428,6 +428,28 @@ Listen for a whispered ending or a buzz creeping into a breath.
 [The tests](voice-lab-notebook.md#22-december--the-last-vowel-in-happy)
 showed both effects. This option leaves the pitch estimator alone.
 
+#### Keep a soft note after a loud one
+
+If a sung vowel turns into a hiss when the singer backs off, try
+`--quiet-notes`. The live guide listens for a recurring period across
+several adjacent windows. When it finds one in a gap, the controller
+can keep the folds vibrating and turn the resulting sound down.
+
+```sh
+uv run scripts/trace_voice.py fit singer.wav soft \
+  --renderer "$mirror" --initial stream --passes 3 --quiet-notes --iterations 0
+```
+
+For the live pipe use `voice_mirror --geometry 3 --quiet-notes`. In Rust
+call `PreparedVoice::new(profile)?.with_quiet_notes()` before starting
+the stream. Both timings use their existing lookahead. The option also
+works with `--frication` and `--aspirated-vowels`.
+
+Use a single clean voice. This check targets a drop within a performance.
+A uniformly faint microphone needs a level adjustment. Rumble can still
+hide the note. Listen for a buzz in low vowels and breaks near 700 Hz.
+See [the quiet-note measurements](voice-lab-notebook.md#22-december--can-the-folds-still-sing-softly).
+
 ### Drive a physical voice from a recording
 
 [voice_mirror](../crates/vocal/examples/voice_mirror.rs) listens to a

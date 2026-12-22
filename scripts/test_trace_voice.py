@@ -117,7 +117,7 @@ class ExampleRenderer:
     def capture(self, reference, model, scale):
         return gestures((self.samples + HOP - 1) // HOP + TAIL)
 
-    def follow(self, reference, passes, *, timing, frication=False, aspirated_vowels=False):
+    def follow(self, reference, passes, *, timing, frication=False, aspirated_vowels=False, quiet_notes=False):
         return gestures((self.samples + HOP - 1) // HOP + 1)
 
     def render(self, controls):
@@ -192,6 +192,7 @@ class TraceTests(unittest.TestCase):
             self.assertEqual(info["initialization"], "stream")
             self.assertNotIn("frication", info)
             self.assertNotIn("aspirated_vowels", info)
+            self.assertNotIn("quiet_notes", info)
             self.assertEqual(info["correction_passes"], 2 if passes is None else passes)
             self.assertNotIn("model", info["sha256"])
             self.assertNotIn("analysis_scale", info)
@@ -203,6 +204,30 @@ class TraceTests(unittest.TestCase):
                         {"initial": "stream", "frication": "on"}]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 trace.fit(source, self.folder / "bad", executable, **invalid)
+
+    @patch("trace_voice.Renderer", ExampleRenderer)
+    def test_stream_can_listen_for_quiet_notes_without_a_model(self):
+        source, executable, destination = (self.folder / name for name in ("source.wav", "renderer", "fit"))
+        executable.touch()
+        sf.write(source, tone(), RATE, subtype="FLOAT")
+        for initial in ("geometry", "observer"):
+            with self.subTest(initial=initial), self.assertRaisesRegex(ValueError, "--quiet-notes"):
+                trace.fit(source, destination, executable, initial=initial, quiet_notes=True)
+        with self.assertRaisesRegex(ValueError, "quiet_notes must be a boolean"):
+            trace.fit(source, destination, executable, initial="stream", quiet_notes=1)
+
+        count = (len(tone()) + HOP - 1) // HOP + 1
+        out = StringIO()
+        with patch.object(ExampleRenderer, "follow", autospec=True,
+                          return_value=gestures(count)) as follow, redirect_stdout(out):
+            trace.main(["fit", str(source), str(destination), "--renderer", str(executable),
+                        "--initial", "stream", "--iterations", "0", "--quiet-notes"])
+        self.assertEqual(follow.call_args.kwargs,
+                         {"timing": "standard", "frication": False, "aspirated_vowels": False, "quiet_notes": True})
+        result = json.loads(out.getvalue())
+        self.assertTrue(result["quiet_notes"])
+        self.assertNotIn("model", result["sha256"])
+        self.assertEqual(result, json.loads((destination / "metrics.json").read_text()))
 
     @patch("trace_voice.Renderer", ExampleRenderer)
     def test_frication_opt_in_is_sent_to_the_stream_and_recorded(self):
@@ -219,7 +244,7 @@ class TraceTests(unittest.TestCase):
         self.assertIs(result["frication"], True)
         self.assertNotIn("aspirated_vowels", result)
         self.assertEqual(follow.call_args.kwargs,
-                         {"timing": "responsive", "frication": True, "aspirated_vowels": False})
+                         {"timing": "responsive", "frication": True, "aspirated_vowels": False, "quiet_notes": False})
         self.assertEqual(result, json.loads((destination / "metrics.json").read_text()))
 
     @patch("trace_voice.Renderer", ExampleRenderer)
@@ -235,7 +260,7 @@ class TraceTests(unittest.TestCase):
                         "--initial", "stream", "--timing", "responsive", "--iterations", "0",
                         "--frication", "--aspirated-vowels"])
         self.assertEqual(follow.call_args.kwargs,
-                         {"timing": "responsive", "frication": True, "aspirated_vowels": True})
+                         {"timing": "responsive", "frication": True, "aspirated_vowels": True, "quiet_notes": False})
         info = json.loads(out.getvalue())
         self.assertIs(info["aspirated_vowels"], True)
         self.assertIs(info["frication"], True)
