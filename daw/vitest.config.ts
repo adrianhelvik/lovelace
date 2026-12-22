@@ -14,6 +14,8 @@ export default defineConfig({
     conditions: ["browser", "development"],
   },
   test: {
+    // Node has an empty `localStorage` of its own, which hides the one in jsdom.
+    execArgv: ["--no-experimental-webstorage"],
     environment: "node",
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
     // Workflow tests render the whole App in jsdom and take a few seconds
