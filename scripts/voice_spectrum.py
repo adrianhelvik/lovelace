@@ -5,9 +5,9 @@
 # ///
 """Export a self-contained listening and FFT comparison for physical takes.
 
-Pass one or more completed imitate_voice.py fit directories. Open the output
-HTML locally to switch between takes and compare the reference, initial
-physical render, and full fit on each take's original timeline.
+Pass completed imitate_voice.py or trace_voice.py fit directories. Open
+the output HTML locally to compare the reference, initial physical render,
+and full fit on each take's original timeline.
 """
 
 import argparse
@@ -90,7 +90,7 @@ def main(argv=None):
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("directories", metavar="FIT", nargs="+", type=Path,
-                        help="completed imitation fit directory")
+                        help="completed imitation fit directory from either script")
     parser.add_argument("--output", type=Path, required=True, help="new standalone HTML file")
     args = parser.parse_args(argv)
     try:

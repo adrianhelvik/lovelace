@@ -1,0 +1,182 @@
+"""Regression checks for fitting a voice without a phonetic score."""
+
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import numpy as np
+import soundfile as sf
+
+import trace_voice as trace
+import voice_inversion as inverse
+from voice_motion import HOP, RATE, RESPONSE, TAIL, read_motion
+
+
+def tone(hz=222., duration=.24, rate=RATE):
+    return (.1 * np.sin(np.arange(round(rate * duration)) * (2 * np.pi * hz / rate))).astype(np.float32)
+
+
+def gestures(frames):
+    return np.tile(np.array(
+        [85.] * 22 + [0., 660., .9, 222., 0., 0., .1, .02, .15, 1., .7, 14., .4, .3, .1, 17., 0.],
+        dtype=np.float32,
+    ), (frames, 1))
+
+
+class MotionSearchTests(unittest.TestCase):
+    def test_width_and_gain_coordinates_preserve_limits_and_categorical_decisions(self):
+        rows = gestures(4)
+        rows[1, 0] = 0.
+        rows[1, 31] = 0.
+        rows[2, 22] = 400.
+        rows[2, 38] = 1.
+        expected = rows.copy()
+        expected[1, 0] = .05  # The waveguide's residual oral leakage.
+        restored = inverse.physical(inverse.coordinates(rows))
+        np.testing.assert_allclose(restored, expected, atol=1e-6)
+        np.testing.assert_array_equal(restored[:, -2:], rows[:, -2:])
+        self.assertEqual(restored[0, 22], 0.)
+        self.assertNotIn(inverse.PITCH, inverse.ACTIVE)
+        self.assertFalse(set(inverse.ACTIVE) & {37, 38})
+
+    def test_melody_follows_the_stronger_period_through_weak_subharmonics(self):
+        wave = tone(246.) + .08 * tone(82.) + .6 * tone(492.)
+        pitch, confidence = inverse.melody(wave, np.arange(40) * .005)
+        np.testing.assert_allclose(pitch[8:36], 246., atol=2.)
+        self.assertGreater(np.mean(confidence[8:36]), .95)
+
+    def test_short_aperiodic_input_has_finite_pitch_and_no_voiced_targets(self):
+        silence = np.zeros(RATE // 20)
+        pitch, confidence = inverse.melody(silence, np.arange(10) * .005)
+        self.assertTrue(np.all(np.isfinite(pitch)))
+        np.testing.assert_array_equal(confidence, np.zeros(10))
+
+    def test_banded_solve_responds_locally_and_in_the_correct_direction(self):
+        count = 16
+        size = len(inverse.ACTIVE)
+        jacobian = np.zeros((count, 1, size))
+        jacobian[:, 0, 8] = 1.
+        error = np.zeros((count, 1))
+        error[7:9] = 4.
+        start = np.zeros((count, size))
+        step = inverse.solve_motion(jacobian, error, np.ones_like(error), start, 2.)
+        self.assertGreater(step[7, 8], step[3, 8])
+        self.assertGreater(step[7, 8], step[7, 7])
+        self.assertGreater(step[7, 7], 0.)
+        np.testing.assert_allclose(step, step[::-1], atol=1e-10)
+        np.testing.assert_allclose(step[:, 22:], 0.)
+        zero = inverse.solve_motion(jacobian, error, np.zeros_like(error), start, 2.)
+        np.testing.assert_array_equal(zero, start)
+
+    def test_contact_noise_and_no_energy_do_not_overflow_spectral_bins(self):
+        centers = np.arange(0, 2400, 240)
+        pitches = np.linspace(58., 1200., len(centers))
+        measurement = inverse.Measurements(tone(), centers, pitches, np.ones_like(pitches))
+        self.assertEqual(measurement.error(measurement.observe(tone())), 0.)
+        self.assertTrue(np.isfinite(measurement.observe(np.zeros_like(tone()))).all())
+        with self.assertRaisesRegex(ValueError, "same length"):
+            measurement.observe(np.zeros(2400))
+        with self.assertRaisesRegex(ValueError, "no audible material"):
+            inverse.Measurements(np.zeros(2400), centers, pitches, np.ones_like(pitches))
+
+
+class ExampleRenderer:
+    """Small deterministic test double for the external renderer boundary."""
+
+    def __init__(self, executable, profile, samples):
+        self.executable = executable
+        self.profile = profile
+        self.samples = samples
+
+    def capture(self, reference, model, scale):
+        return gestures((self.samples + HOP - 1) // HOP + TAIL)
+
+    def render(self, controls):
+        gains = np.repeat(controls[:, 31], HOP)[RESPONSE:RESPONSE + self.samples]
+        return tone(duration=self.samples / RATE) * (.65 * gains)
+
+    def batch(self, controls):
+        return np.stack([self.render(take) for take in controls])
+
+
+class TraceTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def test_clip_limits_mono_resampling_and_quiet_voices(self):
+        source = self.folder / "input.wav"
+        sf.write(source, .01 * tone(rate=16000), 16000, subtype="FLOAT")
+        result, gain = trace.load_audio(source)
+        self.assertEqual(result.shape, (len(tone()),))
+        self.assertGreater(gain, 1.)
+        for x in (np.zeros(RATE), tone(duration=.01), tone(duration=20.1), np.full(RATE, np.nan),
+                  np.stack([tone(), tone()], axis=1)):
+            sf.write(source, x, RATE, subtype="FLOAT")
+            with self.assertRaises(ValueError):
+                trace.load_audio(source)
+
+    def test_bend_and_support_are_applied_to_commands_without_mutating_the_original(self):
+        curve = self.folder / "curve.tsv"
+        curve.write_text("seconds\tpressure_ratio\tsemitones\tgain_db\n0\t1\t0\t0\n.05\t.5\t12\t-6\n")
+        changes = trace.curve_values(curve, 12, 1400)
+        before = gestures(12)
+        altered = trace.perform(before, 0., changes)
+        self.assertAlmostEqual(altered[5, 25], 222. * np.sqrt(2.), places=4)
+        self.assertEqual(altered[-1, 25], 444.)
+        self.assertEqual(altered[-1, 23], 330.)
+        self.assertAlmostEqual(altered[-1, 32], .7 * 10 ** (-6 / 20), places=5)
+        np.testing.assert_array_equal(before, gestures(12))
+        np.testing.assert_array_equal(before[:, :23], altered[:, :23])
+        np.testing.assert_array_equal(before[:, 33:], altered[:, 33:])
+        with self.assertRaises(ValueError):
+            trace.perform(before, 13., changes)
+
+    def test_bad_curve_does_not_silently_change_a_take(self):
+        curve = self.folder / "curve.tsv"
+        for text in (
+            "", "seconds\tgain_db\n", "seconds\tunknown\n0\t3", "seconds\tsemitones\n.2\t2",
+            "seconds\tgain_db\n0\tinf", "seconds\tgain_db\n0\t19",
+            "seconds\tsemitones\n0\t0\n0\t1", "seconds\tsemitones\n0\t0\t1",
+            "seconds\tgain_db\tgain_db\n0\t1\t1",
+        ):
+            curve.write_text(text)
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                trace.curve_values(curve, 12, 1400)
+
+    @patch("trace_voice.Renderer", ExampleRenderer)
+    def test_editable_motion_is_sufficient_for_sample_exact_replay(self):
+        source, model, executable = [self.folder / name for name in ("source.wav", "observer", "renderer")]
+        sf.write(source, tone(), RATE, subtype="FLOAT")
+        model.touch()
+        executable.touch()
+        for count in (0, 2):
+            directory = self.folder / str(count)
+            info = trace.fit(source, directory, executable, model, profile="af_heart", iterations=count)
+            self.assertEqual(info, json.loads((directory / "metrics.json").read_text()))
+            if count:
+                self.assertLess(info["selected_error_db"], info["initial_error_db"])
+                self.assertEqual(len(info["iteration_errors_db"]), count)
+            else:
+                self.assertIsNone(info["selected_error_db"])
+            path = directory / "motion.tsv"
+            _, frames, profile = read_motion(path)
+            self.assertEqual((frames, profile), (len(tone()), "af_heart"))
+            with self.assertRaises(ValueError):
+                trace.fit(source, directory, executable, model)
+        motion = self.folder / "standalone.tsv"
+        path.rename(motion)
+        source.unlink()
+        model.unlink()
+        destination = self.folder / "render.wav"
+        trace.render(motion, destination, executable)
+        np.testing.assert_array_equal(sf.read(destination)[0], sf.read(directory / "physical.wav")[0])
+        with self.assertRaises(ValueError):
+            trace.render(motion, destination, executable)
+
+
+if __name__ == "__main__":
+    unittest.main()

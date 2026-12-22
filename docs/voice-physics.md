@@ -6,15 +6,16 @@ folds carries the whispered invitation into a melody and back to a
 question. Try a smaller opening at the back of the folds, a shorter
 breath or a different shape for the long vowel in “home”.
 
-There are three ways to drive the physical instrument.
+Choose the input that best describes the performance.
 
 | Input at performance time | What the player controls | Where to start |
 | --- | --- | --- |
 | A score | IPA, timing, speech inflection, notes, gestures and the singer's anatomy | [Voice examples](../examples/voice/README.md#shape-the-instrument) |
 | A saved performance | The score and a new posture every 5 ms, with optional transposition | [Imitate one take](#imitate-one-take) |
+| An unaccompanied recording | Editable movements every 5 ms, without a score or transcript | [Fit by ear](#fit-a-performance-from-sound-alone) |
 | A stream | Pressure, fold posture, tube cross sections, velum and oral obstruction | [Change the sound in flight](#change-the-sound-in-flight) |
 
-All three compute the waveform locally. The voice pack is needed to
+All four compute the waveform locally. The voice pack is needed to
 **capture** a Kokoro reference. A fitted performance carries timing and
 articulation information from that recording. A singer's profile is much
 smaller and can perform new scores. You can also leave the profile out.
@@ -397,3 +398,67 @@ extra output block because it renders the final command. For an
 offline search, `--replay --batch-frames N` starts a fresh instrument
 every N rows and rejects incomplete takes. Check the exit status
 before using the result.
+
+### Fit a performance from sound alone
+
+[Trace a voice](../scripts/trace_voice.py) takes one dry mono recording.
+The words and melody can be unknown. The bundled [movement estimator](../examples/voice/imitation/two-voices.model)
+makes a first pass. An offline search plays candidate movements through
+the physical instrument and compares them with the recording. It can use
+later sounds to revise earlier movements. Use the live observer above
+for continuous input.
+
+Try a line that starts in speech, becomes a melody, and ends in a question.
+The second command needs only the resulting `motion.tsv` and renderer.
+
+```sh
+cargo build --release -p lovelace-vocal --example voice_mirror
+mirror=target/release/examples/voice_mirror
+uv run scripts/trace_voice.py fit examples/voice/imitation/continuum.wav room \
+  --renderer "$mirror" --profile af_heart --iterations 8
+uv run scripts/trace_voice.py render room/motion.tsv room-higher.wav \
+  --renderer "$mirror" --curve examples/voice/imitation/rise.tsv
+uv run scripts/voice_spectrum.py room --output compare.html
+```
+
+`reference.wav` is the analyzed recording, `start.wav` the first physical
+pass and `physical.wav` the selected fit. Replay without `--curve`
+recreates that fit. Every fit checks that rereading the saved movements
+reproduces its selected samples. No recording, score, model file or
+voice pack enters replay.
+
+For your own audio, omit `--profile` to start with the generic instrument.
+The fitter accepts 0.05 to 20 seconds at 8–192 kHz. It resamples to
+24 kHz, raises quiet takes toward an RMS of 0.05 within the available
+headroom and records the gain in `metrics.json`. Use a new output
+directory for each fit. The first pass is fast. The default six
+iterations each run the physical voice many times. Use `--iterations 0`
+to save the observer's movements immediately or `--jobs 1` to limit the
+search to one renderer at a time.
+
+#### Change the performance
+
+For a different key, use `--transpose 3` on render. For a different
+contour, edit [rise.tsv](../examples/voice/imitation/rise.tsv). The
+`seconds` column increases along the original take. Include any of the
+following columns. Changes interpolate linearly, holding the nearest
+value beyond each end of the curve.
+
+| Column | Effect |
+| --- | --- |
+| `semitones` | Add an interval to the changing pitch. The total including `--transpose` must stay within ±24 semitones. |
+| `gain_db` | Adjust both source levels together from −60 to +18 dB. |
+| `pressure_ratio` | Multiply driving pressure by 0–2. This can change the timbre or stop phonation. |
+
+Transposition includes the same fold gain compensation as live
+playback. The instrument rejects changes outside its physical limits.
+For finer control edit the unit-labelled columns in `motion.tsv`.
+Preserve the first two lines, the number of rows and the 5 ms grid.
+Try changing `velum_mm2` over a few rows approaching a nasal consonant,
+or `spread_fraction` on a sustained vowel. Anatomy can be overridden
+with `--profile`, including `--profile generic`.
+
+The inverse problem has several solutions. Spectral agreement can
+improve even when measured tongue motion agrees less well. Listen to
+the consonants, low endings and changes in vowel quality. See the
+[experiments and limitations](voice-lab-notebook.md#22-december--movements-from-an-unscored-recording).

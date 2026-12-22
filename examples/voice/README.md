@@ -117,7 +117,9 @@ Try `{ model: "physical", profile: "af_heart" }` in place of Linn. The
 instrument keeps a small table of vocal postures calibrated from sustained
 vowels. It can use the table on new words and notes without the pack.
 The [voice lab](../../docs/voice-physics.md) explains how to make and
-listen to a closer imitation of a particular take.
+listen to a closer imitation of a particular take. If you only have a
+recording, [recover editable movements from the sound](../../docs/voice-physics.md#fit-a-performance-from-sound-alone)
+and bend the melody with [a few keyframes](imitation/rise.tsv).
 
 ### Give the singer a vowel
 

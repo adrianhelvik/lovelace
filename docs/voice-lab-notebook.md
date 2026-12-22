@@ -694,3 +694,111 @@ mean absolute error fell from 7.04 to 1.32 dB. The same initial
 posture worsened the spectral fit to Bella’s vowel. This result
 motivates checking new vowels and pitches before adopting that
 solver. `--motor-noise 0` alone does not perform harmonic refinement.
+
+### Sealed check on new held notes
+
+We used the same four profiles on twelve development phrases, then
+froze an automatic harmonic refinement for sixteen new phrases.
+The method estimates coherent partials inside steady voiced regions
+and adjusts fold and tract controls at 160 ms knots. The independent
+readout uses a 66 ms projection inside note cores selected from the
+written clock. The primary result is the median paired difference
+after averaging three fresh random sequences within each take.
+
+Before examining the sixteen, we required a gain of at least 0.20 dB,
+a positive result on at least twelve takes and a paired bootstrap
+interval excluding zero, alongside limits on pitch, level and edge
+regressions. Thirteen took a beneficial step, two took no step and
+one reverted to the original fit. The median gain was 0.174 dB with
+a descriptive 95% interval of 0.087–0.255 dB from resampling takes.
+Broadband core error fell 0.043 dB and level error rose 0.034 dB.
+All pitch and edge checks passed. The result missed the required
+gain. The typical listening pair was hard to distinguish, so we kept
+the method as a research experiment.
+
+## 22 December · Movements from an unscored recording
+
+Can the physical instrument recover the words and melody without seeing
+either in writing? We separated the causal [observer](../crates/vocal/examples/voice_mirror/follower.rs)
+from [playback](../crates/vocal/examples/voice_mirror/renderer.rs).
+With the Kokoro pack unavailable, we checked two phrases for four input
+voices at zero, +3 and −7 semitones. Every replay matched the original
+live executable after its 600 silent startup samples, through the
+last overlapping sample. The extra block renders the last decision.
+
+[The offline search](../scripts/voice_inversion.py) starts from those
+39 control values per hop. A filtered autocorrelation pitch estimate
+guides the folds. We apply the filter only to the signal used for this
+estimate. A raw pitch search had interpreted part of Nicole's roughly
+245 Hz vowel as 82 Hz. Pitch then looked accurate against the same
+mistaken estimator, despite an audible growl. The reasoning behind
+[filtered autocorrelation](https://praat.org/manual/pitch_analysis_by_filtered_autocorrelation.html)
+motivated the separate analysis path. Quiet endings and high notes
+outside the search range, 56–855 Hz, remain difficult.
+
+### What the search measures
+
+A 40 ms Hann window advances every 10 ms. We measure 44 bands, 13
+harmonics when resolvable, and two level estimates. We perturb 36
+continuous controls on either side of the current performance. The
+registered pitch, constriction index and release flag stay fixed. Each
+perturbation replays the complete gesture through the two-mass folds,
+coupled airways and jets. A local linear approximation neglects some
+of that system's memory. A joint solve discourages abrupt changes
+across neighbouring sections and instants. We test three step sizes
+on the actual instrument and save the best performance including the
+unmodified first pass. A fit can trade source strength against the
+output gains. It cannot identify a person's lung pressure.
+
+On the [included performance](../examples/voice/imitation/continuum.wav)
+eight iterations with the Heart profile reduced this weighted absolute
+error from 3.43 to 1.53 dB. These numbers use the new objective. The
+score-based tables above use a different measure. We copied only
+`motion.tsv` to an empty directory. Replay was sample-identical to
+the fitted waveform. With [a written curve](../examples/voice/imitation/rise.tsv)
+applied, the initial 990 ms remained identical. The measured median
+pitch changes on the three plateaus were 200, 299 and 500 cents.
+The last question returned within a cent of the original median pitch.
+This is one editing demonstration on a familiar voice.
+
+### Did the tongue move that way?
+
+A separate check used synchronized [MOCHA-TIMIT](https://www.cstr.ed.ac.uk/research/projects/artic/mocha.html)
+microphone recordings, electromagnetic coils and palate contacts from
+Alan Wrench and colleagues at Queen Margaret University College.
+We used the data locally for research under the
+[archive terms](https://data.cstr.ed.ac.uk/mocha/LICENCE.txt).
+The fit received only sound. The sensors were reserved for measurement.
+Other work on [articulatory copy synthesis](https://arxiv.org/abs/2612.07208)
+also reports that better acoustics need not imply closer movement.
+
+The measurement streams end at different times. On 42 sentences per
+person, known lip closures, tongue movements and tongue contacts favored
+a fixed −5 ms offset from the microphone to the movement clock for
+both readers. We scored only the active overlap. The 12-byte palate
+records in this release have four trailing zero bytes. The variable
+eight bytes end with a six-contact row. We checked row orientation
+against anterior and posterior phone labels before scoring the model.
+
+We compared changes in lip separation with the width at the lips.
+For the front and back of the tongue, we compared the negative of
+vertical coil position with the narrower of two neighbouring tube
+widths, sections 18–19 and 12–13 respectively, counted from zero at
+the glottis. For the velum we compared lowering with the square root
+of the port area. These are proxies. A point on the tongue cannot
+measure a complete tube cross section.
+
+On 20 further sentences per reader the mean within-sentence rank
+correlations for the one-pass commands were 0.48 for lip opening,
+0.47 for anterior tongue, 0.30 for posterior tongue and 0.07 for
+the velum. Delaying the simulated gestures circularly by 300 ms
+gave −0.08, −0.08, 0.01 and 0.02. Even microphone energy alone gave
+0.22 for the velum. Its opening is especially uncertain.
+
+On the first six of those sentences from each speaker, six offline
+iterations improved an independent envelope error on every utterance.
+The average of the twelve median errors fell from 4.75 to 2.80 dB.
+Lip agreement rose from 0.49 to 0.56. Posterior tongue agreement fell
+from 0.26 to 0.21. The two speakers read the same sentences. The
+sample is small and the results are exploratory. We keep acoustic,
+word and movement checks separate.
