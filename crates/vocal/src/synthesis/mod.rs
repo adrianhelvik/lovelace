@@ -373,8 +373,9 @@ use performance::Plan;
 pub use profile::PhysicalProfile;
 pub use selectors::{inline_pins, phone_index};
 pub use tract::{
-    PhysicalControlError, PhysicalControls, PhysicalJet, PhysicalJetTarget, PhysicalProbe,
-    PhysicalVoice, PhysicalWaveguideControls, PHYSICAL_WAVEGUIDE_SECTIONS,
+    physical_tract_impulse, PhysicalControlError, PhysicalControls, PhysicalJet, PhysicalJetTarget,
+    PhysicalProbe, PhysicalTractRadiation, PhysicalVoice, PhysicalWaveguideControls,
+    PHYSICAL_TRACT_SAMPLE_RATE, PHYSICAL_WAVEGUIDE_SECTIONS,
 };
 
 /// Resolve the singer's pronunciation, written beats and directions without

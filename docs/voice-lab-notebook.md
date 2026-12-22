@@ -865,3 +865,52 @@ replayed to a file with the same SHA-256 as the selected physical WAV
 in that environment. The search took about 99 s on one worker for
 the 4.99 s take. The cost is incurred during the search, once per
 performance. The saved movements can be played at other pitches.
+
+## 22 December · Does the tract project the note?
+
+The [passive impulse test](voice-physics.md#measure-a-fixed-tract) starts
+the ventricle, mouth, nose and wall system at rest. A unit impulse in
+volume flow drives the true glottal entrance. The propagation and
+radiation code is shared with the singer. We compared an 8,192-sample
+response at 48 kHz with a second calculation that solves the stationary
+junction equations in the frequency domain. The 25 geometries include
+five vowels at three scales, nasal coupling, closures and irregular
+sections. Between 80 and 8,500 Hz the largest relative complex norm error
+was 0.000042. Matched lip peaks interpolated on the same frequency grid
+differed by less than 0.006 Hz. These are numerical agreement tests.
+The FFT bin spacing itself was 5.86 Hz. Neither implementation measures
+an actual singer's resonance frequencies.
+
+We then tested one suggestion from the
+[literature on belt and vowel modification](https://doi.org/10.1016/j.jvoice.2023.01.004).
+Could repositioning a resonance strengthen the second harmonic (H2)
+selectively? The [CVT Overdrive study](https://www.sciencedirect.com/science/article/pii/S0892199716305094)
+also motivated a separate pressure comparison. Here we used a fixed
+Overdrive setting as a starting point. We made no inference about
+which vocal mode someone was using from the output spectrum.
+
+The passive search targeted the first lip resonance slightly above
+twice the pitch. We limited predicted movements of the first and
+second resonances to 3.2 and 1.55 semitones respectively. We required
+a predicted H2 gain of at least 1.5 dB through a ±30 cent detuning,
+as well as a gain relative to neighbouring harmonics. The search
+could decline to move. We then sounded each note with the moving
+folds and measured the actual result.
+
+On 30 new Heart and Michael vowel–pitch pairs, nine passed. All /i/
+and /u/ cases remained unchanged. On the nine, the median change
+in H2 was +3.00 dB, and H2 relative to the fundamental gained 2.68 dB.
+With the same airways as the baseline, 25% more driving pressure
+raised H2 by 2.70 dB but changed the relative level by −0.01 dB.
+Reversing the geometry change lowered the relative level by 1.98 dB.
+These summaries describe only eligible notes.
+
+On 24 more pairs using Bella and Nicole and four different vowels,
+the unchanged rule selected ten. Their median relative gain was
+4.12 dB. The largest change brought an intended /ʌ/ closer to the
+stock /æ/ in the first two resonance frequencies. A second test with
+a replay check changed five of 15 constructed notes but left all
+three chosen fitted intervals alone. An exploratory search found
+no further qualifying move in 38 shorter windows of those fits.
+We kept the measurement tool. Automatic vowel changes would need
+separate checks of vowel identity and transfer.

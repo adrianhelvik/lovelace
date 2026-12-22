@@ -402,7 +402,20 @@ impl Airway {
         self.propagate(wave + IMPEDANCE * air / throat)
     }
 
+    /// Propagate a prescribed true-glottal flow through the passive ventricle and tract.
+    pub(super) fn prescribe_flow(&mut self, flow: f32) -> [f32; 3] {
+        let width = self.mouth.width[0];
+        let returning = self.mouth.backward[0];
+        let (_, outward) = self.ventricle.exchange(returning, width, |_, _| flow);
+        self.propagate_ports(outward)
+    }
+
     fn propagate(&mut self, input: f32) -> f32 {
+        let [lips, nose, walls] = self.propagate_ports(input);
+        radiation(lips + nose + walls)
+    }
+
+    fn propagate_ports(&mut self, input: f32) -> [f32; 3] {
         let (mouth, nose, i) = (&mut self.mouth, &mut self.nose, VELUM);
         let initial = mouth.advance(0, input);
         let incoming = mouth.loaded(1..i, initial, &mut self.pharynx);
@@ -421,13 +434,63 @@ impl Airway {
         let flow = self.pharynx.flow() + self.cheeks.flow();
         let wall = flow - self.wall_flow;
         self.wall_flow = flow;
-        (mouth.radiate(lips) + nose.radiate(nostrils) + wall) * RATE * 0.19
+        [mouth.radiate(lips), nose.radiate(nostrils), wall]
     }
+}
+
+/// Convert the change in radiated flow into the solver's output units.
+pub(super) fn radiation(difference: f32) -> f32 {
+    difference * RATE * 0.19
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prescribed_flow_superposes_and_the_radiation_decays() {
+        fn response(input: impl Fn(usize) -> f32) -> Vec<[f32; 3]> {
+            let mut tract = Airway::new(Larynx::default(), 1.13, None);
+            let widths = std::array::from_fn(|i| 0.6 + 0.7 * i as f32 / LENGTH as f32);
+            tract.shape(&widths, 0.38, true);
+            (0..4096).map(|i| tract.prescribe_flow(input(i))).collect()
+        }
+
+        let zero = response(|_| 0.0);
+        assert!(zero.iter().flatten().all(|&sample| sample == 0.0));
+        let first = response(|i| if i == 0 { 1.0 } else { 0.0 });
+        let second = response(|i| if i == 19 { -0.38 } else { 0.0 });
+        let both = response(|i| match i {
+            0 => 1.0,
+            19 => -0.38,
+            _ => 0.0,
+        });
+        let energy = |data: &[[f32; 3]], component| {
+            data.iter()
+                .map(|row| f64::from(row[component]).powi(2))
+                .sum::<f64>()
+        };
+        for component in 0..3 {
+            let total = energy(&first, component);
+            let tail = energy(&first[2048..], component);
+            let quieter = energy(&second, component);
+            assert!(
+                total > 0.0 && tail < total * 1e-8,
+                "component {component}: tail {tail}, total {total}"
+            );
+            assert!((quieter / total - 0.38_f64.powi(2)).abs() < 2e-6);
+        }
+        let peak = first
+            .iter()
+            .flatten()
+            .map(|value| value.abs())
+            .fold(0.0_f32, f32::max);
+        for ((a, b), both) in first.iter().zip(&second).zip(&both) {
+            for j in 0..3 {
+                assert!((a[j] + b[j] - both[j]).abs() < 1e-5 * peak);
+            }
+        }
+    }
 
     #[test]
     fn an_obstacle_raises_pressure_without_adding_volume_flow() {

@@ -7,8 +7,10 @@ use crate::synthesis::{
     ipa, validate, Larynx, PhysicalFrame, PhysicalProfile, Score, Voice, SAMPLE_RATE,
 };
 
+mod impulse;
 mod jet;
 
+pub use impulse::{physical_tract_impulse, PhysicalTractRadiation, PHYSICAL_TRACT_SAMPLE_RATE};
 pub use jet::{PhysicalJet, PhysicalJetTarget};
 
 use super::areas::{target, Shape, POINTS};
@@ -108,13 +110,21 @@ impl PhysicalControlError {
     }
 }
 
+fn validate_tract(oral_areas_mm2: &[f32], velum_area_mm2: f32) -> Result<(), PhysicalControlError> {
+    for (section, &area) in oral_areas_mm2.iter().enumerate() {
+        PhysicalControlError::check("oral_areas_mm2", Some(section), area, 0.0, 2500.0)?;
+    }
+    PhysicalControlError::check("velum_area_mm2", None, velum_area_mm2, 0.0, 400.0)
+}
+
+fn oral_width(area_mm2: f32) -> f32 {
+    area_mm2.max(0.05).sqrt() * 0.1
+}
+
 impl<const SECTIONS: usize> PhysicalControls<SECTIONS> {
     fn validate(&self, fold_limit: f32) -> Result<(), PhysicalControlError> {
-        for (section, &area) in self.oral_areas_mm2.iter().enumerate() {
-            PhysicalControlError::check("oral_areas_mm2", Some(section), area, 0.0, 2500.0)?;
-        }
+        validate_tract(&self.oral_areas_mm2, self.velum_area_mm2)?;
         for (field, value, min, max) in [
-            ("velum_area_mm2", self.velum_area_mm2, 0.0, 400.0),
             ("pressure_pa", self.pressure_pa, 0.0, 2000.0),
             ("adduction", self.adduction, 0.0, 1.0),
             ("pitch_hz", self.pitch_hz, 32.0, 2100.0),
@@ -167,9 +177,7 @@ struct Point {
 
 impl From<PhysicalControls> for Point {
     fn from(controls: PhysicalControls) -> Self {
-        let width = controls
-            .oral_areas_mm2
-            .map(|area| area.max(0.05).sqrt() * 0.1);
+        let width = controls.oral_areas_mm2.map(oral_width);
         Self::new(
             Geometry::new(width, controls.velum_area_mm2 * 0.01),
             controls,
@@ -420,9 +428,7 @@ impl PhysicalVoice {
             target.validate()?;
         }
         let geometry = Geometry {
-            width: controls
-                .oral_areas_mm2
-                .map(|area| area.max(0.05).sqrt() * 0.1),
+            width: controls.oral_areas_mm2.map(oral_width),
             velum: (controls.velum_area_mm2 * 0.01).sqrt(),
         };
         self.ramp_to(Point::new(geometry, controls), samples);

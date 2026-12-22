@@ -356,6 +356,38 @@ number of samples. Pass `None` to let the driven jet decay. Invalid
 values leave the whole previous gesture in place. For score playback,
 saved gestures and direct control, the learned observer is unnecessary.
 
+### Measure a fixed tract
+
+[The impulse probe](../crates/vocal/examples/voice_tract_impulse.rs)
+accepts 22 actual oral areas in mm², from the outlet of the laryngeal
+ventricle to the lips. It applies one sample of unit volume flow at
+the true glottis, starting at rest. The three output channels are lip,
+nose and wall radiation at 48 kHz. The numbers are for analysis.
+**Do not play the unscaled impulse through headphones.**
+
+```sh
+cargo build --release -p lovelace-vocal --example voice_tract_impulse
+python3 -c 'print(*([200] * 22))' |
+  target/release/examples/voice_tract_impulse 1.0 0 4096 > tract.f32le
+```
+
+The optional arguments give the frequency scale (0.5–2), open nasal
+port area (0–400 mm²), and response length (1–48,000 samples per
+channel). Defaults are shown above. The output is raw little-endian
+float32. In Python, use `numpy.fromfile("tract.f32le", "<f4").reshape(-1, 3)`.
+To examine interference between paths, add the signed channels before
+taking the FFT. To locate mouth resonances, inspect the first channel
+separately. Nearly closed passages can ring longer than an open vowel.
+
+In Rust, call [`physical_tract_impulse`](../crates/vocal/src/synthesis/tract/physical/live/impulse.rs)
+with the same geometry, nasal opening, scale and a mutable slice of
+`PhysicalTractRadiation`. The function uses the synthesis waveguide,
+with glottal flow prescribed independently of the returning pressure.
+It leaves out fold motion, turbulence, microphone gain and output
+resampling. A strong peak reveals where the tract can reinforce sound.
+Whether a sung note actually excites that peak depends on its source
+and the interaction with the moving folds.
+
 ### Record the movements and play them back
 
 Use `--capture` to save a performance for another physical voice. It

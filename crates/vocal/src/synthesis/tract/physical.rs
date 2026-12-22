@@ -18,8 +18,9 @@ use super::{
 use crate::synthesis::Larynx;
 use geometry::{Dimensions, Geometry, Gesture};
 pub use live::{
-    PhysicalControlError, PhysicalControls, PhysicalJet, PhysicalJetTarget, PhysicalProbe,
-    PhysicalVoice, PhysicalWaveguideControls, PHYSICAL_WAVEGUIDE_SECTIONS,
+    physical_tract_impulse, PhysicalControlError, PhysicalControls, PhysicalJet, PhysicalJetTarget,
+    PhysicalProbe, PhysicalTractRadiation, PhysicalVoice, PhysicalWaveguideControls,
+    PHYSICAL_TRACT_SAMPLE_RATE, PHYSICAL_WAVEGUIDE_SECTIONS,
 };
 use oral_jet::OralJet;
 use waveguide::Airway;

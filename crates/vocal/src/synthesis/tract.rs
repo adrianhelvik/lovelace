@@ -20,8 +20,9 @@ use articulation::{Articulation, Sound};
 use consonants::Turbulence;
 use glottis::{Aspiration, Glottis};
 pub use physical::{
-    PhysicalControlError, PhysicalControls, PhysicalJet, PhysicalJetTarget, PhysicalProbe,
-    PhysicalVoice, PhysicalWaveguideControls, PHYSICAL_WAVEGUIDE_SECTIONS,
+    physical_tract_impulse, PhysicalControlError, PhysicalControls, PhysicalJet, PhysicalJetTarget,
+    PhysicalProbe, PhysicalTractRadiation, PhysicalVoice, PhysicalWaveguideControls,
+    PHYSICAL_TRACT_SAMPLE_RATE, PHYSICAL_WAVEGUIDE_SECTIONS,
 };
 use resonance::Cavities;
 pub(super) use resonance::{resonance, Resonator};
