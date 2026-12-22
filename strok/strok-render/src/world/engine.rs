@@ -27,10 +27,13 @@ const FIRST_LOOK: u32 = 16;
 /// Noise, as a share of the brightness, that nobody can see.
 const UNSEEN: f32 = 0.04;
 
+/// Draws an SVG at a size in pixels.
+pub type Rasterize<'a> = dyn Fn(&str, u32, u32) -> Result<Vec<u8>, String> + 'a;
+
 /// Draws the drawings of a world.
 pub struct Painter<'a> {
     /// Draws an SVG at a size in pixels, as premultiplied RGBA8.
-    pub rasterize: &'a dyn Fn(&str, u32, u32) -> Result<Vec<u8>, String>,
+    pub rasterize: &'a Rasterize<'a>,
     /// Finds the photos and videos in them. Two resolvers can have different
     /// files behind the same name.
     pub media: Option<MediaResolver>,

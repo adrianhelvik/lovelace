@@ -730,257 +730,271 @@ fn clamp_light(c: vec3f, bounce: u32) -> vec3f {
   return c * min(1.0, limit / max(top, 1e-9));
 }
 
-fn follow(start: vec3f, start_direction: vec3f) -> Result {
-  var out: Result;
-  out.counts = 1.0;
-  var origin = start;
-  var direction = start_direction;
-  var carried = vec3f(1.0);
+// A path of light, from the camera and backwards.
+struct Path {
+  out: Result,
+  origin: vec3f,
   // The chance with which the last bounce picked this direction. Zero means
   // that aiming at lights could not have found it: the camera, or glass.
-  var chance = 0.0;
-  var described = false;
-  var bounce = 0u;
-  var inside_of = 0xffffffffu;
-  let sees_first = SEES_SOLID | SEES_THIN;
-  var sees = sees_first;
-  var travelled = 0.0;
+  chance: f32,
+  direction: vec3f,
+  travelled: f32,
+  carried: vec3f,
+  bounce: u32,
+  step_: u32,
+  sees: u32,
+  // The first thing that is not a mirror or glass is known.
+  described: bool,
   // Seen by the camera, if only in a mirror or through glass.
-  var sharp = true;
+  sharp: bool,
   // Nothing but glass between here and the camera.
-  var straight = true;
+  straight: bool,
+}
 
-  for (var step_ = 0u; step_ < 48u; step_++) {
-    let hit = closest(origin, direction, FAR, sees);
-    if (hit.t < 0.0) {
-      if (straight && view.forward.w > 0.5) {
-        // Nothing here, or only glass: the document shows through.
-        if (all(out.light == vec3f(0.0))) { out.counts = 0.0; }
-        return out;
-      }
-      if (straight && view.backdrop.w > 0.5) {
-        if (step_ == 0u) {
-          out.counts = 0.0;
-          out.drawing = view.backdrop.rgb;
-          out.drawn = 1.0;
-        } else {
-          out.light += carried * view.backdrop.rgb / view.up.w;
-        }
-        return out;
-      }
-      var found = sky_light(direction);
-      if (chance > 0.0) { found *= balance(chance, sky_chance(direction) * view.sky.z); }
-      if (view.sun_light.w > 0.0 && dot(direction, view.sun.xyz) > view.sun.w) {
-        // The disc of the sun, seen directly or in a reflection.
-        let solid = 2.0 * PI * (1.0 - view.sun.w);
-        let weight = select(1.0, balance(chance, 1.0 / solid), chance > 0.0);
-        found += view.sun_light.rgb / solid * weight;
-      }
-      out.light += clamp_light(carried * found, bounce);
-      return out;
+var<private> path: Path;
+
+fn set_out(origin: vec3f, direction: vec3f) {
+  path = Path();
+  path.out.counts = 1.0;
+  path.origin = origin;
+  path.direction = direction;
+  path.carried = vec3f(1.0);
+  path.sees = SEES_SOLID | SEES_THIN;
+  path.sharp = true;
+  path.straight = true;
+}
+
+// Follow the path to the next surface. True when it has ended.
+fn advance() -> bool {
+  let hit = closest(path.origin, path.direction, FAR, path.sees);
+  if (hit.t < 0.0) {
+    if (path.straight && view.forward.w > 0.5) {
+      // Nothing here, or only glass: the document shows through.
+      if (all(path.out.light == vec3f(0.0))) { path.out.counts = 0.0; }
+      return true;
     }
-
-    let p = point_at(hit, origin, direction, select(ROUGHLY, CLOSELY, sharp));
-    let s = surfaces[p.surface];
-    travelled += hit.t;
-
-    // Light is lost on its way through colored glass.
-    if (p.inside && s.clear > 0.0) { carried *= exp(-s.absorb * hit.t); }
-
-    if (p.inside && (s.flags & FLAG_ONE_SIDED) != 0u) {
-      origin = leave(p.position, -p.flat_normal);
-      continue;
-    }
-
-    // Transparent parts of a drawing are not there.
-    if (p.opacity < 0.999 && random2().x >= p.opacity) {
-      origin = leave(p.position, -p.flat_normal);
-      continue;
-    }
-
-    if ((s.flags & FLAG_SCREEN) != 0u) {
-      if (!described && step_ < 12u && all(carried == vec3f(1.0))) {
-        // Shown exactly as drawn, after everything that changes colors.
-        out.counts = 0.0;
-        out.drawing = p.color;
-        out.drawn = 1.0;
-        return out;
-      }
-      var found = p.color * s.glow;
-      if (chance > 0.0 && !p.inside) {
-        let near = abs(dot(p.flat_normal, direction));
-        found *= balance(chance, lamp_chance(hit, p) * hit.t * hit.t / max(near, 1e-4));
-      }
-      out.light += clamp_light(carried * found, bounce);
-      return out;
-    }
-
-    if (any(s.glow > vec3f(0.0)) && !p.inside) {
-      var found = s.glow;
-      if ((s.flags & FLAG_PICTURE) != 0u) { found *= p.color; }
-      if (chance > 0.0) {
-        let near = abs(dot(p.flat_normal, direction));
-        found *= balance(chance, lamp_chance(hit, p) * hit.t * hit.t / max(near, 1e-4));
-      }
-      out.light += clamp_light(carried * found, bounce);
-      if ((s.flags & FLAG_LAMP) != 0u) { return out; }
-    }
-    if ((s.flags & FLAG_LAMP) != 0u) {
-      // Lamps shine one way. From behind they are not there.
-      origin = leave(p.position, -p.flat_normal);
-      continue;
-    }
-
-    let l = look_at(p, s, direction);
-
-    if (!described) {
-      let smooth_glass = l.clear > 0.5 && p.roughness < 0.2;
-      let mirror = s.metal > 0.5 && p.roughness < 0.12;
-      if (!(smooth_glass || mirror) || step_ > 5u) {
-        described = true;
-        out.albedo = carried * mix(p.color, vec3f(1.0), l.coat_shine);
-        out.seen = 1.0;
-        out.normal = p.normal;
-        out.distance = select(-travelled, travelled, step_ == 0u);
-      } else if (out.seen == 0.0) {
-        out.seen = 1.0;
-        out.albedo = vec3f(1.0);
-        out.normal = p.normal;
-        out.distance = travelled;
-      }
-    }
-
-    if ((s.flags & FLAG_CATCHER) != 0u && step_ == 0u) {
-      // The floor is invisible. Remember how much of its light is blocked.
-      out.counts = 0.0;
-      out.catches = 1.0;
-      let from_ = leave(p.position, p.flat_normal);
-      if (view.sun_light.w > 0.0) {
-        let d = sun_direction();
-        let e = luminance(view.sun_light.rgb) * max(dot(d, p.normal), 0.0);
-        out.possible += e;
-        out.received += e * luminance(open_way(from_, d, FAR));
-      }
-      let a = aim(from_);
-      if (a.chance > 0.0) {
-        let e = luminance(a.light) * max(dot(a.direction, p.normal), 0.0) / a.chance;
-        out.possible += e;
-        out.received += e * luminance(open_way(from_, a.direction, a.far));
-      }
-      return out;
-    }
-
-    // Light that goes through.
-    if (l.clear > 0.0 && (p.inside || random2().x < l.clear)) {
-      let ratio = select(s.bend, 1.0 / s.bend, p.inside);
-      let h = visible_normal(l.wo, max(l.alpha, 0.0001), random2());
-      let vh = max(dot(l.wo, h), 1e-5);
-      let f = fresnel(vh, ratio);
-      let outside = leave(p.position, p.flat_normal);
-      if (random2().x < f) {
-        let wi = reflect(-l.wo, h);
-        if (wi.z <= 0.0) { return out; }
-        if (!p.inside) { straight = false; }
-        direction = l.axes * wi;
-        origin = outside;
+    if (path.straight && view.backdrop.w > 0.5) {
+      if (path.step_ == 0u) {
+        path.out.counts = 0.0;
+        path.out.drawing = view.backdrop.rgb;
+        path.out.drawn = 1.0;
       } else {
-        let wi = refract(-l.wo, h, 1.0 / ratio);
-        if (dot(wi, wi) < 0.5 || wi.z >= 0.0) { return out; }
-        direction = normalize(l.axes * wi);
-        origin = leave(p.position, -p.flat_normal);
+        path.out.light += path.carried * view.backdrop.rgb / view.up.w;
       }
-      chance = 0.0;
-      sees = sees_first | SEES_LAMP;
-      if (step_ > 40u) { return out; }
-      continue;
+      return true;
     }
-
-    var from_ = leave(p.position, p.flat_normal);
-    var seen = l;
-    var normal = p.normal;
-    var flat_normal = p.flat_normal;
-
-    // Light that wanders around inside, as in wax, and comes out elsewhere.
-    // Where that is within the same pixel, or nobody looks, it is plain color.
-    let blend = travelled * length(view.right.xyz) / f32(view.size.x);
-    let soft = sharp && s.soft > 0.0 && random2().x < s.soft * 0.35 / blend - 1.0;
-    if (soft && random2().x < l.chance.z) {
-      let exit = wander(p, s, hit.thing, l);
-      if (exit.t < 0.0) { return out; }
-      carried *= exit.color * l.body * (1.0 - l.coat_shine) / l.chance.z;
-      from_ = leave(exit.position, exit.normal);
-      normal = exit.normal;
-      flat_normal = exit.normal;
-      seen.axes = frame_of(normal);
-      seen.wo = vec3f(0.0, 0.0, 1.0);
-      seen.color = vec3f(1.0);
-      seen.shine = vec3f(0.0);
-      seen.edge = 0.0;
-      seen.boost = vec3f(1.0);
-      seen.body = 1.0;
-      seen.coat = 0.0;
-      seen.coat_shine = 0.0;
-      seen.fuzz = 0.0;
-      seen.rough = 0.0;
-      seen.clear = 0.0;
-      seen.chance = vec3f(0.0, 0.0, 1.0);
-    } else if (soft) {
-      // Only the reflection is left on this branch.
-      carried /= 1.0 - l.chance.z;
-      seen.color = vec3f(0.0);
-      seen.fuzz = 0.0;
-      seen.chance = vec3f(l.chance.x, l.chance.y, 0.0) / (1.0 - l.chance.z);
+    var found = sky_light(path.direction);
+    if (path.chance > 0.0) { found *= balance(path.chance, sky_chance(path.direction) * view.sky.z); }
+    if (view.sun_light.w > 0.0 && dot(path.direction, view.sun.xyz) > view.sun.w) {
+      // The disc of the sun, seen directly or in a reflection.
+      let solid = 2.0 * PI * (1.0 - view.sun.w);
+      let weight = select(1.0, balance(path.chance, 1.0 / solid), path.chance > 0.0);
+      found += view.sun_light.rgb / solid * weight;
     }
+    path.out.light += clamp_light(path.carried * found, path.bounce);
+    return true;
+  }
 
-    // Aim at the sun and at one other light. Light that already bounced picks
-    // one of the two, and counts it double.
-    let both = bounce == 0u || view.sun_light.w == 0.0;
-    let sunny = both || random2().x < 0.5;
-    let count = select(2.0, 1.0, both);
-    if (sunny && view.sun_light.w > 0.0) {
-      let d = sun_direction();
-      if (dot(d, flat_normal) > 0.0) {
-        let r = reflect_at(seen, d * seen.axes);
-        if (max(r.x, max(r.y, r.z)) > 0.0) {
-          let solid = 2.0 * PI * (1.0 - view.sun.w);
-          let light = count * carried * r.rgb * view.sun_light.rgb * balance(1.0 / solid, r.w);
-          out.light += clamp_light(light * open_way(from_, d, FAR), bounce);
-        }
-      }
-    }
-    var a: Aim;
-    if (both || !sunny) { a = aim(from_); }
-    if (a.chance > 0.0 && dot(a.direction, flat_normal) > 0.0) {
-      let r = reflect_at(seen, a.direction * seen.axes);
-      if (max(r.x, max(r.y, r.z)) > 0.0) {
-        let light = count * carried * r.rgb * a.light * balance(a.chance, r.w) / a.chance;
-        out.light += clamp_light(light * open_way(from_, a.direction, a.far), bounce);
-      }
-    }
+  let p = point_at(hit, path.origin, path.direction, select(ROUGHLY, CLOSELY, path.sharp));
+  let s = surfaces[p.surface];
+  path.travelled += hit.t;
 
-    // Go on in a new direction.
-    straight = false;
-    let wi = pick_direction(seen);
-    let r = reflect_at(seen, wi);
-    if (r.w <= 0.0) { return out; }
-    direction = normalize(seen.axes * wi);
-    if (dot(direction, flat_normal) <= 0.0) { return out; }
-    carried *= r.rgb / r.w;
-    chance = r.w;
-    // A narrow reflection shows details, and a wide one blurs them away.
-    sharp = sharp && r.w > 40.0;
-    origin = from_;
-    sees = sees_first | SEES_LAMP;
-    bounce++;
-    if (bounce > view.bounces) { return out; }
-    if (bounce > 1u) {
-      // Drop paths that carry little, and let the rest stand in for them.
-      let keep = clamp(max(carried.r, max(carried.g, carried.b)) * 1.2, 0.05, 0.97);
-      if (random2().x > keep) { return out; }
-      carried /= keep;
+  // Light is lost on its way through colored glass.
+  if (p.inside && s.clear > 0.0) { path.carried *= exp(-s.absorb * hit.t); }
+
+  if (p.inside && (s.flags & FLAG_ONE_SIDED) != 0u) {
+    path.origin = leave(p.position, -p.flat_normal);
+    return false;
+  }
+
+  // Transparent parts of a drawing are not there.
+  if (p.opacity < 0.999 && random2().x >= p.opacity) {
+    path.origin = leave(p.position, -p.flat_normal);
+    return false;
+  }
+
+  if ((s.flags & FLAG_SCREEN) != 0u) {
+    if (!path.described && path.step_ < 12u && all(path.carried == vec3f(1.0))) {
+      // Shown exactly as drawn, after everything that changes colors.
+      path.out.counts = 0.0;
+      path.out.drawing = p.color;
+      path.out.drawn = 1.0;
+      return true;
+    }
+    var found = p.color * s.glow;
+    if (path.chance > 0.0 && !p.inside) {
+      let near = abs(dot(p.flat_normal, path.direction));
+      found *= balance(path.chance, lamp_chance(hit, p) * hit.t * hit.t / max(near, 1e-4));
+    }
+    path.out.light += clamp_light(path.carried * found, path.bounce);
+    return true;
+  }
+
+  if (any(s.glow > vec3f(0.0)) && !p.inside) {
+    var found = s.glow;
+    if ((s.flags & FLAG_PICTURE) != 0u) { found *= p.color; }
+    if (path.chance > 0.0) {
+      let near = abs(dot(p.flat_normal, path.direction));
+      found *= balance(path.chance, lamp_chance(hit, p) * hit.t * hit.t / max(near, 1e-4));
+    }
+    path.out.light += clamp_light(path.carried * found, path.bounce);
+    if ((s.flags & FLAG_LAMP) != 0u) { return true; }
+  }
+  if ((s.flags & FLAG_LAMP) != 0u) {
+    // Lamps shine one way. From behind they are not there.
+    path.origin = leave(p.position, -p.flat_normal);
+    return false;
+  }
+
+  let l = look_at(p, s, path.direction);
+
+  if (!path.described) {
+    let smooth_glass = l.clear > 0.5 && p.roughness < 0.2;
+    let mirror = s.metal > 0.5 && p.roughness < 0.12;
+    if (!(smooth_glass || mirror) || path.step_ > 5u) {
+      path.described = true;
+      path.out.albedo = path.carried * mix(p.color, vec3f(1.0), l.coat_shine);
+      path.out.seen = 1.0;
+      path.out.normal = p.normal;
+      path.out.distance = select(-path.travelled, path.travelled, path.step_ == 0u);
+    } else if (path.out.seen == 0.0) {
+      path.out.seen = 1.0;
+      path.out.albedo = vec3f(1.0);
+      path.out.normal = p.normal;
+      path.out.distance = path.travelled;
     }
   }
-  return out;
+
+  if ((s.flags & FLAG_CATCHER) != 0u && path.step_ == 0u) {
+    // The floor is invisible. Remember how much of its light is blocked.
+    path.out.counts = 0.0;
+    path.out.catches = 1.0;
+    let from_ = leave(p.position, p.flat_normal);
+    if (view.sun_light.w > 0.0) {
+      let d = sun_direction();
+      let e = luminance(view.sun_light.rgb) * max(dot(d, p.normal), 0.0);
+      path.out.possible += e;
+      path.out.received += e * luminance(open_way(from_, d, FAR));
+    }
+    let a = aim(from_);
+    if (a.chance > 0.0) {
+      let e = luminance(a.light) * max(dot(a.direction, p.normal), 0.0) / a.chance;
+      path.out.possible += e;
+      path.out.received += e * luminance(open_way(from_, a.direction, a.far));
+    }
+    return true;
+  }
+
+  // Light that goes through.
+  if (l.clear > 0.0 && (p.inside || random2().x < l.clear)) {
+    let ratio = select(s.bend, 1.0 / s.bend, p.inside);
+    let h = visible_normal(l.wo, max(l.alpha, 0.0001), random2());
+    let vh = max(dot(l.wo, h), 1e-5);
+    let f = fresnel(vh, ratio);
+    let outside = leave(p.position, p.flat_normal);
+    if (random2().x < f) {
+      let wi = reflect(-l.wo, h);
+      if (wi.z <= 0.0) { return true; }
+      if (!p.inside) { path.straight = false; }
+      path.direction = l.axes * wi;
+      path.origin = outside;
+    } else {
+      let wi = refract(-l.wo, h, 1.0 / ratio);
+      if (dot(wi, wi) < 0.5 || wi.z >= 0.0) { return true; }
+      path.direction = normalize(l.axes * wi);
+      path.origin = leave(p.position, -p.flat_normal);
+    }
+    path.chance = 0.0;
+    path.sees = SEES_SOLID | SEES_THIN | SEES_LAMP;
+    if (path.step_ > 40u) { return true; }
+    return false;
+  }
+
+  var from_ = leave(p.position, p.flat_normal);
+  var seen = l;
+  var normal = p.normal;
+  var flat_normal = p.flat_normal;
+
+  // Light that wanders around inside, as in wax, and comes out elsewhere.
+  // Where that is within the same pixel, or nobody looks, it is plain color.
+  let blend = path.travelled * length(view.right.xyz) / f32(view.size.x);
+  let soft = path.sharp && s.soft > 0.0 && random2().x < s.soft * 0.35 / blend - 1.0;
+  if (soft && random2().x < l.chance.z) {
+    let exit = wander(p, s, hit.thing, l);
+    if (exit.t < 0.0) { return true; }
+    path.carried *= exit.color * l.body * (1.0 - l.coat_shine) / l.chance.z;
+    from_ = leave(exit.position, exit.normal);
+    normal = exit.normal;
+    flat_normal = exit.normal;
+    seen.axes = frame_of(normal);
+    seen.wo = vec3f(0.0, 0.0, 1.0);
+    seen.color = vec3f(1.0);
+    seen.shine = vec3f(0.0);
+    seen.edge = 0.0;
+    seen.boost = vec3f(1.0);
+    seen.body = 1.0;
+    seen.coat = 0.0;
+    seen.coat_shine = 0.0;
+    seen.fuzz = 0.0;
+    seen.rough = 0.0;
+    seen.clear = 0.0;
+    seen.chance = vec3f(0.0, 0.0, 1.0);
+  } else if (soft) {
+    // Only the reflection is left on this branch.
+    path.carried /= 1.0 - l.chance.z;
+    seen.color = vec3f(0.0);
+    seen.fuzz = 0.0;
+    seen.chance = vec3f(l.chance.x, l.chance.y, 0.0) / (1.0 - l.chance.z);
+  }
+
+  // Aim at the sun and at one other light. Light that already bounced picks
+  // one of the two, and counts it double.
+  let both = path.bounce == 0u || view.sun_light.w == 0.0;
+  let sunny = both || random2().x < 0.5;
+  let count = select(2.0, 1.0, both);
+  if (sunny && view.sun_light.w > 0.0) {
+    let d = sun_direction();
+    if (dot(d, flat_normal) > 0.0) {
+      let r = reflect_at(seen, d * seen.axes);
+      if (max(r.x, max(r.y, r.z)) > 0.0) {
+        let solid = 2.0 * PI * (1.0 - view.sun.w);
+        let light = count * path.carried * r.rgb * view.sun_light.rgb * balance(1.0 / solid, r.w);
+        path.out.light += clamp_light(light * open_way(from_, d, FAR), path.bounce);
+      }
+    }
+  }
+  var a: Aim;
+  if (both || !sunny) { a = aim(from_); }
+  if (a.chance > 0.0 && dot(a.direction, flat_normal) > 0.0) {
+    let r = reflect_at(seen, a.direction * seen.axes);
+    if (max(r.x, max(r.y, r.z)) > 0.0) {
+      let light = count * path.carried * r.rgb * a.light * balance(a.chance, r.w) / a.chance;
+      path.out.light += clamp_light(light * open_way(from_, a.direction, a.far), path.bounce);
+    }
+  }
+
+  // Go on in a new direction.
+  path.straight = false;
+  let wi = pick_direction(seen);
+  let r = reflect_at(seen, wi);
+  if (r.w <= 0.0) { return true; }
+  path.direction = normalize(seen.axes * wi);
+  if (dot(path.direction, flat_normal) <= 0.0) { return true; }
+  path.carried *= r.rgb / r.w;
+  path.chance = r.w;
+  // A narrow reflection shows details, and a wide one blurs them away.
+  path.sharp = path.sharp && r.w > 40.0;
+  path.origin = from_;
+  path.sees = SEES_SOLID | SEES_THIN | SEES_LAMP;
+  path.bounce++;
+  if (path.bounce > view.bounces) { return true; }
+  if (path.bounce > 1u) {
+    // Drop paths that carry little, and let the rest stand in for them.
+    let keep = clamp(max(path.carried.r, max(path.carried.g, path.carried.b)) * 1.2, 0.05, 0.97);
+    if (random2().x > keep) { return true; }
+    path.carried /= keep;
+  }
+  return false;
 }
 
 // The chance, per area, that `aim` picks this point of a glowing triangle.
@@ -1041,6 +1055,40 @@ fn wander(p: Point, s: Surface, thing: u32, l: Look) -> Exit {
   return out;
 }
 
+// Begin a sample of a pixel.
+fn start(pixel: vec2u) {
+  dimension = 0u;
+  let jitter = random2();
+  let p = (vec2f(pixel) + jitter) / vec2f(view.size) * 2.0 - 1.0;
+  let ray = view.forward.xyz + view.right.xyz * p.x - view.up.xyz * p.y;
+  var origin = view.eye.xyz;
+  var direction = normalize(ray);
+  if (view.eye.w > 0.0) {
+    let u = random2();
+    let r = sqrt(u.x) * view.eye.w;
+    let phi = 2.0 * PI * u.y;
+    origin += normalize(view.right.xyz) * r * cos(phi) + normalize(view.up.xyz) * r * sin(phi);
+    direction = normalize(view.eye.xyz + ray * view.right.w - origin);
+  }
+  set_out(origin, direction);
+}
+
+// Add what the finished path has found.
+fn add(sum: ptr<function, Pixel>) {
+  let r = path.out;
+  // A division by nothing somewhere must not spoil the whole pixel.
+  let light = select(vec3f(0.0), r.light, abs(r.light) < vec3f(1e20));
+  (*sum).light += vec4f(light * r.counts, r.counts);
+  (*sum).albedo += vec4f(r.albedo, r.seen);
+  (*sum).normal += vec4f(r.normal, r.distance);
+  (*sum).drawing += vec4f(r.drawing, r.drawn);
+  // The brightest of the three colors, so that noise in one of them counts.
+  let bright = top_of(light) * r.counts;
+  let drawn = top_of(r.drawing) * r.drawn;
+  (*sum).tally += vec4f(0.0, bright, drawn, drawn * drawn);
+  (*sum).shadow += vec4f(r.received, r.possible, r.catches, bright * bright + r.received * r.received);
+}
+
 @compute @workgroup_size(8, 8)
 fn trace(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= view.size)) { return; }
@@ -1048,34 +1096,12 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
   if (finished[at] != 0u) { return; }
   var sum = pixels[at];
   sum.tally.x += f32(view.samples);
+  sample_seed = mix_bits(id.x ^ mix_bits(id.y ^ mix_bits(view.seed)));
   for (var i = 0u; i < view.samples; i++) {
     sample_index = view.first_sample + i;
-    sample_seed = mix_bits(id.x ^ mix_bits(id.y ^ mix_bits(view.seed)));
-    dimension = 0u;
-    let jitter = random2();
-    let p = (vec2f(id.xy) + jitter) / vec2f(view.size) * 2.0 - 1.0;
-    let ray = view.forward.xyz + view.right.xyz * p.x - view.up.xyz * p.y;
-    var origin = view.eye.xyz;
-    var direction = normalize(ray);
-    if (view.eye.w > 0.0) {
-      let u = random2();
-      let r = sqrt(u.x) * view.eye.w;
-      let phi = 2.0 * PI * u.y;
-      origin += normalize(view.right.xyz) * r * cos(phi) + normalize(view.up.xyz) * r * sin(phi);
-      direction = normalize(view.eye.xyz + ray * view.right.w - origin);
-    }
-    let r = follow(origin, direction);
-    // A division by nothing somewhere must not spoil the whole pixel.
-    let light = select(vec3f(0.0), r.light, abs(r.light) < vec3f(1e20));
-    sum.light += vec4f(light * r.counts, r.counts);
-    sum.albedo += vec4f(r.albedo, r.seen);
-    sum.normal += vec4f(r.normal, r.distance);
-    sum.drawing += vec4f(r.drawing, r.drawn);
-    // The brightest of the three colors, so that noise in one of them counts.
-    let bright = top_of(light) * r.counts;
-    let drawn = top_of(r.drawing) * r.drawn;
-    sum.tally += vec4f(0.0, bright, drawn, drawn * drawn);
-    sum.shadow += vec4f(r.received, r.possible, r.catches, bright * bright + r.received * r.received);
+    start(id.xy);
+    while (path.step_ < 48u && !advance()) { path.step_ += 1u; }
+    add(&sum);
   }
   pixels[at] = sum;
 }
