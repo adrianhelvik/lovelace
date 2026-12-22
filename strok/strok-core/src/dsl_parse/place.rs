@@ -184,7 +184,8 @@ pub(super) fn parse_place_line(line: &Line, body: &[Line], env: &Env) -> Result<
         if at_val.contains(',') {
             let (x, y) = eval_coord(line, at_val, env)?;
             PlacePosition::At(x, y)
-        } else if let Some((target, anchor_str)) = at_val.split_once('.') {
+        } else if let Some((target, anchor_str)) = at_val.rsplit_once('.') {
+            // A thing in a world has a dot in its own name: `room.mug.top`.
             if let Some(anchor) = BboxAnchor::parse(anchor_str) {
                 PlacePosition::RelativeTo {
                     target: target.to_string(),

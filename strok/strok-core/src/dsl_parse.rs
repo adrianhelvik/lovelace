@@ -7,6 +7,7 @@ use crate::error::{Result, StrokError};
 use crate::scene::*;
 use crate::shape::*;
 use crate::types::*;
+use crate::world::model::WorldProp;
 
 use crate::animate::{
     AnimProp, AnimValue, CameraProp, CameraValue, Easing, Sequence, Shot, TimeContext, TimeValue,
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 mod place;
 mod shader;
+mod world;
 
 use place::parse_place_line;
 use shader::{parse_finish_block, parse_shader_block, parse_shader_paint};
@@ -47,6 +49,9 @@ const TOP_LEVEL_KEYWORDS: &[&str] = &[
     "sequence",
     "shader",
     "finish",
+    "solid",
+    "material",
+    "world",
 ];
 
 /// Valid operations inside a `shape` block (for suggestions, E3.1).
@@ -191,6 +196,7 @@ fn resolve_imports(
             let marker = PathBuf::from(format!("std::{}", module_name));
             resolve_imports(&mut imported_scene, &marker, visited, time)?;
             merge_shaders(scene, &mut imported_scene, import.namespace.as_deref());
+            merge_solids(scene, &mut imported_scene, import.namespace.as_deref());
 
             for mut shape in imported_scene.shapes {
                 if let Some(ns) = &import.namespace {
@@ -225,6 +231,7 @@ fn resolve_imports(
         // Allow diamond imports (e.g. shot -> assets -> palette AND shot -> palette).
         visited.remove(&canonical);
         merge_shaders(scene, &mut imported_scene, import.namespace.as_deref());
+        merge_solids(scene, &mut imported_scene, import.namespace.as_deref());
 
         // Merge shapes (not nodes) from imported scene.
         let import_dir = canonical.parent();
@@ -289,6 +296,40 @@ fn resolve_imports(
     }
 
     Ok(())
+}
+
+/// Move the solids and materials of an imported module into `scene`.
+fn merge_solids(scene: &mut Scene, module: &mut Scene, namespace: Option<&str>) {
+    let own: HashSet<String> = module.materials.iter().map(|m| m.name.clone()).collect();
+    let qualified = |name: &str| match namespace {
+        Some(ns) => format!("{ns}.{name}"),
+        None => name.to_string(),
+    };
+    let rename = |spec: &mut crate::world::model::MaterialSpec| {
+        if let Some(base) = spec.base.as_mut().filter(|b| own.contains(*b)) {
+            *base = qualified(base);
+        }
+    };
+    for mut material in module.materials.drain(..) {
+        rename(&mut material.spec);
+        material.name = qualified(&material.name);
+        if !scene.materials.iter().any(|m| m.name == material.name) {
+            scene.imported_solid_names.insert(material.name.clone());
+            scene.materials.push(material);
+        }
+    }
+    for mut solid in module.solids.drain(..) {
+        rename(&mut solid.material);
+        use crate::world::model::SolidKind;
+        if let SolidKind::Extrude { shape, .. } | SolidKind::Lathe { shape } = &mut solid.kind {
+            *shape = qualified(shape);
+        }
+        solid.name = qualified(&solid.name);
+        if !scene.solids.iter().any(|s| s.name == solid.name) {
+            scene.imported_solid_names.insert(solid.name.clone());
+            scene.solids.push(solid);
+        }
+    }
 }
 
 /// Move the shaders of an imported module into `scene`. A namespace renames
@@ -785,6 +826,36 @@ impl LineParser {
                     return Err(parse_err(&line, "a document has one finish block"));
                 }
                 scene.finish = parse_finish_block(&line, &body, &self.env)?;
+            }
+            "solid" => {
+                let line = self.advance().clone();
+                let body = self.collect_body(base_indent);
+                let solid = world::parse_solid(&line, &body, &self.env)?;
+                if scene.solids.iter().any(|s| s.name == solid.name) {
+                    return Err(parse_err(
+                        &line,
+                        &format!("solid '{}' is defined twice", solid.name),
+                    ));
+                }
+                scene.solids.push(solid);
+            }
+            "material" => {
+                let line = self.advance().clone();
+                let body = self.collect_body(base_indent);
+                let material = world::parse_material(&line, &body, &self.env)?;
+                if scene.materials.iter().any(|m| m.name == material.name) {
+                    return Err(parse_err(
+                        &line,
+                        &format!("material '{}' is defined twice", material.name),
+                    ));
+                }
+                scene.materials.push(material);
+            }
+            "world" => {
+                let line = self.advance().clone();
+                let body = self.collect_body(base_indent);
+                let world = world::parse_world(&line, &body, &self.env)?;
+                scene.nodes.push(SceneNode::World(Box::new(world)));
             }
             "unlink" | "reorder" => {
                 self.advance();
@@ -2904,13 +2975,41 @@ fn split_top_level_comma(s: &str) -> Option<(&str, &str)> {
     split_at.map(|i| (&s[..i], &s[i + 1..]))
 }
 
-/// Split `s` on a single top-level `x` dimension separator, ignoring any `x`
+/// Split `s` on every comma outside parentheses.
+fn split_top_level(s: &str, separator: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0_usize, 0);
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            c if c == separator && depth == 0 => {
+                parts.push(&s[start..idx]);
+                start = idx + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+/// Split `s` on a single top-level `x` dimension separator.
+fn split_top_level_dim_x(s: &str) -> Option<(&str, &str)> {
+    match split_top_level_dims(s).as_slice() {
+        [w, h] => Some((w, h)),
+        _ => None,
+    }
+}
+
+/// Split `s` on every top-level `x` dimension separator, ignoring any `x`
 /// inside parentheses, directly after `$` (like `$x`), or inside a function
 /// call identifier (like `max(...)`, `mix(...)`, `exp(...)`).
-fn split_top_level_dim_x(s: &str) -> Option<(&str, &str)> {
+fn split_top_level_dims(s: &str) -> Vec<&str> {
     let bytes = s.as_bytes();
     let mut depth: usize = 0;
-    let mut split_at: Option<usize> = None;
+    let mut parts = Vec::new();
+    let mut start = 0;
     for (idx, ch) in s.char_indices() {
         match ch {
             '(' => depth += 1,
@@ -2937,15 +3036,14 @@ fn split_top_level_dim_x(s: &str) -> Option<(&str, &str)> {
                 if prev_is_ident_letter && after_ident.starts_with('(') {
                     continue;
                 }
-                if split_at.is_some() {
-                    return None;
-                }
-                split_at = Some(idx);
+                parts.push(&s[start..idx]);
+                start = idx + 1;
             }
             _ => {}
         }
     }
-    split_at.map(|i| (&s[..i], &s[i + 1..]))
+    parts.push(&s[start..]);
+    parts
 }
 
 /// If `s` is wrapped in a single matching pair of outer parentheses `( ... )`,
@@ -3291,6 +3389,32 @@ fn parse_timeline_track(
                 to: to_hex,
             }
         }
+        [target, from, "->", to] if target.ends_with(".camera") => TrackKind::WorldCamera {
+            world: target.trim_end_matches(".camera").to_string(),
+            from: (*from).to_string(),
+            to: (*to).to_string(),
+        },
+        [target, from, "->", to] if target.ends_with(".exposure") => {
+            let prop = WorldProp::Exposure;
+            TrackKind::WorldProp {
+                world: target.trim_end_matches(".exposure").to_string(),
+                thing: String::new(),
+                prop,
+                from: world::parse_world_value(line, prop, from, env)?,
+                to: world::parse_world_value(line, prop, to, env)?,
+            }
+        }
+        [target, prop_raw, from_raw, "->", to_raw] if target.contains('.') => {
+            let (world, thing) = target.split_once('.').unwrap_or((target, ""));
+            let prop = world::parse_world_prop(line, thing, prop_raw)?;
+            TrackKind::WorldProp {
+                world: world.to_string(),
+                thing: thing.to_string(),
+                prop,
+                from: world::parse_world_value(line, prop, from_raw, env)?,
+                to: world::parse_world_value(line, prop, to_raw, env)?,
+            }
+        }
         [target, prop_raw, from_raw, "->", to_raw] => {
             let prop = AnimProp::parse(prop_raw).map_err(|e| parse_err(line, &format!("{e}")))?;
             let from = parse_anim_endpoint(line, prop, from_raw, env)?;
@@ -3581,18 +3705,8 @@ fn token_name_defined(scene: &Scene, name: &str) -> bool {
 // repeats append their index after the outer one (`dot-0-1`). The Scene contains
 // only the expanded nodes — a repeat block does not survive re-emit.
 
-/// Expand a `repeat` header + body into concrete nodes (and any createlink
-/// shapes), appending to `out_nodes` / `out_shapes`. `base_suffix` is the
-/// accumulated suffix of any enclosing repeats (empty at the top level).
-fn parse_repeat(
-    header: &Line,
-    body: &[Line],
-    env: &Env,
-    base_suffix: &str,
-    out_nodes: &mut Vec<SceneNode>,
-    out_shapes: &mut Vec<Shape>,
-    repeat_expanded: &mut RepeatProvenance,
-) -> Result<()> {
+/// The variable and the number of turns of a `repeat`.
+fn parse_repeat_header(header: &Line, env: &Env) -> Result<(String, usize)> {
     if header.tokens.len() < 3 {
         return Err(parse_err(
             header,
@@ -3628,7 +3742,22 @@ fn parse_repeat(
             &format!("repeat count {} exceeds the maximum of 10000", count_f),
         ));
     }
-    let count = count_f as usize;
+    Ok((var, count_f as usize))
+}
+
+/// Expand a `repeat` header + body into concrete nodes (and any createlink
+/// shapes), appending to `out_nodes` / `out_shapes`. `base_suffix` is the
+/// accumulated suffix of any enclosing repeats (empty at the top level).
+fn parse_repeat(
+    header: &Line,
+    body: &[Line],
+    env: &Env,
+    base_suffix: &str,
+    out_nodes: &mut Vec<SceneNode>,
+    out_shapes: &mut Vec<Shape>,
+    repeat_expanded: &mut RepeatProvenance,
+) -> Result<()> {
+    let (var, count) = parse_repeat_header(header, env)?;
 
     // Names defined at this body's level (through groups, not nested repeats) —
     // the set of references eligible for per-iteration rewriting.

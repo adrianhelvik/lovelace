@@ -61,6 +61,8 @@ pub struct AnimateOptions {
     pub scheme: Option<String>,
     pub crf: Option<u8>,
     pub workers: Option<usize>,
+    /// The share of their samples that worlds are drawn with, for drafts.
+    pub world_samples: Option<f64>,
     pub audio: Option<PathBuf>,
     pub audio_cache: Option<AudioCache>,
     /// Musical clock for silent scenes without an authored tempo.
@@ -964,13 +966,20 @@ fn render_exposure(
     opts: &RenderOptions,
     clock: impl Fn(f64) -> TimeContext,
 ) -> Result<Vec<u8>> {
+    let first = evaluate_frame(source, file_path, clock(0.0), scheme)?;
+    let shutter = first.shutter();
+    // Noise evens out across the moments, so each of them needs less light.
+    let moments = shutter.map_or(1, |(_, moments)| moments.max(1));
+    let opts = &RenderOptions {
+        world_samples: Some(opts.world_samples.unwrap_or(1.0) / f64::from(moments)),
+        ..opts.clone()
+    };
     let moment = |scene: &Scene| -> Result<Vec<u8>> {
         let svg = resolve::resolve_scene(scene);
         let document = scene.document_size;
         Ok(ctx.render_svg_to_rgba(&svg, size.0, size.1, document.w, document.h, opts)?)
     };
-    let first = evaluate_frame(source, file_path, clock(0.0), scheme)?;
-    let Some((angle, samples)) = first.shutter() else {
+    let Some((angle, samples)) = shutter else {
         return moment(&first);
     };
 
@@ -1087,6 +1096,7 @@ pub fn render_film_frame_at(
         region: None,
         resources_dir: file_path.and_then(|p| p.parent().map(|d| d.to_path_buf())),
         media_resolver: Some(media_cache.resolver()),
+        world_samples: opts.world_samples,
     };
     let ctx = RenderContext::new();
     let (png, _) = plan.render_png_at(
@@ -1150,6 +1160,7 @@ pub fn render_filmstrip_png(
         region: None,
         resources_dir: file_path.and_then(|p| p.parent().map(|d| d.to_path_buf())),
         media_resolver: Some(media_cache.resolver()),
+        world_samples: opts.world_samples,
     };
     let ctx = RenderContext::new();
     let workers = worker_count(opts.workers).min(n);
@@ -1234,6 +1245,7 @@ pub fn render_frames_dir(
         region: None,
         resources_dir: file_path.and_then(|p| p.parent().map(|d| d.to_path_buf())),
         media_resolver: Some(media_cache.resolver()),
+        world_samples: opts.world_samples,
     };
     let ctx = RenderContext::new();
     let workers = worker_count(opts.workers).min(total_frames as usize);
@@ -1467,6 +1479,7 @@ fn encode_plan(
         region: None,
         resources_dir: resources_dir.map(Path::to_owned),
         media_resolver: Some(media_cache.resolver()),
+        world_samples: opts.world_samples,
     };
     let ctx = RenderContext::new();
     let workers = worker_count(opts.workers);

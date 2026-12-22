@@ -120,6 +120,36 @@ pub fn emit_scene(scene: &Scene) -> String {
                         ease_suffix
                     ));
                 }
+                crate::animate::TrackKind::WorldCamera { world, from, to } => {
+                    out.push_str(&format!(
+                        "  {span} {world}.camera {from} -> {to}{ease_suffix}\n"
+                    ));
+                }
+                crate::animate::TrackKind::WorldProp {
+                    world,
+                    thing,
+                    prop,
+                    from,
+                    to,
+                } => {
+                    let value = |v: &[f64; 3]| {
+                        if prop.is_vector() {
+                            v.map(fmt_num).join(",")
+                        } else {
+                            fmt_num(v[0])
+                        }
+                    };
+                    let target = if thing.is_empty() {
+                        format!("{world}.{}", prop.name())
+                    } else {
+                        format!("{world}.{thing} {}", prop.name())
+                    };
+                    out.push_str(&format!(
+                        "  {span} {target} {} -> {}{ease_suffix}\n",
+                        value(from),
+                        value(to)
+                    ));
+                }
                 crate::animate::TrackKind::Camera { prop, from, to } => {
                     out.push_str(&format!(
                         "  {} camera {} {} -> {}{}\n",
@@ -208,6 +238,19 @@ pub fn emit_scene(scene: &Scene) -> String {
         if !scene.imported_shader_names.contains(&shader.name) {
             out.push('\n');
             emit_shader(shader, &mut out);
+        }
+    }
+
+    for material in &scene.materials {
+        if !scene.imported_solid_names.contains(&material.name) {
+            out.push('\n');
+            out.push_str(&crate::world::emit_material(material));
+        }
+    }
+    for solid in &scene.solids {
+        if !scene.imported_solid_names.contains(&solid.name) {
+            out.push('\n');
+            out.push_str(&crate::world::emit_solid(solid));
         }
     }
 
@@ -764,6 +807,7 @@ fn emit_node(node: &SceneNode, indent: usize, out: &mut String) {
         }
         SceneNode::Frame(fr) => emit_frame(fr, indent, out),
         SceneNode::Instance(i) => emit_instance(i, indent, out),
+        SceneNode::World(w) => out.push_str(&crate::world::emit_world(w)),
     }
 }
 

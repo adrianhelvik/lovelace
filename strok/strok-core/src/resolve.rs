@@ -354,6 +354,14 @@ fn annotate_collect(
                 }
                 annotate_collect(&fr.children, boxes, out);
             }
+            SceneNode::World(w) => {
+                let things = w.things.iter().map(|t| format!("{}.{}", w.name, t.name));
+                for name in std::iter::once(w.name.clone()).chain(things) {
+                    if let Some(b) = boxes.get(&name) {
+                        out.push((name, *b));
+                    }
+                }
+            }
             SceneNode::Link(_) | SceneNode::Instance(_) => {}
         }
     }
@@ -498,7 +506,7 @@ fn find_place_transform<'a>(
                     }
                 }
             }
-            SceneNode::Place(_) | SceneNode::Link(_) => {}
+            SceneNode::World(_) | SceneNode::Place(_) | SceneNode::Link(_) => {}
         }
     }
     None
@@ -677,6 +685,39 @@ fn resolve_node(
         SceneNode::Instance(inst) => {
             resolve_instance(scene, inst, indent, &prefix, svg, bboxes, svg_defs);
         }
+        SceneNode::World(world) => resolve_world(scene, world, &prefix, svg, bboxes),
+    }
+}
+
+/// Draw a `world` as one picture that carries the whole room, and remember
+/// where its things are seen, so that flat shapes can follow them.
+fn resolve_world(
+    scene: &Scene,
+    world: &crate::world::model::World,
+    prefix: &str,
+    svg: &mut String,
+    bboxes: &mut HashMap<String, Bbox>,
+) {
+    let stage = crate::world::stage::stage(scene, world);
+    let (x, y) = world.at;
+    let (w, h) = (stage.job.width, stage.job.height);
+    svg.push_str(&format!(
+        "{prefix}  <image id=\"{}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" \
+         preserveAspectRatio=\"none\"",
+        world.name,
+        types::fmt_num(x),
+        types::fmt_num(y),
+        types::fmt_num(w),
+        types::fmt_num(h),
+    ));
+    if let Some(opacity) = world.opacity {
+        svg.push_str(&format!(" opacity=\"{}\"", types::fmt_num(opacity)));
+    }
+    emit_svg_blend(world.blend, svg);
+    svg.push_str(&format!(" href=\"{}\"/>\n", stage.job.to_href()));
+    bboxes.insert(world.name.clone(), (x, y, x + w, y + h));
+    for (thing, bbox) in stage.seen {
+        bboxes.insert(format!("{}.{thing}", world.name), bbox);
     }
 }
 
@@ -793,6 +834,10 @@ fn collect_node_names(nodes: &[SceneNode]) -> Vec<String> {
                 names.extend(collect_node_names(&fr.children));
             }
             SceneNode::Instance(i) => names.push(i.name.clone()),
+            SceneNode::World(w) => {
+                names.push(w.name.clone());
+                names.extend(w.things.iter().map(|t| format!("{}.{}", w.name, t.name)));
+            }
         }
     }
     names
@@ -2486,6 +2531,11 @@ pub fn apply_scheme(scene: &Scene, scheme: Option<&str>) -> Result<Scene> {
         resolve_color_nodes(&mut component.children, &palette, effective_scheme)?;
     }
     resolve_color_nodes(&mut out.nodes, &palette, effective_scheme)?;
+    let solids = out.solids.iter_mut().map(|s| &mut s.material);
+    let materials = out.materials.iter_mut().map(|m| &mut m.spec);
+    for color in solids.chain(materials).flat_map(|spec| spec.colors_mut()) {
+        resolve_color(color, &palette, effective_scheme)?;
+    }
     Ok(out)
 }
 
@@ -2499,7 +2549,35 @@ pub fn validate_references(scene: &Scene) -> Result<()> {
     let all: Vec<String> = collect_node_names(&scene.nodes);
     let all_set: std::collections::HashSet<&str> = all.iter().map(|s| s.as_str()).collect();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    validate_nodes(&scene.nodes, &all, &all_set, &mut seen)
+    validate_nodes(&scene.nodes, &all, &all_set, &mut seen)?;
+    for solid in &scene.solids {
+        if let Some(shape) = solid.kind.shape() {
+            if scene.find_shape(shape).is_none() {
+                let names: Vec<&str> = scene.shapes.iter().map(|s| s.name.as_str()).collect();
+                return Err(reference_error(
+                    format!(
+                        "solid '{}' is made from shape '{shape}', which does not exist",
+                        solid.name
+                    ),
+                    crate::diagnostics::suggest(shape, &names),
+                ));
+            }
+        }
+    }
+    let worlds = scene.nodes.iter().filter_map(|n| match n {
+        SceneNode::World(world) => crate::world::stage::missing_name(scene, world),
+        _ => None,
+    });
+    let solids = scene
+        .solids
+        .iter()
+        .map(|s| &s.material)
+        .chain(scene.materials.iter().map(|m| &m.spec))
+        .filter_map(|spec| crate::world::stage::missing_material(scene, spec));
+    match worlds.chain(solids).next() {
+        Some((message, guess)) => Err(reference_error(message, guess.as_deref())),
+        None => Ok(()),
+    }
 }
 
 /// The anchor-target names a place depends on for positioning (target name +
@@ -2553,6 +2631,10 @@ fn validate_nodes(
             }
             SceneNode::Instance(i) => {
                 seen.insert(i.name.clone());
+            }
+            SceneNode::World(w) => {
+                seen.insert(w.name.clone());
+                seen.extend(w.things.iter().map(|t| format!("{}.{}", w.name, t.name)));
             }
         }
     }
@@ -2761,6 +2843,16 @@ fn resolve_color_nodes(
                 resolve_color_nodes(&mut fr.children, palette, scheme)?;
             }
             SceneNode::Instance(_) => {}
+            SceneNode::World(w) => {
+                for spec in w.materials_mut() {
+                    for color in spec.colors_mut() {
+                        resolve_color(color, palette, scheme)?;
+                    }
+                }
+                if let Some(crate::world::model::BackdropSpec::Color(color)) = &mut w.backdrop {
+                    resolve_color(color, palette, scheme)?;
+                }
+            }
         }
     }
     Ok(())

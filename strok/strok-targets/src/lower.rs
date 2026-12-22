@@ -179,6 +179,7 @@ fn lower_node(ctx: &LowerCtx, node: &SceneNode) -> Option<UiNode> {
             // UI targets, while its editable operands remain in the source.
             Some(lower_group(ctx, &boolean.name))
         }
+        SceneNode::World(world) => Some(lower_group(ctx, &world.name)),
         SceneNode::Link(_) => None,
     }
 }

@@ -1,14 +1,20 @@
 //! A `world`: a room with depth inside a flat document.
 //!
-//! The document model lives here, together with [`WorldJob`], the evaluated
-//! form that the resolved SVG carries (the same arrangement as a shader paint,
-//! see [`crate::shader`]). `strok-render` turns a job into pixels.
+//! [`model`] holds what the document says, and [`stage`] works out what that
+//! means at one moment: a [`WorldJob`], which the resolved SVG carries the same
+//! way it carries a shader paint (see [`crate::shader`]). `strok-render` turns
+//! the job into pixels.
 //!
 //! World coordinates are right-handed with `y` up. `x` runs to the right and
-//! `z` toward the viewer. One unit is usually a meter, but nothing depends on
-//! it: lights and lens defaults follow the size of the scene.
+//! `z` toward the viewer. One unit is the height of the document, so a flat
+//! drawing keeps its size when it moves into a world. Nothing depends on what
+//! a unit means: lights and blur follow the size of the scene.
 
+mod emit;
 pub mod job;
 pub mod materials;
+pub mod model;
+pub mod stage;
 
+pub use emit::{emit_material, emit_solid, emit_world};
 pub use job::*;

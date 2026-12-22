@@ -163,6 +163,8 @@ pub struct Picture {
     /// Proportions of the drawing in document units.
     pub width: f64,
     pub height: f64,
+    /// Nothing is there where the drawing is empty.
+    pub cut_out: bool,
 }
 
 /// How a surface treats light. Colors are linear.

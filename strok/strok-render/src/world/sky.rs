@@ -440,12 +440,12 @@ pub fn upload(sky: &Sky, strength: f64) -> Vec<[f32; 4]> {
     }
     let total: f64 = rows.iter().sum();
     let mut down = 0.0;
-    for y in 0..HEIGHT {
-        down += rows[y] / total;
+    for (y, row) in rows.iter().enumerate() {
+        down += row / total;
         let mut along = 0.0;
         for x in 0..WIDTH {
             let at = y * WIDTH + x;
-            along += weights[at] / rows[y];
+            along += weights[at] / row;
             tables[at] = [(weights[at] / total) as f32, along as f32, down as f32, 0.0];
         }
     }

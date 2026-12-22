@@ -649,6 +649,9 @@ document aspect ratio. Supply both to stretch intentionally.")]
         /// Evaluate an animated document at this timestamp (e.g. 2.5s, 500ms, 4bars, 3beats)
         #[arg(long)]
         at: Option<String>,
+        /// How much work goes into the light of worlds, from 0 to 1 (e.g. 0.1 for a quick draft)
+        #[arg(long, value_name = "SHARE")]
+        quality: Option<f64>,
     },
 
     /// Render an animated .strok document to video (.mp4/.webm/.gif), filmstrip PNG, or PNG sequence
@@ -715,6 +718,9 @@ Examples:
         /// Write individual numbered PNG frames (frame_0000.png, ...) into this directory
         #[arg(long, value_name = "DIR")]
         frames_dir: Option<String>,
+        /// How much work goes into the light of worlds, from 0 to 1 (e.g. 0.1 for a quick draft)
+        #[arg(long, value_name = "SHARE")]
+        quality: Option<f64>,
         /// Parallel render worker threads (default: available CPU cores)
         #[arg(long)]
         workers: Option<usize>,

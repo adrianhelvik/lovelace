@@ -65,6 +65,9 @@ pub struct RenderOptions {
     pub resources_dir: Option<std::path::PathBuf>,
     /// Optional custom image/video URI resolver (`strok-video://`, `strok-image://`).
     pub media_resolver: Option<MediaResolver>,
+    /// Draw worlds with this share of their samples, from 0 to 1. Drafts, and
+    /// pictures that are blended with others, look fine with less.
+    pub world_samples: Option<f64>,
 }
 
 impl std::fmt::Debug for RenderOptions {
@@ -77,6 +80,7 @@ impl std::fmt::Debug for RenderOptions {
             .field("region", &self.region)
             .field("resources_dir", &self.resources_dir)
             .field("has_media_resolver", &self.media_resolver.is_some())
+            .field("world_samples", &self.world_samples)
             .finish()
     }
 }
@@ -225,6 +229,7 @@ impl RenderContext {
             let media_resolver = opts.media_resolver.clone();
             let shader_error = Arc::clone(&shader_error);
             let inner = self.clone();
+            let world_opts = opts.clone();
             image_href_resolver.resolve_string = Box::new(move |href, usvg_opts| {
                 if href.starts_with(SHADER_HREF) {
                     return match paint_shader(href, scale) {
@@ -238,7 +243,7 @@ impl RenderContext {
                     };
                 }
                 if let Some(job) = WorldJob::from_href(href) {
-                    return match inner.paint_world(&job, scale) {
+                    return match inner.paint_world(&job, scale, &world_opts) {
                         Ok(png) => Some(resvg::usvg::ImageKind::PNG(Arc::new(png))),
                         Err(message) => {
                             if let Ok(mut error) = shader_error.lock() {
@@ -300,15 +305,34 @@ impl RenderContext {
 
 impl RenderContext {
     /// Draw the world behind an `<image href>` at the size it will be shown.
-    fn paint_world(&self, job: &WorldJob, scale: f64) -> Result<Vec<u8>, String> {
+    fn paint_world(
+        &self,
+        job: &WorldJob,
+        scale: f64,
+        opts: &RenderOptions,
+    ) -> Result<Vec<u8>, String> {
         let (width, height) = crate::shader::fit_size(job.width * scale, job.height * scale);
-        let rgba = self.render_world(job, width, height)?;
+        let rgba = self.render_world(job, width, height, opts)?;
         as_png(&rgba, width, height)
     }
 
     /// Draw a world as straight-alpha RGBA8, `width * height * 4` bytes.
-    pub fn render_world(&self, job: &WorldJob, width: u32, height: u32) -> Result<Vec<u8>, String> {
-        let options = RenderOptions::default();
+    /// Pictures and videos in its drawings are found through `opts`.
+    pub fn render_world(
+        &self,
+        job: &WorldJob,
+        width: u32,
+        height: u32,
+        opts: &RenderOptions,
+    ) -> Result<Vec<u8>, String> {
+        let options = RenderOptions {
+            resources_dir: opts.resources_dir.clone(),
+            media_resolver: opts.media_resolver.clone(),
+            world_samples: opts.world_samples,
+            ..RenderOptions::default()
+        };
+        let share = opts.world_samples.unwrap_or(1.0);
+        let samples = (f64::from(job.samples) * share).ceil().max(1.0) as u32;
         let rasterize = |svg: &str, w: u32, h: u32| {
             let (_, _, doc_w, doc_h) =
                 parse_svg_viewbox(svg).ok_or("a drawing in the world has no viewBox")?;
@@ -316,7 +340,7 @@ impl RenderContext {
                 .map(resvg::tiny_skia::Pixmap::take)
                 .map_err(|e| e.to_string())
         };
-        crate::world::run(job, width, height, &self.fontdb, &rasterize)
+        crate::world::run(job, samples, [width, height], &self.fontdb, &rasterize)
     }
 }
 

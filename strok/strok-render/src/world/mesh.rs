@@ -75,23 +75,18 @@ pub fn build(form: &Form, fonts: &std::sync::Arc<usvg::fontdb::Database>) -> Res
             corner,
         } => card(*width, *height, *corner),
         Form::Extrude { svg, size, bevel } => {
-            let (outlines, _) = outlines(svg, fonts)?;
-            let outlines = fit(outlines, size[0], size[1], true);
-            extrude(&outlines, *size, *bevel)
+            let mut outlines = outlines(svg, fonts, [size[0], size[1]])?;
+            let origin = stand(&mut outlines, true);
+            extrude(&outlines, *size, *bevel, origin)
         }
         Form::Lathe { svg, size } => {
-            let (outlines, left) = outlines(svg, fonts)?;
-            // The document's left edge is the axis, so a gap to it is a hole.
-            let shifted = outlines
-                .into_iter()
-                .map(|o| {
-                    o.into_iter()
-                        .map(|p| [(p[0] + left).max(0.0), p[1]])
-                        .collect()
-                })
-                .collect();
-            let fitted = fit(shifted, size[0] / 2.0, size[1], false);
-            lathe(&fitted, TURNS).stretched_depth(size[2] / size[0])
+            // The drawing's left edge is the axis, so a gap to it is a hole.
+            let mut outlines = outlines(svg, fonts, [size[0] / 2.0, size[1]])?;
+            for p in outlines.iter_mut().flatten() {
+                p[0] = p[0].max(0.0);
+            }
+            stand(&mut outlines, false);
+            lathe(&outlines, TURNS).stretched_depth(size[2] / size[0])
         }
         Form::Model { .. } => return Err("a model is loaded elsewhere".into()),
     })
@@ -410,7 +405,9 @@ fn card(w: f64, h: f64, corner: f64) -> Mesh {
     mesh
 }
 
-fn extrude(outlines: &Outlines, [w, h, depth]: Vec3, bevel: f64) -> Mesh {
+/// Give outlines a depth. `origin` is where they were in the drawing, whose
+/// size is `w` by `h`.
+fn extrude(outlines: &Outlines, [w, h, depth]: Vec3, bevel: f64, origin: Point) -> Mesh {
     let mut mesh = Mesh::default();
     let half = depth / 2.0;
     let bevel = bevel.clamp(0.0, half * 0.95);
@@ -430,7 +427,7 @@ fn extrude(outlines: &Outlines, [w, h, depth]: Vec3, bevel: f64) -> Mesh {
             a.sin(),
         ));
     }
-    let uv = |p: Point| [0.5 + p[0] / w, 1.0 - p[1] / h];
+    let uv = |p: Point| [(p[0] + origin[0]) / w, -(p[1] + origin[1]) / h];
 
     // Which outline is a hole in which: earcut needs them grouped.
     let area = |o: &[Point]| -> f64 {
@@ -451,7 +448,7 @@ fn extrude(outlines: &Outlines, [w, h, depth]: Vec3, bevel: f64) -> Mesh {
         }
     }
 
-    let moved: Vec<Vec<Point>> = outlines.iter().map(|o| inward(o)).collect();
+    let moved: Vec<Vec<Point>> = outlines.iter().map(|o| inward(o, bevel)).collect();
     let at = |outline: usize, i: usize, inset: f64| -> Point {
         let (p, m) = (outlines[outline][i], moved[outline][i]);
         [p[0] + m[0] * inset, p[1] + m[1] * inset]
@@ -499,7 +496,7 @@ fn extrude(outlines: &Outlines, [w, h, depth]: Vec3, bevel: f64) -> Mesh {
             for p in &points {
                 mesh.push([p[0], p[1], side * half], [0.0, 0.0, side], uv(*p));
             }
-            for t in triangles.chunks_exact(3) {
+            for t in triangles.as_chunks::<3>().0 {
                 let [a, b, c] = [
                     points[t[0] as usize],
                     points[t[1] as usize],
@@ -518,31 +515,49 @@ fn extrude(outlines: &Outlines, [w, h, depth]: Vec3, bevel: f64) -> Mesh {
     mesh
 }
 
-/// For each corner, how it moves when the outline shrinks by one unit.
-fn inward(outline: &[Point]) -> Vec<Point> {
+/// For each corner, how it moves when the outline shrinks by one unit. Corners
+/// that would run into each other before it has shrunk by `most` move less.
+fn inward(outline: &[Point], most: f64) -> Vec<Point> {
     let n = outline.len();
-    let normal = |i: usize| {
+    let edge = |i: usize| {
         let (p, q) = (outline[i % n], outline[(i + 1) % n]);
         let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
         let l = dx.hypot(dy).max(1e-12);
-        [dy / l, -dx / l]
+        ([dx / l, dy / l], l)
     };
-    (0..n)
+    let mut moves: Vec<Point> = (0..n)
         .map(|i| {
-            let (a, b) = (normal(i + n - 1), normal(i));
+            let (a, b) = (edge(i + n - 1).0, edge(i).0);
             // Very sharp corners would move far, so they are cut short.
             let reach = (1.0 + a[0] * b[0] + a[1] * b[1]).max(0.35);
-            [-(a[0] + b[0]) / reach, -(a[1] + b[1]) / reach]
+            [-(a[1] + b[1]) / reach, (a[0] + b[0]) / reach]
         })
-        .collect()
+        .collect();
+    let mut share = vec![1.0_f64; n];
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (along, l) = edge(i);
+        let (p, q) = (moves[i], moves[j]);
+        let closer = (p[0] - q[0]) * along[0] + (p[1] - q[1]) * along[1];
+        if closer * most > l * 0.95 {
+            let keep = l * 0.95 / (closer * most);
+            share[i] = share[i].min(keep);
+            share[j] = share[j].min(keep);
+        }
+    }
+    for (m, share) in moves.iter_mut().zip(share) {
+        *m = m.map(|v| v * share);
+    }
+    moves
 }
 
-/// The filled areas of a drawing as outlines with `y` up, starting at zero.
-/// Also returns how far the leftmost point is from the drawing's left edge.
+/// The filled areas of a drawing as outlines, where the whole drawing gets the
+/// size `w` by `h`. Its top left corner is at zero, and `y` points up.
 fn outlines(
     svg: &str,
     fonts: &std::sync::Arc<usvg::fontdb::Database>,
-) -> Result<(Outlines, f64), String> {
+    [w, h]: Point,
+) -> Result<Outlines, String> {
     let options = usvg::Options {
         fontdb: fonts.clone(),
         ..Default::default()
@@ -560,7 +575,10 @@ fn outlines(
                 continue;
             }
             for p in &mut contour {
-                p[1] = -p[1];
+                *p = [
+                    p[0] / f64::from(tree.size().width()) * w,
+                    -p[1] / f64::from(tree.size().height()) * h,
+                ];
             }
             let turn: f64 = (0..contour.len())
                 .map(|k| {
@@ -578,13 +596,7 @@ fn outlines(
     if out.is_empty() {
         return Err("the drawing has no filled area to give depth".into());
     }
-    let left = out.iter().flatten().fold(f64::MAX, |m, p| m.min(p[0]));
-    let low = out.iter().flatten().fold(f64::MAX, |m, p| m.min(p[1]));
-    for p in out.iter_mut().flatten() {
-        p[0] -= left;
-        p[1] -= low;
-    }
-    Ok((out, left))
+    Ok(out)
 }
 
 fn collect(group: &usvg::Group, tolerance: f64, areas: &mut Outlines) {
@@ -672,18 +684,18 @@ fn flatten(path: &resvg::tiny_skia::Path, tolerance: f64, rule: FillRule, areas:
     areas.extend(lines.simplify_shape(rule).into_iter().flatten());
 }
 
-/// Scale outlines to a size. `centered` puts the middle at `x = 0`.
-fn fit(mut outlines: Outlines, w: f64, h: f64, centered: bool) -> Outlines {
-    let (mut wide, mut tall) = (1e-9_f64, 1e-9_f64);
-    for p in outlines.iter().flatten() {
-        wide = wide.max(p[0]);
-        tall = tall.max(p[1]);
-    }
+/// Move outlines so that the lowest point is at `y = 0`, and with `centered`
+/// also the middle at `x = 0`. Returns where that point was before.
+fn stand(outlines: &mut Outlines, centered: bool) -> Point {
+    let points = || outlines.iter().flatten();
+    let left = points().fold(f64::MAX, |m, p| m.min(p[0]));
+    let right = points().fold(f64::MIN, |m, p| m.max(p[0]));
+    let low = points().fold(f64::MAX, |m, p| m.min(p[1]));
+    let origin = [if centered { (left + right) / 2.0 } else { 0.0 }, low];
     for p in outlines.iter_mut().flatten() {
-        p[0] = p[0] / wide * w - if centered { w / 2.0 } else { 0.0 };
-        p[1] = p[1] / tall * h;
+        *p = [p[0] - origin[0], p[1] - origin[1]];
     }
-    outlines
+    origin
 }
 
 #[cfg(test)]
@@ -706,7 +718,9 @@ mod tests {
     /// faces outward and the surface has no gaps.
     fn volume(m: &Mesh) -> f64 {
         m.indices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| {
                 let [a, b, c] = [t[0], t[1], t[2]].map(|i| corner(m, i).0);
                 dot(a, cross(b, c)) / 6.0
@@ -790,7 +804,7 @@ mod tests {
             },
         ] {
             let m = mesh(form.clone());
-            for t in m.indices.chunks_exact(3) {
+            for t in m.indices.as_chunks::<3>().0 {
                 let [a, b, c] = [t[0], t[1], t[2]].map(|i| corner(&m, i));
                 let face = cross(sub(b.0, a.0), sub(c.0, a.0));
                 if dot(face, face).sqrt() < 1e-9 {

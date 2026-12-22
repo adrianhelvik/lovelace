@@ -109,7 +109,9 @@ fn main() {
     let context = RenderContext::new();
     for _ in 0..2 {
         let started = std::time::Instant::now();
-        let rgba = context.render_world(&job, width, height).unwrap();
+        let rgba = context
+            .render_world(&job, width, height, &Default::default())
+            .unwrap();
         println!("{:.2} s", started.elapsed().as_secs_f64());
         image::save_buffer(out, &rgba, width, height, image::ColorType::Rgba8).unwrap();
     }

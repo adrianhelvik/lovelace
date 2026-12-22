@@ -13,7 +13,7 @@ use strok_core::world::WorldJob;
 use wgpu::util::DeviceExt;
 
 use super::mesh::{Mesh, Vertex};
-use super::scene::{self, Frame, Layout, PictureRef, Placed, Shape, SkyKey};
+use super::scene::{self, Frame, Layout, PictureRef, Placed, Shape, SkyKey, SEES_SOLID};
 use super::sky::{self, Sky};
 use crate::shader::{gpu, Gpu};
 
@@ -40,6 +40,8 @@ struct Kept {
     meshes: HashMap<String, Arc<Mesh>>,
     geometry: Option<Geometry>,
     sky: Option<(SkyKey, f64, Arc<Sky>, wgpu::Buffer)>,
+    /// Pictures that were used in the last frame.
+    pictures: HashMap<PictureKey, Arc<Drawn>>,
     drawings: Option<Drawings>,
     canvas: Option<Canvas>,
 }
@@ -53,11 +55,24 @@ struct Geometry {
     trees: Vec<wgpu::Blas>,
 }
 
+/// The SVG behind a picture, its size, and whether its empty parts are holes.
+type PictureKey = (String, u32, u32, bool);
+
+/// A picture in memory.
+struct Drawn {
+    width: u32,
+    height: u32,
+    texels: Vec<u32>,
+    brightness: f64,
+    opaque: bool,
+}
+
+/// All pictures of a world on the card. The lamps' own picture comes first.
 struct Drawings {
-    /// The SVG and size behind every picture.
-    keys: Vec<(String, u32, u32)>,
+    keys: Vec<PictureKey>,
     places: Vec<[u32; 4]>,
     brightness: Vec<f64>,
+    opaque: Vec<bool>,
     texels: wgpu::Buffer,
 }
 
@@ -86,15 +101,20 @@ fn engine() -> Result<&'static Engine, String> {
         .map_err(Clone::clone)
 }
 
+/// Whether this machine can draw worlds.
+pub fn available() -> bool {
+    engine().is_ok()
+}
+
 /// Draw a world as straight-alpha RGBA8.
 pub fn run(
     job: &WorldJob,
-    width: u32,
-    height: u32,
+    samples: u32,
+    size: [u32; 2],
     fonts: &Arc<fontdb::Database>,
     rasterize: Rasterize<'_>,
 ) -> Result<Vec<u8>, String> {
-    engine()?.run(job, scene::lay_out(job), [width, height], fonts, rasterize)
+    engine()?.run(job, scene::lay_out(job), samples, size, fonts, rasterize)
 }
 
 impl Engine {
@@ -175,6 +195,7 @@ impl Engine {
         &self,
         job: &WorldJob,
         mut layout: Layout,
+        total: u32,
         size: [u32; 2],
         fonts: &Arc<fontdb::Database>,
         rasterize: Rasterize<'_>,
@@ -193,11 +214,10 @@ impl Engine {
         layout.finish(job, &sky);
 
         let meshes = meshes(&mut kept.meshes, &layout, fonts)?;
-        self.geometry(&mut kept.geometry, &layout, &meshes);
+        self.geometry(&mut kept.geometry, &layout, &meshes)?;
         self.canvas(&mut kept.canvas, size);
-        if let Some(new) = drawings {
-            self.upload(&mut kept.drawings, new);
-        }
+        self.upload(&mut kept.drawings, &drawings);
+        kept.pictures = drawings.into_iter().collect();
         let (Some(geometry), Some(drawings), Some(canvas), Some((_, _, _, sky_buffer))) =
             (&kept.geometry, &kept.drawings, &kept.canvas, &kept.sky)
         else {
@@ -208,7 +228,7 @@ impl Engine {
         let mut placed = Vec::new();
         let mut surfaces = Vec::new();
         let mut brightness = Vec::new();
-        for (i, item) in layout.items.iter().enumerate() {
+        for (i, item) in layout.items.iter_mut().enumerate() {
             let (first_index, first_vertex) = geometry.starts[i];
             let mut rows = [0.0; 12];
             for row in 0..3 {
@@ -229,6 +249,10 @@ impl Engine {
                 PictureRef::Softbox => 0,
                 PictureRef::Job(i) => i + 1,
             });
+            // Light only passes through a card that has holes in it.
+            if item.cut_out && picture.is_some_and(|i| drawings.opaque[i]) {
+                item.mask = SEES_SOLID;
+            }
             surface.picture = picture.map_or([0; 4], |i| drawings.places[i]);
             brightness.push(picture.map_or(1.0, |i| drawings.brightness[i]));
             surfaces.push(surface);
@@ -298,7 +322,6 @@ impl Engine {
             ],
         });
 
-        let total = job.samples.max(1);
         let groups = size.map(|s| s.div_ceil(8));
         let mut done = 0;
         let mut turn = 4.min(total);
@@ -351,10 +374,51 @@ fn meshes(
     layout.items.iter().map(|i| &i.shape).map(mesh).collect()
 }
 
-/// Drawings on their way to the card.
-struct Drawn {
-    keys: Vec<(String, u32, u32)>,
-    pictures: Vec<(u32, u32, Vec<u32>)>,
+impl Drawn {
+    fn new(width: u32, height: u32, texels: Vec<u32>) -> Self {
+        // A sparse sample is enough to compare lights with each other.
+        let every = (texels.len() / 4096).max(1);
+        let (mut sum, mut count) = (0.0, 0.0);
+        for p in texels.iter().step_by(every) {
+            let [r, g, b, _] = p.to_le_bytes().map(|c| (f64::from(c) / 255.0).powf(2.2));
+            sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            count += 1.0;
+        }
+        Self {
+            width,
+            height,
+            opaque: texels.iter().all(|p| p >> 24 == 255),
+            texels,
+            brightness: sum / f64::max(count, 1.0),
+        }
+    }
+
+    /// From premultiplied RGBA. Without `cut_out` the empty parts get the
+    /// average color, since something has to be there on a solid.
+    fn from_rgba(width: u32, height: u32, mut rgba: Vec<u8>, cut_out: bool) -> Self {
+        let pixels = rgba.as_chunks_mut::<4>().0;
+        if !cut_out {
+            let mut sum = [0_u64; 4];
+            for p in pixels.iter() {
+                for (total, c) in sum.iter_mut().zip(p) {
+                    *total += u64::from(*c);
+                }
+            }
+            let average = [0, 1, 2].map(|i| (sum[i] * 255 / sum[3].max(1)) as u8);
+            for p in pixels.iter_mut().filter(|p| p[3] < 255) {
+                let alpha = u32::from(p[3]);
+                *p = match alpha {
+                    0..8 => [average[0], average[1], average[2], 255],
+                    _ => {
+                        let [r, g, b, _] = p.map(|c| (u32::from(c) * 255 / alpha).min(255) as u8);
+                        [r, g, b, 255]
+                    }
+                };
+            }
+        }
+        let texels = pixels.iter().map(|p| u32::from_le_bytes(*p)).collect();
+        Self::new(width, height, texels)
+    }
 }
 
 /// The number of pixels a drawing needs to look sharp from where the camera is.
@@ -398,54 +462,46 @@ fn picture_size(job: &WorldJob, picture: usize, size: [u32; 2]) -> (u32, u32) {
 }
 
 impl Engine {
+    /// The pictures of a world. Those from the last frame are used again.
     fn draw_pictures(
         &self,
         job: &WorldJob,
         size: [u32; 2],
         rasterize: Rasterize<'_>,
-    ) -> Result<Option<Drawn>, String> {
-        let keys: Vec<_> = (0..job.pictures.len())
-            .map(|i| {
-                let (w, h) = picture_size(job, i, size);
-                (job.pictures[i].svg.clone(), w, h)
-            })
-            .collect();
-        {
-            let kept = self.kept.lock().map_err(|e| e.to_string())?;
-            if kept.drawings.as_ref().is_some_and(|d| d.keys == keys) {
-                return Ok(None);
-            }
+    ) -> Result<Vec<(PictureKey, Arc<Drawn>)>, String> {
+        let mut out = Vec::new();
+        for (i, picture) in job.pictures.iter().enumerate() {
+            let (w, h) = picture_size(job, i, size);
+            let key = (picture.svg.clone(), w, h, picture.cut_out);
+            let known = {
+                let kept = self.kept.lock().map_err(|e| e.to_string())?;
+                kept.pictures.get(&key).cloned()
+            };
+            let drawn = match known {
+                Some(drawn) => drawn,
+                None => {
+                    let rgba = rasterize(&picture.svg, w, h)?;
+                    Arc::new(Drawn::from_rgba(w, h, rgba, picture.cut_out))
+                }
+            };
+            out.push((key, drawn));
         }
-        let mut pictures = vec![scene::softbox()];
-        for (svg, w, h) in &keys {
-            let rgba = rasterize(svg, *w, *h)?;
-            let texels = rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|p| u32::from_le_bytes(*p))
-                .collect();
-            pictures.push((*w, *h, texels));
-        }
-        Ok(Some(Drawn { keys, pictures }))
+        Ok(out)
     }
 
-    fn upload(&self, kept: &mut Option<Drawings>, drawn: Drawn) {
+    fn upload(&self, kept: &mut Option<Drawings>, pictures: &[(PictureKey, Arc<Drawn>)]) {
+        let same = |old: &Drawings| old.keys.iter().eq(pictures.iter().map(|(key, _)| key));
+        if kept.as_ref().is_some_and(same) {
+            return;
+        }
+        let (width, height, texels) = scene::softbox();
+        let softbox = Drawn::new(width, height, texels);
+        let all = || std::iter::once(&softbox).chain(pictures.iter().map(|(_, p)| &**p));
         let mut texels: Vec<u32> = Vec::new();
         let mut places = Vec::new();
-        let mut brightness = Vec::new();
-        for (w, h, pixels) in &drawn.pictures {
-            places.push([texels.len() as u32, *w, *h, 0]);
-            // A sparse sample is enough to compare lights with each other.
-            let every = (pixels.len() / 4096).max(1);
-            let (mut sum, mut count) = (0.0, 0.0);
-            for p in pixels.iter().step_by(every) {
-                let [r, g, b, _] = p.to_le_bytes().map(|c| (f64::from(c) / 255.0).powf(2.2));
-                sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                count += 1.0;
-            }
-            brightness.push(sum / count);
-            texels.extend(pixels);
+        for picture in all() {
+            places.push([texels.len() as u32, picture.width, picture.height, 0]);
+            texels.extend(&picture.texels);
         }
         let texels = self
             .gpu
@@ -456,9 +512,10 @@ impl Engine {
                 usage: wgpu::BufferUsages::STORAGE,
             });
         *kept = Some(Drawings {
-            keys: drawn.keys,
+            keys: pictures.iter().map(|(key, _)| key.clone()).collect(),
             places,
-            brightness,
+            brightness: all().map(|p| p.brightness).collect(),
+            opaque: all().map(|p| p.opaque).collect(),
             texels,
         });
     }
@@ -490,10 +547,15 @@ impl Engine {
         sky
     }
 
-    fn geometry(&self, kept: &mut Option<Geometry>, layout: &Layout, meshes: &[Arc<Mesh>]) {
+    fn geometry(
+        &self,
+        kept: &mut Option<Geometry>,
+        layout: &Layout,
+        meshes: &[Arc<Mesh>],
+    ) -> Result<(), String> {
         let keys: Vec<String> = layout.items.iter().map(|i| i.shape.key()).collect();
         if kept.as_ref().is_some_and(|g| g.keys == keys) {
-            return;
+            return Ok(());
         }
         let mut corners: Vec<Vertex> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
@@ -571,6 +633,9 @@ impl Engine {
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.build_acceleration_structures(&builds, []);
         self.gpu.queue.submit([encoder.finish()]);
+        // Metal does not know that the tree over all things is made from these,
+        // and would build it, and draw from it, before they are done.
+        self.wait()?;
 
         *kept = Some(Geometry {
             starts: which.iter().map(|&u| (unique[u].0, unique[u].1)).collect(),
@@ -579,6 +644,7 @@ impl Engine {
             corners,
             indices,
         });
+        Ok(())
     }
 
     fn canvas(&self, kept: &mut Option<Canvas>, size: [u32; 2]) {
@@ -750,13 +816,9 @@ mod tests {
         let fonts = Arc::new(fontdb::Database::new());
         let rgba = engine()
             .unwrap()
-            .run(
-                &job,
-                layout,
-                [64, 64],
-                &fonts,
-                &|_, _, _| Err("none".into()),
-            )
+            .run(&job, layout, job.samples, [64, 64], &fonts, &|_, _, _| {
+                Err("none".into())
+            })
             .unwrap();
         let mean = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
             let (mut sum, mut n) = (0.0, 0.0);

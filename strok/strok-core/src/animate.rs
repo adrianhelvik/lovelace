@@ -22,6 +22,7 @@ use crate::resolve;
 use crate::scene::{Palette, PlacePosition, Scene, SceneNode};
 use crate::shape::Operation;
 use crate::types::{fmt_num, Color, Dimension, NormalizedAmount, Rotation};
+use crate::world::model::{MaterialValue, View, WorldProp};
 
 /// Audio-reactive and musical clock signals injected into a [`TimeContext`]
 /// when rendering with a Lovelace `.lace` score or `.wav` soundtrack.
@@ -327,6 +328,20 @@ pub enum TrackKind {
         prop: CameraProp,
         from: CameraValue,
         to: CameraValue,
+    },
+    /// Move from one named camera of a world to another.
+    WorldCamera {
+        world: String,
+        from: String,
+        to: String,
+    },
+    /// Change something in a world. `thing` is empty for the world itself.
+    WorldProp {
+        world: String,
+        thing: String,
+        prop: WorldProp,
+        from: [f64; 3],
+        to: [f64; 3],
     },
 }
 
@@ -983,6 +998,7 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
     let mut token_tracks: BTreeMap<&str, Vec<&Track>> = BTreeMap::new();
     let mut node_tracks: BTreeMap<(&str, AnimProp), Vec<&Track>> = BTreeMap::new();
     let mut camera_tracks: BTreeMap<CameraProp, Vec<&Track>> = BTreeMap::new();
+    let mut world_tracks: BTreeMap<(&str, &str, Option<WorldProp>), Vec<&Track>> = BTreeMap::new();
 
     for track in &timeline.tracks {
         match &track.kind {
@@ -1002,6 +1018,18 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
             }
             TrackKind::Camera { prop, .. } => {
                 camera_tracks.entry(*prop).or_default().push(track);
+            }
+            TrackKind::WorldCamera { world, .. } => {
+                world_tracks
+                    .entry((world, "", None))
+                    .or_default()
+                    .push(track);
+            }
+            TrackKind::WorldProp {
+                world, thing, prop, ..
+            } => {
+                let key = (world.as_str(), thing.as_str(), Some(*prop));
+                world_tracks.entry(key).or_default().push(track);
             }
         }
     }
@@ -1046,6 +1074,12 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
             if let Some(val) = evaluate_node_tracks(tracks, t) {
                 apply_node_prop(&mut out.nodes, target, *prop, &val);
             }
+        }
+    }
+
+    for ((world, thing, prop), tracks) in &world_tracks {
+        if let Some((track, u)) = select_track(tracks, t) {
+            apply_world_track(&mut out.nodes, world, thing, *prop, &track.kind, u)?;
         }
     }
 
@@ -1096,6 +1130,95 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
             active_scheme
         };
     resolve::apply_scheme(&out, final_scheme)
+}
+
+fn apply_world_track(
+    nodes: &mut [SceneNode],
+    world: &str,
+    thing: &str,
+    prop: Option<WorldProp>,
+    kind: &TrackKind,
+    u: f64,
+) -> Result<()> {
+    let missing = |mut message: String, name: &str, names: &[&str]| {
+        if let Some(guess) = suggest(name, names) {
+            message += &format!(" (did you mean '{guess}'?)");
+        }
+        StrokError::ParseError(message)
+    };
+    let names: Vec<String> = nodes
+        .iter()
+        .filter_map(|n| match n {
+            SceneNode::World(w) => Some(w.name.clone()),
+            _ => None,
+        })
+        .collect();
+    let found = nodes.iter_mut().find_map(|n| match n {
+        SceneNode::World(w) if w.name == world => Some(w),
+        _ => None,
+    });
+    let Some(found) = found else {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let message = format!("the timeline refers to a world '{world}', which does not exist");
+        return Err(missing(message, world, &names));
+    };
+    match kind {
+        TrackKind::WorldCamera { from, to, .. } => {
+            let cameras: Vec<&str> = found.cameras.iter().map(|c| c.name.as_str()).collect();
+            for name in [from, to] {
+                if !cameras.contains(&name.as_str()) {
+                    let message = format!(
+                        "the timeline moves the camera in '{world}', which has no camera '{name}'"
+                    );
+                    return Err(missing(message, name, &cameras));
+                }
+            }
+            found.view = Some(View {
+                from: from.clone(),
+                to: to.clone(),
+                progress: u,
+            });
+        }
+        TrackKind::WorldProp { from, to, .. } => {
+            let value: [f64; 3] = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * u);
+            match prop {
+                Some(WorldProp::Exposure) => found.exposure = Some(value[0]),
+                Some(WorldProp::Light(which)) => {
+                    let Some(light) = &mut found.light else {
+                        return Err(StrokError::ParseError(format!(
+                            "the timeline changes the light in '{world}', which has no light line"
+                        )));
+                    };
+                    light.values.retain(|(v, _)| *v != which);
+                    light.values.push((which, value[0]));
+                }
+                Some(prop) => {
+                    let names: Vec<String> = found.things.iter().map(|t| t.name.clone()).collect();
+                    let Some(thing) = found.things.iter_mut().find(|t| t.name == thing) else {
+                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                        let message = format!(
+                            "the timeline moves '{world}.{thing}', but '{world}' has no '{thing}'"
+                        );
+                        return Err(missing(message, thing, &names));
+                    };
+                    match prop {
+                        WorldProp::At => thing.at = value,
+                        WorldProp::Rotation => thing.rotation = value,
+                        WorldProp::Scale => thing.scale = value[0],
+                        WorldProp::Glow => {
+                            let glow = MaterialValue::Glow;
+                            thing.material.values.retain(|(v, _)| *v != glow);
+                            thing.material.values.push((glow, value[0]));
+                        }
+                        WorldProp::Light(_) | WorldProp::Exposure => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn evaluate_camera_tracks(tracks: &[&Track], t: f64) -> Option<CameraValue> {
@@ -1305,6 +1428,7 @@ fn collect_all_node_names(nodes: &[SceneNode]) -> Vec<String> {
             }
             SceneNode::Link(l) => out.push(l.name.clone()),
             SceneNode::Instance(i) => out.push(i.name.clone()),
+            SceneNode::World(w) => out.push(w.name.clone()),
         }
     }
     out
@@ -1456,6 +1580,20 @@ fn apply_node_prop(nodes: &mut [SceneNode], target: &str, prop: AnimProp, val: &
                 }
                 apply_node_prop(&mut b.children, target, prop, val);
             }
+            SceneNode::World(w) if w.name == target => match (prop, val) {
+                (AnimProp::At, AnimValue::Pair(x, y)) => w.at = (*x, *y),
+                (AnimProp::Offset, AnimValue::Pair(dx, dy)) => {
+                    w.at = (w.at.0 + dx, w.at.1 + dy);
+                }
+                (AnimProp::Size, AnimValue::Pair(width, height)) => {
+                    w.size = Some(Dimension {
+                        w: width.max(0.01),
+                        h: height.max(0.01),
+                    });
+                }
+                (AnimProp::Opacity, AnimValue::Scalar(a)) => w.opacity = Some(a.clamp(0.0, 1.0)),
+                _ => {}
+            },
             _ => {}
         }
     }

@@ -137,6 +137,8 @@ pub struct Item {
     /// Index into the pictures of the job, or the lamps' own picture.
     pub picture: Option<PictureRef>,
     pub mask: u8,
+    /// The empty parts of its picture are holes, and it is solid otherwise.
+    pub cut_out: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,6 +379,7 @@ pub fn lay_out(job: &WorldJob) -> Layout {
                     },
                     picture: Some(PictureRef::Softbox),
                     mask: SEES_LAMP,
+                    cut_out: false,
                 });
             }
             let fill = match kind {
@@ -427,6 +430,7 @@ impl Layout {
                 at: thing.at,
                 surface: surface(m, paper_white),
                 picture: m.picture.map(PictureRef::Job),
+                cut_out: cutout && m.clear <= 0.0,
                 mask: if m.clear > 0.0 || cutout {
                     SEES_THIN
                 } else {
@@ -500,6 +504,7 @@ impl Layout {
             at: [self.center[0], height, self.center[2]],
             surface,
             picture,
+            cut_out: false,
             mask,
         });
     }

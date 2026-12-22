@@ -544,6 +544,7 @@ fn run() -> Result<()> {
                     outline,
                     scheme,
                     at,
+                    quality,
                 } => {
                     let region = region.as_deref().map(parse_region_spec).transpose()?;
                     let outline = parse_outline_selection(outline)?;
@@ -556,6 +557,7 @@ fn run() -> Result<()> {
                         region,
                         resources_dir: path.parent().map(|p| p.to_path_buf()),
                         media_resolver: Some(media_cache.resolver()),
+                        world_samples: *quality,
                     };
 
                     note_empty_picture(path);
@@ -572,6 +574,7 @@ fn run() -> Result<()> {
                                 background: bg.clone(),
                                 color: color.clone(),
                                 scheme: scheme.clone(),
+                                world_samples: *quality,
                                 ..Default::default()
                             };
                             animate::render_film_frame_at(&text, Some(path), position, &anim_opts)
@@ -708,6 +711,7 @@ fn run() -> Result<()> {
                     filmstrip,
                     columns,
                     frames_dir,
+                    quality,
                     workers,
                     audio,
                 } => {
@@ -733,6 +737,7 @@ fn run() -> Result<()> {
                         scheme: scheme.clone(),
                         crf: *crf,
                         workers: *workers,
+                        world_samples: *quality,
                         audio: audio.as_ref().map(std::path::PathBuf::from),
                         ..Default::default()
                     };
@@ -972,6 +977,7 @@ fn run() -> Result<()> {
                                 region: None,
                                 resources_dir: path.parent().map(|p| p.to_path_buf()),
                                 media_resolver: Some(media_cache.resolver()),
+                                world_samples: None,
                             };
                             let png_bytes = render_to_png(&doc, &opts)?;
                             match out {

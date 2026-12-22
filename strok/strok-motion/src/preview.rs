@@ -244,6 +244,7 @@ impl Preview {
                     SceneNode::Boolean(node) => (&node.name, format!("boolean-{}", node.op.name())),
                     SceneNode::Frame(node) => (&node.name, "frame".to_owned()),
                     SceneNode::Instance(node) => (&node.name, "instance".to_owned()),
+                    SceneNode::World(node) => (&node.name, "world".to_owned()),
                     SceneNode::Link(_) => return None,
                 };
                 Some(Layer {
@@ -277,6 +278,7 @@ fn node_bounds(node: &SceneNode, boxes: &HashMap<String, Bounds>) -> Option<Boun
         SceneNode::Boolean(node) => boxes.get(&node.name).copied(),
         SceneNode::Frame(node) => boxes.get(&node.name).copied(),
         SceneNode::Instance(node) => boxes.get(&node.name).copied(),
+        SceneNode::World(node) => boxes.get(&node.name).copied(),
         SceneNode::Link(_) => None,
     }
 }
