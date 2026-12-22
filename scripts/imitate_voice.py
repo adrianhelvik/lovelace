@@ -46,6 +46,7 @@ MAX_SCORE_BYTES = 64 * 1024
 MAX_TIMING_BYTES = 64 * 1024
 DEFAULT_NOISE_SEED = 0xe7d538bb
 MAX_NOISE_SEED = (1 << 32) - 1
+DEFAULT_MOTOR_NOISE = 1.0
 TIMEOUT = 180
 DB = 20.0 / math.log(10.0)
 
@@ -57,6 +58,7 @@ COLUMNS = (
 )
 HEADER = "\t".join(COLUMNS)
 LEGACY_HEADER = "\t".join(COLUMNS[:-1])
+MOTOR_SETTING = b"# motor_noise="
 WIRE_MIN = np.array([32, -48, .3, -1, -2, -2, 0, 0, *([.08] * 12), -200, -34, -30, -1])
 WIRE_MAX = np.array([2100, 24, 2, 1, 2, 2, 72, 1, *([8] * 12), 200, 18, 24, 1])
 FIT_MIN = np.array([-.51, -.54, -.94, -.96, -1.9, 0, *([-.91] * 12), -.36, -2.7, -1.92, 0])
@@ -124,7 +126,18 @@ def encode_controls(controls):
     return stream.getvalue().encode("ascii")
 
 
+def encode_gestures(controls, motor_noise):
+    header = (HEADER + "\n").encode("ascii")
+    if motor_noise != DEFAULT_MOTOR_NOISE:
+        header += MOTOR_SETTING + f"{motor_noise}\n".encode("ascii")
+    return header + encode_controls(controls)
+
+
 def read_controls(path, count):
+    return read_gestures(path, count)[0]
+
+
+def read_gestures(path, count):
     data = read_limited(path, 80 + len(HEADER) + count * len(COLUMNS) * 20)
     header, _, body = data.partition(b"\n")
     header = header.rstrip(b"\r")
@@ -134,6 +147,11 @@ def read_controls(path, count):
         columns = len(COLUMNS) - 1
     else:
         raise ValueError(f"{path} has an unknown gesture header")
+    motor_noise = DEFAULT_MOTOR_NOISE
+    if body.startswith(MOTOR_SETTING):
+        setting, _, body = body.partition(b"\n")
+        value = setting.removeprefix(MOTOR_SETTING).decode("ascii")
+        motor_noise = validate_motor_noise(value)
     rows = body.splitlines()
     if len(rows) != count or any(len(row.split(b"\t")) != columns for row in rows):
         raise ValueError(f"expected {count} gesture rows of {columns} tab-separated values")
@@ -144,7 +162,7 @@ def read_controls(path, count):
     if columns < len(COLUMNS):
         controls = np.column_stack([controls, np.zeros(count)])
     validate_controls(controls, count)
-    return controls
+    return controls, motor_noise
 
 
 def to_wire(coordinates):
@@ -190,17 +208,36 @@ class Renderer:
     score: Path
     timing: Path
     samples: int
+    motor_noise: float = DEFAULT_MOTOR_NOISE
 
     def render(self, controls, *, seed=None):
         validate_controls(controls, control_count(self.samples))
         arguments = ("render", self.score, self.timing)
         if seed is not None:
             arguments += (validate_seed(seed),)
+        motor_noise = validate_motor_noise(self.motor_noise)
+        if motor_noise != DEFAULT_MOTOR_NOISE:
+            arguments += ("--motor-noise", motor_noise)
         data = invoke(
             self.executable, arguments,
             data=encode_controls(controls), limit=4 * self.samples,
         )
         return decode_audio(data, self.samples, "renderer output")
+
+
+def validate_motor_noise(amount):
+    message = "motor noise must be a finite number from 0 to 1"
+    if isinstance(amount, bool) or (
+        isinstance(amount, str) and (not amount.isascii() or "_" in amount)
+    ):
+        raise ValueError(message)
+    try:
+        value = float(amount)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError(message) from error
+    if not 0.0 <= value <= 1.0:
+        raise ValueError(message)
+    return value
 
 
 def validate_seed(seed):
@@ -640,7 +677,8 @@ def digest(path):
 
 
 def fit(score, directory, renderer, voice, iterations, initial_spread=None, check_seeds=(), *,
-        fit_seeds=(), steady_voicing=False):
+        fit_seeds=(), steady_voicing=False, motor_noise=DEFAULT_MOTOR_NOISE):
+    motor_noise = validate_motor_noise(motor_noise)
     if not 0 <= iterations <= MAX_ITERATIONS:
         raise ValueError(f"iterations must be from 0 to {MAX_ITERATIONS}")
     if initial_spread is not None and not 0 <= initial_spread <= 1:
@@ -662,7 +700,7 @@ def fit(score, directory, renderer, voice, iterations, initial_spread=None, chec
         reference = decode_audio(
             read_limited(capture / "reference.f32le", 4 * count), count, "reference",
         )
-        engine = Renderer(renderer, copied_score, timing, count)
+        engine = Renderer(renderer, copied_score, timing, count, motor_noise)
         guide = None
         melody = capture / "melody.f32le"
         if melody.exists():
@@ -685,7 +723,7 @@ def fit(score, directory, renderer, voice, iterations, initial_spread=None, chec
         data = {
             "score.tsv": score_bytes,
             "timing.txt": read_limited(timing, MAX_TIMING_BYTES),
-            "gestures.tsv": (HEADER + "\n").encode("ascii") + encode_controls(controls),
+            "gestures.tsv": encode_gestures(controls, motor_noise),
         }
         for name, contents in data.items():
             (output / name).write_bytes(contents)
@@ -705,6 +743,8 @@ def fit(score, directory, renderer, voice, iterations, initial_spread=None, chec
             "weighted_spectral_error_db": [round(value, 5) for value in history],
             "replay_sha256": {name: hashlib.sha256(value).hexdigest() for name, value in data.items()},
         }
+        if motor_noise != DEFAULT_MOTOR_NOISE:
+            metrics["motor_noise"] = motor_noise
         if steady_voicing:
             metrics["steady_voicing"] = True
         if fit_seeds:
@@ -734,19 +774,21 @@ def fit(score, directory, renderer, voice, iterations, initial_spread=None, chec
     return metrics
 
 
-def replay(directory, destination, renderer, transpose=0.0, *, seed=None):
+def replay(directory, destination, renderer, transpose=0.0, *, seed=None, motor_noise=None):
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"{destination} already exists")
     if not math.isfinite(transpose) or not -72 <= transpose <= 72:
         raise ValueError("transpose must be a finite number from -72 to 72 semitones")
     timing = directory / "timing.txt"
     count = read_timing(timing)
-    controls = read_controls(directory / "gestures.tsv", control_count(count))
+    controls, saved_noise = read_gestures(directory / "gestures.tsv", control_count(count))
     controls[:, 0] *= 2 ** (transpose / 12)
     validate_controls(controls, control_count(count))
     score = directory / "score.tsv"
     read_limited(score, MAX_SCORE_BYTES)
-    wave = Renderer(renderer, score, timing, count).render(controls, seed=seed)
+    if motor_noise is None:
+        motor_noise = saved_noise
+    wave = Renderer(renderer, score, timing, count, motor_noise).render(controls, seed=seed)
     write_wav(destination, wave)
 
 
@@ -776,12 +818,20 @@ def main(argv=None):
         help="favor slower pressure and vocal-fold changes within sustained voicing, "
              "using the existing onset and release timing",
     )
+    fitting.add_argument(
+        "--motor-noise", default=DEFAULT_MOTOR_NOISE, metavar="N",
+        help="scale automatic motor fluctuations from 0 to 1 (default 1)",
+    )
     playback = commands.add_parser("render", help="replay a saved physical performance")
     playback.add_argument("directory", type=Path)
     playback.add_argument("destination", type=Path)
     playback.add_argument("--renderer", type=Path, required=True)
     playback.add_argument("--transpose", type=float, default=0.0)
     playback.add_argument("--seed", type=int, help="use a nonzero 32-bit noise seed")
+    playback.add_argument(
+        "--motor-noise", metavar="N",
+        help="scale automatic motor fluctuations from 0 to 1 (default is the saved fit setting)",
+    )
     args = parser.parse_args(argv)
     renderer = args.renderer.resolve()
     try:
@@ -789,13 +839,16 @@ def main(argv=None):
             metrics = fit(
                 args.score, args.directory, renderer, args.voice, args.iterations, args.initial_spread,
                 check_seeds=args.check_seeds, fit_seeds=args.fit_seeds,
-                steady_voicing=args.steady_voicing,
+                steady_voicing=args.steady_voicing, motor_noise=args.motor_noise,
             )
             errors = metrics["weighted_spectral_error_db"]
             label = "mean training spectral error" if args.fit_seeds else "spectral error"
             print(f"{args.directory}  same-take {label} {errors[0]:.2f} to {min(errors):.2f} dB")
         else:
-            replay(args.directory, args.destination, renderer, args.transpose, seed=args.seed)
+            replay(
+                args.directory, args.destination, renderer, args.transpose,
+                seed=args.seed, motor_noise=args.motor_noise,
+            )
     except (ValueError, OSError, np.linalg.LinAlgError) as error:
         parser.error(str(error))
 

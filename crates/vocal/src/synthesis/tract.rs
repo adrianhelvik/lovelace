@@ -12,9 +12,10 @@ mod physical;
 mod resonance;
 mod vowels;
 
-use std::num::NonZeroU32;
-
-use super::{performance::Controls, timing::Span, PhysicalFrame, Plan, Voice, Vowel, SAMPLE_RATE};
+use super::{
+    performance::Controls, timing::Span, MotionRenderOptions, PhysicalFrame, Plan, Voice, Vowel,
+    SAMPLE_RATE,
+};
 use articulation::{Articulation, Sound};
 use consonants::Turbulence;
 use glottis::{Aspiration, Glottis};
@@ -131,9 +132,9 @@ impl Instrument for Formants {
 pub(super) fn render(plan: &Plan, voice: &Voice) -> Vec<f32> {
     let noise = Noise::default();
     if voice.model == "physical" {
-        perform::<physical::Physical>(plan, voice, None, noise)
+        perform::<physical::Physical>(plan, voice, None, noise, 1.0)
     } else {
-        perform::<Formants>(plan, voice, None, noise)
+        perform::<Formants>(plan, voice, None, noise, 1.0)
     }
 }
 
@@ -141,10 +142,12 @@ pub(super) fn render_motion(
     plan: &Plan,
     voice: &Voice,
     frames: &[PhysicalFrame],
-    seed: Option<NonZeroU32>,
+    options: MotionRenderOptions,
 ) -> Vec<f32> {
-    let noise = seed.map_or_else(Noise::default, |seed| Noise(seed.get()));
-    perform::<physical::Physical>(plan, voice, Some(frames), noise)
+    let noise = options
+        .seed
+        .map_or_else(Noise::default, |seed| Noise(seed.get()));
+    perform::<physical::Physical>(plan, voice, Some(frames), noise, options.motor_noise)
 }
 
 fn perform<I: Instrument>(
@@ -152,6 +155,7 @@ fn perform<I: Instrument>(
     voice: &Voice,
     frames: Option<&[PhysicalFrame]>,
     mut noise: Noise,
+    motor_noise: f32,
 ) -> Vec<f32> {
     let mut waveform = vec![0.0; plan.samples];
     let mut instrument = I::new(voice);
@@ -193,7 +197,7 @@ fn perform<I: Instrument>(
                 sound.follow(last);
             }
             previous = Some(sound);
-            let effort = motion.shape(&mut sound, controls, time, &mut noise);
+            let effort = motion.shape(&mut sound, controls, time, &mut noise, motor_noise);
             if let Some(posture) = &posture {
                 // Let the consonantal gestures own both boundaries. The
                 // fitted shape describes the nucleus, before a diphthong turns.
@@ -300,11 +304,14 @@ impl Motion {
         controls: Controls,
         time: Time,
         noise: &mut Noise,
+        motor_noise: f32,
     ) -> f32 {
-        self.slow += (21.0 / RATE) * (noise.sample() - self.slow);
-        self.fast += (95.0 / RATE) * (noise.sample() - self.fast);
-        self.jaw += (31.0 / RATE) * (noise.sample() - self.jaw);
-        self.tongue += (30.0 / RATE) * (noise.sample() - self.tongue);
+        // Keep consuming all four draws so acoustic noise retains its sequence.
+        let mut drive = || noise.sample() * motor_noise;
+        self.slow += (21.0 / RATE) * (drive() - self.slow);
+        self.fast += (95.0 / RATE) * (drive() - self.fast);
+        self.jaw += (31.0 / RATE) * (drive() - self.jaw);
+        self.tongue += (30.0 / RATE) * (drive() - self.tongue);
         let pulse = (25.0 * self.slow + 12.0 * self.fast).clamp(-1.0, 1.0);
         let amount = mix(0.85, 0.23, controls.song) + 0.77 * controls.support;
         let pressure = (controls.gain - 1.0).clamp(-0.56, 0.56);
@@ -384,6 +391,37 @@ mod tests {
             offglide_samples: None,
         };
         Articulation::new(before, &span, after, &[])
+    }
+
+    #[test]
+    fn silencing_motor_motion_preserves_the_noise_clock() {
+        let time = Time {
+            elapsed: 0.1,
+            remaining: 0.1,
+        };
+        let mut ordinary_sound = phone(' ', 'a', ' ', 0.2).at(time, 1.0);
+        let mut quiet_sound = ordinary_sound;
+        let mut ordinary = Motion::default();
+        let mut quiet = Motion::default();
+        let mut noise = Noise::default();
+        let mut quiet_noise = Noise::default();
+        ordinary.shape(
+            &mut ordinary_sound,
+            Controls::default(),
+            time,
+            &mut noise,
+            1.0,
+        );
+        quiet.shape(
+            &mut quiet_sound,
+            Controls::default(),
+            time,
+            &mut quiet_noise,
+            0.0,
+        );
+        assert_ne!(ordinary.slow, 0.0);
+        assert_eq!([quiet.slow, quiet.fast, quiet.jaw, quiet.tongue], [0.0; 4]);
+        assert_eq!(noise.sample(), quiet_noise.sample());
     }
 
     #[test]

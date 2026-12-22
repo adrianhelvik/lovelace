@@ -156,6 +156,25 @@ pub fn articulation_guide(score: &Score) -> Result<ArticulationGuide, String> {
     })
 }
 
+/// Render settings for a captured physical performance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionRenderOptions {
+    /// Use a repeatable seed instead of the instrument's default.
+    pub seed: Option<NonZeroU32>,
+    /// Scale the automatic slow, fast, jaw and tongue drives from 0 to 1.
+    /// Turbulence and glottal flutter use their ordinary seeded excitation.
+    pub motor_noise: f32,
+}
+
+impl Default for MotionRenderOptions {
+    fn default() -> Self {
+        Self {
+            seed: None,
+            motor_noise: 1.0,
+        }
+    }
+}
+
 /// Play a captured set of movements through the physical instrument.
 /// Pass the same IPA score used for [`articulation_samples`], with its voice
 /// set to `physical`. Each articulation retains its internal order of events
@@ -166,7 +185,7 @@ pub fn render_motion(
     durations: &[usize],
     frames: &[PhysicalFrame],
 ) -> Result<Vec<f32>, String> {
-    render_motion_inner(score, durations, frames, None)
+    render_motion_with_options(score, durations, frames, MotionRenderOptions::default())
 }
 
 /// Play the same motion as [`render_motion`] with an explicit noise seed.
@@ -180,15 +199,25 @@ pub fn render_motion_with_seed(
     seed: u32,
 ) -> Result<Vec<f32>, String> {
     let seed = NonZeroU32::new(seed).ok_or("motion noise seed must be nonzero")?;
-    render_motion_inner(score, durations, frames, Some(seed))
+    render_motion_with_options(
+        score,
+        durations,
+        frames,
+        MotionRenderOptions {
+            seed: Some(seed),
+            ..MotionRenderOptions::default()
+        },
+    )
 }
 
-fn render_motion_inner(
+/// Play the same motion as [`render_motion`] with explicit render settings.
+pub fn render_motion_with_options(
     score: &Score,
     durations: &[usize],
     frames: &[PhysicalFrame],
-    seed: Option<NonZeroU32>,
+    options: MotionRenderOptions,
 ) -> Result<Vec<f32>, String> {
+    validate::amount("motor noise", options.motor_noise, 0.0, 1.0)?;
     if score.voice.model != "physical" {
         return Err("motion playback requires the \"physical\" model".into());
     }
@@ -205,7 +234,7 @@ fn render_motion_inner(
             .check()
             .map_err(|error| format!("frame {i} {error}"))?;
     }
-    let mut audio = tract::render_motion(&plan, &score.voice, frames, seed);
+    let mut audio = tract::render_motion(&plan, &score.voice, frames, options);
     inhale::render(score, &phones, &plan, &mut audio);
     super::finish(audio)
 }
@@ -303,6 +332,36 @@ mod tests {
             render_motion_with_seed(&score, &timing, &frames, 0).unwrap_err(),
             "motion noise seed must be nonzero",
         );
+    }
+
+    #[test]
+    fn motor_noise_is_opt_in_and_composes_with_the_seed() {
+        let score = line();
+        let timing = articulation_samples(&score).unwrap();
+        let frames = targets(timing.iter().sum());
+        let render = |motor_noise, seed| {
+            render_motion_with_options(
+                &score,
+                &timing,
+                &frames,
+                MotionRenderOptions { seed, motor_noise },
+            )
+        };
+        let seed = NonZeroU32::new(37);
+        let default = render_motion(&score, &timing, &frames).unwrap();
+        assert_eq!(render(1.0, None).unwrap(), default);
+        assert_eq!(
+            render(1.0, seed).unwrap(),
+            render_motion_with_seed(&score, &timing, &frames, 37).unwrap(),
+        );
+        let quiet = render(0.0, seed).unwrap();
+        assert_eq!(quiet, render(0.0, seed).unwrap());
+        assert_ne!(quiet, render(1.0, seed).unwrap());
+        assert_ne!(quiet, render(0.0, NonZeroU32::new(83)).unwrap());
+        assert_eq!(quiet.len(), default.len());
+        for invalid in [f32::NAN, f32::INFINITY, -0.1, 1.1] {
+            assert!(render(invalid, None).unwrap_err().contains("motor noise"));
+        }
     }
 
     #[test]

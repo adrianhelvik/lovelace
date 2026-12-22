@@ -647,3 +647,50 @@ estimator. Providing an offline pitch contour raised agreement within
 50 cents from 66% to 92% on that take. The consonants remained
 indistinct. This diagnostic uses information from later frames and
 cannot run in the live path.
+
+## 22 December · Controlling involuntary movement
+
+An optimizer may undo a random change of jaw position if it hears the
+same change at every iteration. That correction can move the vowel
+away from its target on the next breath. We tested two ways to address
+this. All losses below compare a reproduction with the **same**
+performance. A new random sequence is the only change on replay.
+
+The first approach spread the fit over the standard sequence, 127 and
+181, with slower fold changes during steady voicing. Compared with the
+original single-seed solver, the mean error on ten references rose from
+2.053 to 2.090 dB on the primary sequence. With three other sequences
+(1091, 10133, 97993), it fell from 2.280 to 2.147 dB. Every take
+improved on each of the three. This comparison combines two changes.
+
+We then kept slower fold changes on both sides. We separated four
+random motor drives from the acoustic noise. Each replay still draws
+the same random values in the same order. Scaling only those four
+drives leaves the source of stochastic pressure flutter and turbulent
+excitation intact. Each condition got ten iterations on the primary
+sequence, followed by the same three replay checks.
+
+| Motor amount | Primary sequence | Other three, mean |
+| ---: | ---: | ---: |
+| 1 | 2.028 dB | 2.261 dB |
+| 0.25 | 2.044 dB | 2.100 dB |
+| 0 | 2.042 dB | 2.077 dB |
+
+Both reduced settings improved the three-replay average on all ten
+takes. The public renderer reproduced the 120 experimental waveforms
+exactly from score, timing and movements alone. The original motor
+amount remains the default. Suppressing involuntary motion can make
+a written hold too static. Here we have reference movements to guide
+the fit. The same argument need not apply to a fresh IPA score.
+
+On Nicole’s “home”, even at zero motor amount the third harmonic
+still sounded uneven. A separate experiment started the sustained
+vowel at its median posture, then jointly adjusted fold controls and
+tube widths using 12 individual harmonic measurements and a penalty
+on rapid changes in shape. Over 1.45–2.40 s, on sequence 280441, the
+held spectral error fell from 2.21 dB for the earlier single-seed
+fit to 0.89 dB for the combined intervention. The third harmonic's
+mean absolute error fell from 7.04 to 1.32 dB. The same initial
+posture worsened the spectral fit to Bella’s vowel. This result
+motivates checking new vowels and pitches before adopting that
+solver. `--motor-noise 0` alone does not perform harmonic refinement.

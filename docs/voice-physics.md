@@ -195,6 +195,27 @@ commands and articulation times alone. The result may still have
 irregular cycles. Listen to the attacks and transitions as well as the
 middle of the note. This option also works with `--fit-seeds`.
 
+By default the instrument adds small random movements to pressure,
+fold posture, jaw and tongue. When the fitted gestures already describe
+those changes, try `--motor-noise 0`. The instrument continues to model
+flutter, airflow, aspiration, turbulent jets and their interaction with
+the moving folds. This option only affects the gesture renderer.
+
+```sh
+uv run scripts/imitate_voice.py fit examples/voice/imitation/home.tsv direct \
+  --voice af_nicole --steady-voicing --motor-noise 0 \
+  --check-seeds 1091 10133 --renderer "$renderer"
+uv run scripts/imitate_voice.py render direct repeat.wav --renderer "$renderer"
+uv run scripts/imitate_voice.py render direct lighter.wav \
+  --motor-noise 0.25 --renderer "$renderer"
+```
+
+`fit` and `render` accept amounts from 0 to 1. A nondefault setting
+travels with the gestures in a `# motor_noise=` line just below the
+header. Older takes use 1. Replay honors the saved amount unless you
+override it. In Rust, pass `MotionRenderOptions` to
+`render_motion_with_options`. See the [paired replays](voice-lab-notebook.md#22-december--controlling-involuntary-movement).
+
 This is an **offline fit to a known performance**. A low error measures
 how closely the solver can reproduce that recording. Many different
 postures can explain a similar sound. The result cannot identify a

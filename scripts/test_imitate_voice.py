@@ -15,7 +15,7 @@ import soundfile as sf
 from imitate_voice import (
     COLUMNS, DEFAULT_NOISE_SEED, HEADER, HOP, MOTIONS, RATE, MotionFit, SteadyVoicing,
     control_count, decode_audio, encode_controls, main, pitch_track, read_controls,
-    read_timing, to_wire,
+    read_timing, to_wire, validate_motor_noise,
 )
 
 SCORE = "hoʊm\t0.4\t57\n"
@@ -30,6 +30,7 @@ import sys
 command, *args = sys.argv[1:]
 default_seed = 0xe7d538bb
 seed = default_seed
+motor_noise = 1.0
 if command == "capture":
     voice, score, directory = args
     assert voice == "af_heart"
@@ -42,11 +43,14 @@ if command == "capture":
 else:
     assert command == "render"
     score, timing = map(Path, args[:2])
-    if len(args) == 3:
-        seed = int(args[2])
-        assert 0 < seed < 2 ** 32
-    else:
-        assert len(args) == 2
+    options = iter(args[2:])
+    for option in options:
+        if option == "--motor-noise":
+            motor_noise = float(next(options))
+            assert 0 <= motor_noise <= 1
+        else:
+            seed = int(option)
+            assert 0 < seed < 2 ** 32
     assert score.read_text() == {score!r}
     length = sum(map(int, timing.read_text().split()))
     rows = [[float(value) for value in line.rstrip("\\n").split("\\t")] for line in sys.stdin]
@@ -56,6 +60,7 @@ else:
     frequency = rows[len(rows) // 2][0]
 
 harmonic = 0.0 if seed == default_seed else .008 * (1 + seed % 11)
+harmonic += .03 * (motor_noise - 1.0)
 wave = array.array("f", (
     .2 * math.sin(2 * math.pi * frequency * i / 24000)
     + harmonic * math.sin(4 * math.pi * frequency * i / 24000)
@@ -330,6 +335,7 @@ class ImitateVoiceTests(unittest.TestCase):
         self.assertEqual(metrics["initial_spread"], 0.0)
         self.assertNotIn("replay_seed_checks", metrics)
         self.assertNotIn("steady_voicing", metrics)
+        self.assertNotIn("motor_noise", metrics)
         first, rate = sf.read(take / "physical.wav")
         self.assertEqual(rate, RATE)
         for name in ("reference.wav", "start.wav", "physical.wav", "metrics.json"):
@@ -339,10 +345,13 @@ class ImitateVoiceTests(unittest.TestCase):
         )
         same = self.scratch / "replay.wav"
         up = self.scratch / "up.wav"
+        explicit = self.scratch / "explicit.wav"
         with patch.dict("os.environ", {"LOVELACE_VOICE_DIR": str(self.scratch / "missing-pack")}):
             main(["render", str(take), str(same), "--renderer", str(renderer)])
             main(["render", str(take), str(up), "--renderer", str(renderer), "--transpose", "12"])
+            main(["render", str(take), str(explicit), "--renderer", str(renderer), "--motor-noise=1"])
         np.testing.assert_array_equal(sf.read(same)[0], first)
+        self.assertEqual(explicit.read_bytes(), same.read_bytes())
         self.assertAlmostEqual(measured_frequency(sf.read(up)[0]), 2 * FREQUENCY, delta=5)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             main(["render", str(take), str(same), "--renderer", str(renderer)])
@@ -393,7 +402,7 @@ class ImitateVoiceTests(unittest.TestCase):
             replay("invalid.wav", "0")
         self.assertFalse((self.scratch / "invalid.wav").exists())
 
-    def test_cli_multi_seed_metrics_and_default_replay(self):
+    def test_cli_steady_multi_seed_fit_stores_motor_noise_and_replays_it(self):
         score = self.scratch / "score.tsv"
         score.write_text(SCORE)
         renderer = self.scratch / "renderer"
@@ -402,9 +411,11 @@ class ImitateVoiceTests(unittest.TestCase):
         take = self.scratch / "multi-seed"
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             main(["fit", str(score), str(take), "--renderer", str(renderer), "--iterations", "1",
-                  "--fit-seeds", "127", "181", "--check-seeds", "1091", "--steady-voicing"])
+                  "--fit-seeds", "127", "181", "--check-seeds", "1091", "--steady-voicing",
+                  "--motor-noise", "0"])
         metrics = json.loads((take / "metrics.json").read_text())
         self.assertTrue(metrics["steady_voicing"])
+        self.assertEqual(metrics["motor_noise"], 0.0)
         self.assertEqual(metrics["training_loss_reduction"], "arithmetic_mean")
         losses = metrics["fit_seed_losses"]
         self.assertEqual([r["seed"] for r in losses], [DEFAULT_NOISE_SEED, 127, 181])
@@ -417,6 +428,35 @@ class ImitateVoiceTests(unittest.TestCase):
         saved = sf.read(take / "physical.wav", dtype="float32")[0]
         replayed = sf.read(destination, dtype="float32")[0]
         np.testing.assert_array_equal(replayed.view(np.uint32), saved.view(np.uint32))
+
+        def render(name, *options):
+            path = self.scratch / name
+            main(["render", str(take), str(path), "--renderer", str(renderer), *options])
+            return sf.read(path, dtype="float32")[0]
+
+        for name in ("metrics.json", "reference.wav", "start.wav", "physical.wav"):
+            (take / name).unlink()
+        np.testing.assert_array_equal(saved, render("only-gestures.wav"))
+        seeded = render("seeded.wav", "--seed", "1091")
+        np.testing.assert_array_equal(seeded, render("repeated.wav", "--seed", "1091", "--motor-noise=0"))
+        self.assertFalse(np.array_equal(seeded, saved))
+        self.assertFalse(np.array_equal(seeded, render("ordinary.wav", "--seed", "1091", "--motor-noise", "1")))
+
+        path = take / "gestures.tsv"
+        self.assertIn("# motor_noise=0.0\n", path.read_text())
+        path.write_text(path.read_text().replace("motor_noise=0.0", "motor_noise=1.5"))
+        invalid = self.scratch / "invalid-motor.wav"
+        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+            main(["render", str(take), str(invalid), "--renderer", str(renderer)])
+        self.assertIn("motor noise must be", stderr.getvalue())
+        self.assertFalse(invalid.exists())
+
+    def test_motor_noise_validation_checks_the_range_before_rounding(self):
+        for value in (0.0, ".25", 1.0):
+            self.assertEqual(validate_motor_noise(value), float(value))
+        for value in (-.01, 1.00000001, "nan", "inf", "0_0.5", False):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "motor noise"):
+                validate_motor_noise(value)
 
     def test_seed_validation_rejects_duplicates_and_training_overlap(self):
         arguments = ["fit", str(self.scratch / "missing.tsv"), str(self.scratch / "take"),

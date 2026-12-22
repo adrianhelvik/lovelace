@@ -19,7 +19,8 @@
 //! Render uses the physical voice independently of the
 //! pack. It reads 24 tab-separated values per motion frame on stdin and
 //! writes samples in the same format to stdout. An optional nonzero 32-bit
-//! noise seed follows the timing path. The field order is pitch in
+//! noise seed follows the timing path. Use `--motor-noise N` to scale automatic
+//! motor fluctuations from 0 to 1 (default 1). The field order is pitch in
 //! Hz, gain in dB, pressure ratio, adduction, tension, weight, leakage ratio,
 //! aspiration, 12 oral area ratios from glottis to lips, velum area offset
 //! in mm², voice and jet levels in dB, and posterior spread offset. Older rows
@@ -30,11 +31,12 @@ use std::error::Error;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use lovelace_vocal::synthesis::{
-    articulation_guide, render, render_motion, render_motion_with_seed, Length, PhysicalFrame,
-    Score, Segment, Syllable, Voice, SAMPLE_RATE,
+    articulation_guide, render, render_motion_with_options, Length, MotionRenderOptions,
+    PhysicalFrame, Score, Segment, Syllable, Voice, SAMPLE_RATE,
 };
 use lovelace_vocal::Curve;
 
@@ -45,6 +47,8 @@ const MAX_MOTION_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SECONDS: f64 = 20.0;
 const MAX_SAMPLES: usize = SAMPLE_RATE as usize * MAX_SECONDS as usize;
 const MOTION_COLUMNS: usize = 24;
+const USAGE: &str = "usage: voice_imitation capture MODEL SCORE.tsv NEW_DIR
+       voice_imitation render SCORE.tsv timing.txt [SEED] [--motor-noise N]";
 
 fn read_text(input: impl Read, max_bytes: usize, name: &str) -> Result<String> {
     let mut bytes = Vec::new();
@@ -294,35 +298,76 @@ fn parse_seed(seed: &OsStr) -> Result<u32> {
         .ok_or_else(|| "motion noise seed must be an integer from 1 to 4294967295".into())
 }
 
-fn render_with_motion(score_path: &Path, timing_path: &Path, seed: Option<u32>) -> Result<()> {
+fn parse_motor_noise(value: &OsStr) -> Result<f32> {
+    let error = "motor noise must be a finite number from 0 to 1";
+    let value = value
+        .to_str()
+        .and_then(|text| text.trim().parse::<f64>().ok())
+        .filter(|value| (0.0..=1.0).contains(value))
+        .ok_or(error)?;
+    Ok(value as f32)
+}
+
+fn render_options<'a>(args: impl IntoIterator<Item = &'a OsStr>) -> Result<MotionRenderOptions> {
+    let mut args = args.into_iter();
+    let mut options = MotionRenderOptions::default();
+    while let Some(argument) = args.next() {
+        if argument == "--motor-noise" {
+            options.motor_noise =
+                parse_motor_noise(args.next().ok_or("expected N after --motor-noise")?)?;
+        } else if let Some(value) = argument
+            .to_str()
+            .and_then(|text| text.strip_prefix("--motor-noise="))
+        {
+            options.motor_noise = parse_motor_noise(OsStr::new(value))?;
+        } else if options.seed.is_none() {
+            options.seed = NonZeroU32::new(parse_seed(argument)?);
+        } else {
+            return Err(USAGE.into());
+        }
+    }
+    Ok(options)
+}
+
+fn render_with_motion(
+    score_path: &Path,
+    timing_path: &Path,
+    options: MotionRenderOptions,
+) -> Result<()> {
     let score = load_score(score_path, "physical")?;
     let timing = read_text(File::open(timing_path)?, MAX_TEXT_BYTES, "timing file")?;
     let timing = parse_timing(&timing)?;
     let motion = read_text(io::stdin().lock(), MAX_MOTION_BYTES, "motion stream")?;
     let motion = parse_motion(&motion)?;
-    let audio = match seed {
-        Some(seed) => render_motion_with_seed(&score, &timing, &motion, seed),
-        None => render_motion(&score, &timing, &motion),
-    }?;
+    let audio = render_motion_with_options(&score, &timing, &motion, options)?;
     write_audio(io::stdout().lock(), &audio)?;
     Ok(())
 }
 
 fn main() -> Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let help = |value: &OsStr| value == "--help" || value == "-h";
+    if match args.as_slice() {
+        [option] => help(option),
+        [command, option] if command == "capture" || command == "render" => help(option),
+        _ => false,
+    } {
+        println!("{USAGE}");
+        println!("--motor-noise N scales automatic motor fluctuations from 0 to 1 (default 1).");
+        return Ok(());
+    }
     match args.as_slice() {
         [command, model, score, output] if command == "capture" => capture(
             model.to_str().ok_or("model name must be UTF-8")?,
             Path::new(score),
             Path::new(output),
         ),
-        [command, score, timing] if command == "render" => {
-            render_with_motion(Path::new(score), Path::new(timing), None)
-        }
-        [command, score, timing, seed] if command == "render" => {
-            render_with_motion(Path::new(score), Path::new(timing), Some(parse_seed(seed)?))
-        }
-        _ => Err("usage: voice_imitation capture MODEL SCORE.tsv NEW_DIR\n       voice_imitation render SCORE.tsv timing.txt [SEED]".into()),
+        [command, score, timing, options @ ..] if command == "render" => render_with_motion(
+            Path::new(score),
+            Path::new(timing),
+            render_options(options.iter().map(|value| value.as_os_str()))?,
+        ),
+        _ => Err(USAGE.into()),
     }
 }
 
@@ -337,6 +382,22 @@ mod tests {
         for invalid in ["0", "-1", "4294967296", "1.0", "noise", ""] {
             assert!(parse_seed(OsStr::new(invalid)).is_err(), "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn motor_noise_accepts_both_option_spellings_and_a_seed() {
+        let parse = |args: &[&str]| render_options(args.iter().map(OsStr::new));
+        assert_eq!(parse(&[]).unwrap(), MotionRenderOptions::default());
+        let quiet = parse(&["--motor-noise", "0", "37"]).unwrap();
+        assert_eq!(quiet.motor_noise, 0.0);
+        assert_eq!(quiet.seed, NonZeroU32::new(37));
+        let soft = parse(&["37", "--motor-noise=.25"]).unwrap();
+        assert_eq!(soft.motor_noise, 0.25);
+        assert_eq!(soft.seed, quiet.seed);
+        for invalid in ["", "NaN", "Inf", "-.01", "1.00000001", "0_0.5"] {
+            assert!(parse(&["--motor-noise", invalid]).is_err(), "{invalid}");
+        }
+        assert!(parse(&["--motor-noise"]).is_err());
     }
 
     #[test]
