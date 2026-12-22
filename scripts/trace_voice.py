@@ -5,7 +5,7 @@
 # ///
 """Turn a dry voice recording into editable movements of the physical instrument.
 
-Fit can start with the movement observer or generated physical postures.
+Fit can start with the movement observer, physical postures or the streaming controller.
 Render needs only motion.tsv and the voice_mirror executable.
 """
 
@@ -146,12 +146,16 @@ def publish(folder, destination):
 
 
 def fit(source, destination, executable, model=None, *, profile=None, scale=None,
-        iterations=6, jobs=2, progress=None, initial="observer"):
+        iterations=6, jobs=2, progress=None, initial="observer", passes=None):
     """Initialize and improve one motion trajectory, checking replay from disk."""
-    if initial not in ("observer", "geometry"):
-        raise ValueError("initialization must be observer or geometry")
-    if initial == "geometry" and (model is not None or scale is not None):
+    if initial not in ("observer", "geometry", "stream"):
+        raise ValueError("initialization must be observer, geometry or stream")
+    if initial != "observer" and (model is not None or scale is not None):
         raise ValueError("--model and --analysis-scale are only for observer initialization")
+    if initial == "stream":
+        passes = 2 if passes is None else passes
+    elif passes is not None:
+        raise ValueError("--passes requires --initial stream")
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"{destination} already exists")
     if not 0 <= iterations <= MAX_ITERATIONS or not 1 <= jobs <= MAX_JOBS:
@@ -167,6 +171,8 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
         from voice_geometry import initialize
 
         captured = initialize(reference, renderer)
+    elif initial == "stream":
+        captured = renderer.follow(reference, passes)
     else:
         captured = renderer.capture(reference, inputs["model"], scale)
     if iterations:
@@ -202,6 +208,7 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
             "output_profile": profile or "generic",
             "initialization": initial,
             **({"analysis_scale": scale} if initial == "observer" else {}),
+            **({"correction_passes": int(passes)} if initial == "stream" else {}),
             "iterations": iterations,
             "initial_error_db": history[0] if history else None,
             "prepared_error_db": history[1] if history else None,
@@ -235,8 +242,10 @@ def main(argv=None):
     fitting.add_argument("source", type=Path, help="mono audio, 0.05 to 20 seconds")
     fitting.add_argument("directory", type=Path, help="new directory for movements, measurements and audio")
     fitting.add_argument("--renderer", type=Path, required=True, help="voice_mirror executable")
-    fitting.add_argument("--initial", choices=("observer", "geometry"), default="observer",
-                         help="use the movement observer or generated physical postures")
+    fitting.add_argument("--initial", choices=("observer", "geometry", "stream"), default="observer",
+                         help="learned observer, physical postures or model-free stream")
+    fitting.add_argument("--passes", type=int, choices=range(4),
+                         help="bounded-delay corrections for --initial stream (default 2)")
     fitting.add_argument("--model", type=Path, help="PHYS49A model for observer initialization")
     fitting.add_argument("--profile", choices=PROFILES, help="physical anatomy for playback")
     fitting.add_argument("--analysis-scale", type=float, help="observer input formant scale, 0.65 to 1.45")
@@ -263,7 +272,7 @@ def main(argv=None):
         metrics = fit(
             args.source, args.directory, args.renderer, args.model,
             profile=args.profile, scale=args.analysis_scale, iterations=args.iterations,
-            jobs=args.jobs, progress=progress, initial=args.initial,
+            jobs=args.jobs, progress=progress, initial=args.initial, passes=args.passes,
         )
         print(json.dumps(metrics, indent=2))
     except (OSError, RuntimeError, ValueError, np.linalg.LinAlgError) as error:

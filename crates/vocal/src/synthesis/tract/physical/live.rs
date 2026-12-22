@@ -89,7 +89,7 @@ impl fmt::Display for PhysicalControlError {
 impl Error for PhysicalControlError {}
 
 impl PhysicalControlError {
-    pub(super) fn check(
+    pub(in crate::synthesis) fn check(
         field: &'static str,
         section: Option<usize>,
         value: f32,

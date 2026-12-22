@@ -1,0 +1,92 @@
+//! One physical voice and the output gains for its two sources.
+
+use crate::synthesis::{
+    PhysicalControlError, PhysicalJetTarget, PhysicalProfile, PhysicalVoice,
+    PhysicalWaveguideControls, Voice,
+};
+
+use super::{AudioHop, HOP};
+
+/// Commands for one 5 ms interval of the physical instrument.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Target {
+    /// The complete airway and larynx at the end of the interval.
+    pub voice: PhysicalWaveguideControls,
+    /// The oral constriction that drives turbulent sound.
+    pub jet: PhysicalJetTarget,
+    /// Linear output gains for folds and oral jet respectively, each in 0–128.
+    pub gains: [f32; 2],
+}
+
+/// A stateful performer of [`Target`]s. The renderer has no microphone
+/// input. Both sound sources use the same moving anatomy.
+pub struct Renderer {
+    voice: PhysicalVoice,
+    gains: [f32; 2],
+    target_gains: [f32; 2],
+    dc: f32,
+}
+
+impl Renderer {
+    /// Start from rest, using the generic anatomy for `None`.
+    pub fn new(profile: Option<PhysicalProfile>) -> Result<Self, String> {
+        let voice = PhysicalVoice::new(&Voice {
+            model: "physical".into(),
+            profile,
+            ..Voice::default()
+        })?;
+        Ok(Self {
+            voice,
+            gains: [0.0; 2],
+            target_gains: [0.0; 2],
+            dc: 0.0,
+        })
+    }
+
+    /// Start on the same sample clock as a captured performance.
+    ///
+    /// Before replaying the first command, the instrument runs for 25 ms
+    /// at rest. This advances the air noise generator and preserves the
+    /// timing of existing physical movement files.
+    pub fn primed(profile: Option<PhysicalProfile>) -> Result<Self, String> {
+        let mut renderer = Self::new(profile)?;
+        let mut silence: AudioHop = [0.0; HOP];
+        for _ in 0..5 {
+            renderer.render(&mut silence);
+        }
+        Ok(renderer)
+    }
+
+    /// Ramp to a new target over [`HOP`] samples. An invalid target
+    /// leaves the previous controls, gains and interpolation intact.
+    pub fn set_target(&mut self, target: Target) -> Result<(), PhysicalControlError> {
+        for (index, &gain) in target.gains.iter().enumerate() {
+            PhysicalControlError::check("gains", Some(index), gain, 0.0, 128.0)?;
+        }
+        self.voice
+            .set_waveguide_target(target.voice, Some(target.jet), HOP as u32)?;
+        self.target_gains = target.gains;
+        Ok(())
+    }
+
+    /// Fill a mono buffer at [`crate::synthesis::SAMPLE_RATE`]. A buffer
+    /// can straddle a ramp endpoint. The last target continues to sound.
+    pub fn render(&mut self, output: &mut [f32]) {
+        for block in output.chunks_mut(HOP) {
+            self.render_block(block);
+        }
+    }
+
+    fn render_block(&mut self, output: &mut [f32]) {
+        let mut sources = [[0.0; 2]; HOP];
+        self.voice.render_sources(&mut sources[..output.len()]);
+        for (sample, [folds, jet]) in output.iter_mut().zip(sources) {
+            for (gain, target) in self.gains.iter_mut().zip(self.target_gains) {
+                *gain += 0.038 * (target - *gain);
+            }
+            let signal = self.gains[0] * folds + self.gains[1] * jet;
+            self.dc += 0.007 * (signal - self.dc);
+            *sample = (signal - self.dc).tanh();
+        }
+    }
+}

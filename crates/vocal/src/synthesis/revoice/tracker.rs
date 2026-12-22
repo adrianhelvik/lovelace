@@ -1,0 +1,411 @@
+//! Track voiced and turbulent postures from fixed-delay microphone analysis.
+
+use std::{array, sync::Arc};
+
+use super::{
+    bank::{
+        self, Analysis, Bank, Energy, Rumble, ADDUCTION, FRAME, JET_POSITION, JET_RELEASE,
+        JET_SECTION, JET_STRENGTH, NOISE, ORAL, PRESSURE, VELUM, VOWELS,
+    },
+    controls::{Row, FOLD_GAIN, JET_GAIN, PITCH},
+    guide::{Guide, Pitch, DELAY as GUIDE_DELAY},
+    AudioHop, HOP, RATE,
+};
+
+const PATH_DELAY: usize = 3;
+const SMOOTHING: usize = 3;
+const SMOOTHING_DELAY: usize = SMOOTHING / 2;
+/// Elapsed input hops before the first gesture. Includes centered smoothing
+/// of the committed posture path after the microphone guide.
+pub(super) const DELAY: usize = GUIDE_DELAY + PATH_DELAY + SMOOTHING_DELAY;
+const HISTORY: usize = DELAY + 1;
+const RMS_WINDOW: usize = 20 * RATE / 1000;
+const START_PITCH_HZ: f64 = 155.0;
+
+fn ease(x: f64, a: f64, b: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// Spectral shape in dB relative to total band power.
+fn shape(power: Energy) -> Energy {
+    let total = power.iter().sum::<f64>();
+    power.map(|p| 10. * (p / total + 1e-6).log10())
+}
+
+struct Cost {
+    observed: Energy,
+    weights: Energy,
+    total: f64,
+}
+
+impl Cost {
+    fn new(observed: Energy, centers: &Energy, tonal: bool) -> Self {
+        let weights = array::from_fn(|i| {
+            let importance = if tonal {
+                if (350.0..=4000.).contains(&centers[i]) {
+                    1.
+                } else {
+                    0.64
+                }
+            } else if centers[i] > 1200. {
+                1.
+            } else {
+                0.65
+            };
+            ((observed[i] + 52.) / 36.).clamp(0.12, 1.) * importance
+        });
+        let total = weights.iter().sum();
+        Self {
+            observed,
+            weights,
+            total,
+        }
+    }
+
+    fn distance(&self, power: Energy) -> f64 {
+        // Discount the best overall level offset. Limit the influence of
+        // individual spectral bands far from the predicted shape.
+        let predicted = shape(power);
+        let delta: Energy = array::from_fn(|i| self.observed[i] - predicted[i]);
+        let mean = delta
+            .iter()
+            .zip(&self.weights)
+            .map(|(d, w)| d * w)
+            .sum::<f64>()
+            / self.total;
+        delta
+            .into_iter()
+            .zip(self.weights)
+            .map(|(d, w)| {
+                let err = (d - mean).abs();
+                w * err * err.min(20.)
+            })
+            .sum::<f64>()
+            / self.total
+    }
+}
+
+struct Path<const N: usize> {
+    transition: Box<[[f64; N]]>,
+    cost: [f64; N],
+    parent: [[u8; N]; PATH_DELAY],
+}
+
+impl<const N: usize> Path<N> {
+    fn new(states: &[Row; N], inertia: f64) -> Self {
+        assert!(u8::try_from(N - 1).is_ok());
+        // Changing state costs the RMS difference of log radii plus a
+        // separate cost for changing the radius of the nasal port.
+        let transition = states
+            .iter()
+            .enumerate()
+            .map(|(j, b)| {
+                array::from_fn(|i| {
+                    if i == j {
+                        return 0.;
+                    }
+                    let a = &states[i];
+                    let displacement = a[..ORAL]
+                        .iter()
+                        .zip(&b[..ORAL])
+                        .map(|(&p, &q)| {
+                            (0.5 * (f64::from(p.max(0.04)) / f64::from(q.max(0.04))).ln()).powi(2)
+                        })
+                        .sum::<f64>();
+                    let nasal = (a[VELUM].sqrt() - b[VELUM].sqrt()).abs();
+                    inertia * (displacement / ORAL as f64).sqrt()
+                        + (8. / 12.) * f64::from(nasal)
+                        + 1.8
+                })
+            })
+            .collect();
+        Self {
+            transition,
+            cost: [0.; N],
+            parent: [[0; N]; PATH_DELAY],
+        }
+    }
+
+    fn advance(&mut self, n: usize, mut costs: [f64; N]) -> Option<usize> {
+        if n > 0 {
+            let links = &mut self.parent[n % PATH_DELAY];
+            for (j, cost) in costs.iter_mut().enumerate() {
+                let mut minimum = f64::INFINITY;
+                for (i, edge) in self.transition[j].iter().enumerate() {
+                    let trial = self.cost[i] + edge;
+                    if trial < minimum {
+                        minimum = trial;
+                        links[j] = i as u8;
+                    }
+                }
+                *cost += minimum;
+            }
+        }
+        let mut best = 0;
+        for i in 1..N {
+            if costs[i] < costs[best] {
+                best = i;
+            }
+        }
+        self.cost = costs.map(|x| x - costs[best]);
+        let done = n.checked_sub(PATH_DELAY)?;
+        for hop in (done + 1..=n).rev() {
+            best = self.parent[hop % PATH_DELAY][best] as usize;
+        }
+        Some(best)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Observation {
+    tracked_hz: f64,
+    confidence: f64,
+    voiced: bool,
+    db: f64,
+    active: f64,
+    rms: f64,
+    vowel_level: [f64; VOWELS],
+}
+
+impl Observation {
+    const EMPTY: Self = Self {
+        tracked_hz: START_PITCH_HZ,
+        confidence: 0.,
+        voiced: false,
+        db: -90.,
+        active: 0.,
+        rms: -120.,
+        vowel_level: [0.; VOWELS],
+    };
+}
+
+#[derive(Clone, Copy)]
+struct Selection {
+    row: Row,
+    correction_db: f64,
+}
+
+impl Selection {
+    const EMPTY: Self = Self {
+        row: [0.; 39],
+        correction_db: 0.,
+    };
+}
+
+pub(super) struct Tracker {
+    bank: Arc<Bank>,
+    analysis: Analysis,
+    guide: Guide,
+    filter: Rumble,
+    audio: [AudioHop; HISTORY],
+    power: [[f64; HOP]; HISTORY],
+    oral: Path<VOWELS>,
+    jet: Path<NOISE>,
+    observations: [Observation; HISTORY],
+    chosen: [Selection; SMOOTHING],
+    pitch: f64,
+    strong_pitch: Option<f64>,
+    pushed: usize,
+}
+
+pub(super) struct Estimate {
+    pub(super) index: usize,
+    pub(super) row: Row,
+    pub(super) audio: AudioHop,
+}
+
+impl Tracker {
+    pub(super) fn new(bank: Arc<Bank>) -> Self {
+        Self {
+            oral: Path::new(&bank.vowels, 12.),
+            jet: Path::new(&bank.noise, 18.),
+            bank,
+            analysis: Analysis::new(),
+            guide: Guide::new(),
+            filter: Rumble::default(),
+            audio: [[0.; HOP]; HISTORY],
+            power: [[0.; HOP]; HISTORY],
+            observations: [Observation::EMPTY; HISTORY],
+            chosen: [Selection::EMPTY; SMOOTHING],
+            pitch: START_PITCH_HZ,
+            strong_pitch: None,
+            pushed: 0,
+        }
+    }
+
+    fn sample(&self, i: usize) -> f32 {
+        self.audio[i / HOP % HISTORY][i % HOP]
+    }
+
+    pub(super) fn push(&mut self, input: AudioHop) -> Option<Estimate> {
+        let i = self.pushed;
+        self.audio[i % HISTORY] = input;
+        self.power[i % HISTORY] = input.map(|v| self.filter.power(v));
+        self.pushed += 1;
+        let Pitch { hz, confidence } = self.guide.push(&input)?;
+        let n = i - GUIDE_DELAY;
+        let center = super::local_sample(n, HISTORY);
+        // Center the spectrum on the guide's sample clock. Extend the
+        // first sample to the left while the stream is starting.
+        let grain: [f32; FRAME] =
+            array::from_fn(|k| self.sample((center + k).saturating_sub(FRAME / 2)));
+        let energy = self.analysis.measure(&grain);
+        let end = center + (GUIDE_DELAY + 1) * HOP;
+        let db = bank::level(center, end, 3.5, |j| self.power[j / HOP % HISTORY][j % HOP]);
+        let total = grain[FRAME / 2 - RMS_WINDOW / 2..FRAME / 2 + RMS_WINDOW / 2]
+            .iter()
+            .map(|x| f64::from(*x).powi(2))
+            .sum::<f64>();
+        let rms = 20. * ((total / RMS_WINDOW as f64).sqrt() + 1e-6).log10();
+        let active = ease(db, -61., -38.);
+        if hz > 0. {
+            self.pitch = f64::from(hz);
+            if confidence > 0.30 {
+                self.strong_pitch = Some(self.pitch);
+            }
+        }
+        let low = energy
+            .iter()
+            .zip(&self.analysis.centers)
+            .filter(|(_, f)| **f < 720.)
+            .map(|(&v, _)| v)
+            .sum::<f64>();
+        let voiced = confidence > 0.46
+            || (confidence > 0.23 && low > 0.6 * energy.iter().sum::<f64>() && active > 0.22);
+        let observed = shape(energy);
+        let tonal = Cost::new(observed, &self.analysis.centers, true);
+        let noise = Cost::new(observed, &self.analysis.centers, false);
+        let mut levels = [0.; VOWELS];
+        let mix = self.bank.interpolate(self.pitch);
+        let oral_cost = array::from_fn(|k| {
+            let prediction = mix(k);
+            levels[k] = prediction.db;
+            tonal.distance(prediction.energy) * if voiced { 1. } else { 0.04 }
+        });
+        let jet_cost = array::from_fn(|k| {
+            noise.distance(self.bank.turbulence[k].energy) * if voiced { 0.05 } else { 1. }
+        });
+        self.observations[n % HISTORY] = Observation {
+            tracked_hz: self.strong_pitch.unwrap_or(self.pitch),
+            confidence: f64::from(confidence),
+            voiced,
+            db,
+            active,
+            rms,
+            vowel_level: levels,
+        };
+        let oral = self.oral.advance(n, oral_cost);
+        let jet = self.jet.advance(n, jet_cost);
+        let done = n.checked_sub(PATH_DELAY)?;
+        self.chosen[done % SMOOTHING] = self.mix(done, oral?, jet?);
+        let index = done.checked_sub(SMOOTHING_DELAY)?;
+        Some(self.command(index))
+    }
+
+    fn mix(&self, index: usize, vowel: usize, noise: usize) -> Selection {
+        let obs = self.observations[index % HISTORY];
+        let voice = |hop: usize| f64::from(self.observations[hop % HISTORY].voiced);
+        let amount = (voice(index.saturating_sub(1)) + 2. * voice(index) + voice(index + 1)) / 4.;
+        let oral = self.bank.vowels[vowel];
+        let jet = self.bank.noise[noise];
+        let mut row = array::from_fn(|j| jet[j] + amount as f32 * (oral[j] - jet[j]));
+        for i in 0..ORAL {
+            let air = jet[i].ln();
+            row[i] = air + amount as f32 * (oral[i].ln() - air);
+        }
+        row[PRESSURE] *= obs.active as f32;
+        row[JET_STRENGTH] *= obs.active as f32;
+        // Preserve the noisy path's obstacle location and discrete section.
+        row[JET_POSITION] = jet[JET_POSITION];
+        row[JET_SECTION] = jet[JET_SECTION];
+        row[JET_RELEASE] = 0.;
+        let expected =
+            amount * obs.vowel_level[vowel] + (1. - amount) * self.bank.turbulence[noise].db;
+        Selection {
+            row,
+            correction_db: (obs.db - expected).clamp(-36., 22.),
+        }
+    }
+
+    fn command(&self, index: usize) -> Estimate {
+        let obs = self.observations[index % HISTORY];
+        let prev = self.chosen[index.saturating_sub(1) % SMOOTHING];
+        let here = self.chosen[index % SMOOTHING];
+        let next = self.chosen[(index + 1) % SMOOTHING];
+        let mut row = here.row;
+        for (i, area) in row[..ORAL].iter_mut().enumerate() {
+            *area = ((prev.row[i] + 2. * *area + next.row[i]) * 0.25).exp();
+        }
+        let adjustment = (prev.correction_db + 2. * here.correction_db + next.correction_db) / 4.;
+        let gain = obs.active * 10_f64.powf(adjustment / 20.);
+        row[FOLD_GAIN] *= gain as f32;
+        row[JET_GAIN] *= gain as f32;
+        // A periodic source still needs enough pressure and contact to
+        // start. Use measured activity and pitch confidence as drive
+        // and contact cues, with a ceiling on contact when uncertain.
+        let drive = ease(obs.rms, -60., -37.);
+        row[PITCH] = obs.tracked_hz as f32;
+        let confidence = obs.confidence;
+        let pressure = drive * (366. + 411. * confidence);
+        let adduction = drive * 0.86 * ease(confidence, 0.30, 0.86);
+        let maximum = 0.61 + 0.40 * ease(confidence, 0.09, 0.72);
+        row[PRESSURE] = row[PRESSURE].max(pressure as f32).min(1950.);
+        row[ADDUCTION] = row[ADDUCTION].max(adduction as f32).min(maximum as f32);
+        row[FOLD_GAIN] = row[FOLD_GAIN]
+            .max((0.006 + drive * confidence * 0.32) as f32)
+            .min(24.);
+        row[JET_GAIN] = row[JET_GAIN].max((0.006 + drive * 0.22) as f32).min(24.);
+        Estimate {
+            index,
+            row,
+            audio: self.audio[index % HISTORY],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_clock_preserves_the_aligned_audio_through_ring_wrap() {
+        let mut tracker = Tracker::new(Arc::new(Bank::test_postures()));
+        let input = |hop: usize| {
+            array::from_fn(|i| {
+                let time = (hop * HOP + i) as f32 / RATE as f32;
+                0.14 * (std::f32::consts::TAU * 207.0 * time).sin()
+            })
+        };
+        assert_eq!(DELAY * HOP, 65 * RATE / 1000);
+        for hop in 0..5 * HISTORY {
+            let output = tracker.push(input(hop));
+            if hop < DELAY {
+                assert!(output.is_none());
+                continue;
+            }
+            let output = output.expect("one gesture per hop after startup");
+            assert_eq!(output.index, hop - DELAY);
+            assert_eq!(output.audio, input(output.index));
+            assert!(output.row.iter().all(|x| x.is_finite()));
+            if output.index >= 20 {
+                assert!((output.row[PITCH] - 207.0).abs() < 2.0);
+            }
+        }
+    }
+
+    #[test]
+    fn path_backtracks_by_its_declared_lookahead() {
+        let mut rows = [[0.0; 39]; 2];
+        rows[0][..ORAL].fill(100.0);
+        rows[1][..ORAL].fill(180.0);
+        let mut path = Path::new(&rows, 12.0);
+        for n in 0_usize..18 {
+            let costs = if n < 6 { [0.0, 30.0] } else { [30.0, 0.0] };
+            let expected = n
+                .checked_sub(PATH_DELAY)
+                .map(|index| usize::from(index >= 6));
+            assert_eq!(path.advance(n, costs), expected);
+        }
+    }
+}

@@ -1,0 +1,276 @@
+//! Revoice a live mono stream with the pressure-driven instrument.
+//!
+//! [`PreparedVoice::new`] measures the instrument on a grid of pitches,
+//! vowel shapes and jet positions. Only band energies and levels survive
+//! this preparation. A [`Revoicer`] follows the input with a sequence of
+//! physical gestures. An optional correction pass plays a few variations
+//! and estimates which small movement will bring the sound closer.
+//!
+//! Each completed [`Frame`] contains both the movement and the aligned
+//! synthesized sound. The [`Renderer`] has no access to the microphone,
+//! a learned model or a recording. The pitch interval applies after
+//! estimation, so changing it cannot affect the next estimated movement.
+//!
+//! ```no_run
+//! use lovelace_vocal::synthesis::revoice::{PreparedVoice, HOP};
+//!
+//! // Prepare once, off the audio thread. Use a separate stream per take.
+//! let instrument = PreparedVoice::new(None)?;
+//! let mut stream = instrument.stream(2)?;
+//! let mut audio = Vec::new();
+//! for hop in [[0.0; HOP]; 100] {
+//!     if let Some(frame) = stream.push(&hop, 3.0)? {
+//!         audio.extend(frame.audio);
+//!     }
+//! }
+//! while let Some(frame) = stream.finish()? {
+//!     audio.extend(frame.audio);
+//! }
+//! assert_eq!(audio.len(), 100 * HOP);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+mod bank;
+mod controls;
+mod correction;
+mod guide;
+mod projection;
+mod renderer;
+mod spectrum;
+mod tracker;
+
+#[cfg(test)]
+mod tests;
+
+use super::{PhysicalControlError, PhysicalProfile};
+use bank::Bank;
+use correction::Correction;
+use std::{error::Error, fmt, sync::Arc};
+use tracker::Tracker;
+
+pub use renderer::{Renderer, Target};
+
+const RATE: usize = super::SAMPLE_RATE as usize;
+
+/// Number of mono samples per command at [`super::SAMPLE_RATE`].
+pub const HOP: usize = RATE / 200;
+
+// Keep the initial left boundary, then count in equivalent ring slots.
+// This avoids converting hours of elapsed time to a 32-bit sample index.
+fn local_sample(hop: usize, history: usize) -> usize {
+    let local = if hop < history {
+        hop
+    } else {
+        history + hop % history
+    };
+    local * HOP
+}
+
+/// One 5 ms block of mono input or output.
+pub type AudioHop = [f32; HOP];
+
+/// Alignment in samples between the beginning of the movement sequence
+/// and the first synthesized sample returned by [`Revoicer`]. A primed
+/// renderer produces the same signal when the first 96 samples are skipped.
+pub const RESPONSE: usize = 96;
+
+/// Spectral measurements of a particular instrument, shared by any number
+/// of independent takes. Cloning a prepared voice shares the measurements.
+#[derive(Clone)]
+pub struct PreparedVoice {
+    profile: Option<PhysicalProfile>,
+    bank: Arc<Bank>,
+}
+
+impl PreparedVoice {
+    /// Play the probe notes and air jets. Use `None` for the generic
+    /// anatomy. This can take several seconds, especially in debug builds.
+    pub fn new(profile: Option<PhysicalProfile>) -> Result<Self, String> {
+        Ok(Self {
+            profile,
+            bank: Arc::new(Bank::new(profile)?),
+        })
+    }
+
+    /// Allocate the complete history for a new take. Pass 0 for only the
+    /// measured postures or 1–3 for corrections. Each correction costs
+    /// 25 ms of additional delay and five parallel simulations of the voice.
+    pub fn stream(&self, corrections: usize) -> Result<Revoicer, String> {
+        if corrections > 3 {
+            return Err("expected zero to three correction passes".into());
+        }
+        Ok(Revoicer {
+            tracker: Tracker::new(Arc::clone(&self.bank)),
+            correction: Correction::new(self.profile, corrections)?,
+            renderer: Renderer::primed(self.profile)?,
+            delay: tracker::DELAY + correction::DELAY * corrections + 1,
+            intervals: [0.0; tracker::DELAY + 1],
+            previous: None,
+            last_interval: 0.0,
+            tick: 0,
+            accepted: 0,
+            emitted: 0,
+            closing: false,
+        })
+    }
+}
+
+/// A gesture and the corresponding block of synthesized samples.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    /// Zero-based index of the input block.
+    pub index: usize,
+    /// A physical command with the requested pitch interval applied.
+    pub target: Target,
+    /// Audio on the input time axis, compensated for [`RESPONSE`].
+    pub audio: AudioHop,
+}
+
+/// Input or instrument error while following a recording.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StreamError {
+    /// The input includes a nonfinite sample at the given block offset.
+    NonFinite(usize),
+    /// The interval must be finite and within two octaves either way.
+    Interval(f32),
+    /// No input can be appended after starting to drain a take.
+    Finished,
+    /// The simulator rejected a calculated target.
+    Instrument(PhysicalControlError),
+}
+
+impl fmt::Display for StreamError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NonFinite(i) => write!(f, "nonfinite input at sample {i}"),
+            Self::Interval(value) => write!(
+                f,
+                "expected a semitone interval from -24 to 24, got {value}"
+            ),
+            Self::Finished => f.write_str("the take is already ending"),
+            Self::Instrument(error) => error.fmt(f),
+        }
+    }
+}
+
+impl Error for StreamError {}
+
+impl From<PhysicalControlError> for StreamError {
+    fn from(error: PhysicalControlError) -> Self {
+        Self::Instrument(error)
+    }
+}
+
+/// A bounded-history controller and its output instrument.
+///
+/// Use one stream per independent performance. Pushing blocks needs no
+/// additional heap allocation. The algorithmic delay excludes input and
+/// output devices, queuing and the time needed to compute each block.
+pub struct Revoicer {
+    tracker: Tracker,
+    correction: Correction,
+    renderer: Renderer,
+    delay: usize,
+    intervals: [f32; tracker::DELAY + 1],
+    previous: Option<(Target, AudioHop)>,
+    last_interval: f32,
+    tick: usize,
+    accepted: usize,
+    emitted: usize,
+    closing: bool,
+}
+
+impl Revoicer {
+    /// Number of initial calls to [`Self::push`] that return no audio.
+    /// The first frame is returned on the following call.
+    pub fn delay_hops(&self) -> usize {
+        self.delay
+    }
+
+    /// Accept 5 ms of microphone audio, clipping finite samples to ±1.
+    /// The pitch interval for this input block may vary from −24 to +24
+    /// semitones. The final pitch target is limited to 32–2100 Hz.
+    /// Invalid input or interval leaves the stream unchanged.
+    pub fn push(&mut self, input: &AudioHop, semitones: f32) -> Result<Option<Frame>, StreamError> {
+        if self.closing {
+            return Err(StreamError::Finished);
+        }
+        if !(-24.0..=24.0).contains(&semitones) {
+            return Err(StreamError::Interval(semitones));
+        }
+        if let Some(i) = input.iter().position(|x| !x.is_finite()) {
+            return Err(StreamError::NonFinite(i));
+        }
+        self.last_interval = semitones;
+        self.accepted += 1;
+        self.advance(input.map(|x| x.clamp(-1.0, 1.0)))
+    }
+
+    /// Close the input and drain one pending block. Call until `None`.
+    /// The controller hears silence past the input boundary and holds the
+    /// final pitch interval. Every accepted block produces exactly one frame.
+    pub fn finish(&mut self) -> Result<Option<Frame>, StreamError> {
+        self.closing = true;
+        while self.emitted < self.accepted {
+            if let Some(frame) = self.advance([0.0; HOP])? {
+                return Ok(Some(frame));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The final command needed to reproduce the last [`RESPONSE`] samples.
+    ///
+    /// After draining a nonempty take, append this command to the captured
+    /// targets. Use [`Renderer::primed`], play each for [`HOP`] samples,
+    /// discard the initial [`RESPONSE`] samples and keep the input length.
+    pub fn trailing_target(&self) -> Option<Target> {
+        if self.closing && self.accepted == self.emitted {
+            self.previous.as_ref().map(|(target, _)| *target)
+        } else {
+            None
+        }
+    }
+
+    fn advance(&mut self, input: AudioHop) -> Result<Option<Frame>, StreamError> {
+        let slot = self.tick % self.intervals.len();
+        self.intervals[slot] = self.last_interval;
+        self.tick += 1;
+        let Some(estimate) = self.tracker.push(input) else {
+            return Ok(None);
+        };
+        debug_assert_eq!(estimate.index + tracker::DELAY + 1, self.tick);
+        let interval = self.intervals[estimate.index % self.intervals.len()];
+        let Some((mut target, shift)) =
+            self.correction
+                .push(estimate.row, estimate.audio, interval)?
+        else {
+            return Ok(None);
+        };
+        // Retune only the final instrument. The corrective probes continue
+        // to run at the microphone pitch. Compensate for radiated level
+        // increasing with pitch at similar lung pressure.
+        if shift != 0.0 {
+            let ratio = (shift / 12.0).exp2();
+            target.voice.pitch_hz = (target.voice.pitch_hz * ratio).clamp(32.0, 2100.0);
+            target.gains[0] = (target.gains[0] * ratio.powf(-1.09)).min(128.0);
+        }
+        self.renderer.set_target(target)?;
+        let mut raw = [0.0; HOP];
+        self.renderer.render(&mut raw);
+
+        let Some((target, previous)) = self.previous.replace((target, raw)) else {
+            return Ok(None);
+        };
+        let mut audio = [0.0; HOP];
+        audio[..HOP - RESPONSE].copy_from_slice(&previous[RESPONSE..]);
+        audio[HOP - RESPONSE..].copy_from_slice(&raw[..RESPONSE]);
+        let index = self.emitted;
+        self.emitted += 1;
+        Ok(Some(Frame {
+            index,
+            target,
+            audio,
+        }))
+    }
+}

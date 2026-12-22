@@ -13,9 +13,10 @@ Choose the input that best describes the performance.
 | A score | IPA, timing, speech inflection, notes, gestures and the singer's anatomy | [Voice examples](../examples/voice/README.md#shape-the-instrument) |
 | A saved performance | The score and a new posture every 5 ms, with optional transposition | [Imitate one take](#imitate-one-take) |
 | An unaccompanied recording | Editable movements every 5 ms, without a score or transcript | [Fit by ear](#fit-a-performance-from-sound-alone) |
-| A stream | Pressure, fold posture, tube cross sections, velum and oral obstruction | [Change the sound in flight](#change-the-sound-in-flight) |
+| A microphone | Live pitch shifting and physical gestures inferred from sound | [Follow without a model](#follow-a-microphone-without-a-model) |
+| A control stream | Pressure, fold posture, tube cross sections, velum and oral obstruction | [Change the sound in flight](#change-the-sound-in-flight) |
 
-All four compute the waveform locally. The voice pack is needed to
+All five compute the waveform locally. The voice pack is needed to
 **capture** a Kokoro reference. A fitted performance carries timing and
 articulation information from that recording. A singer's profile is much
 smaller and can perform new scores. You can also leave the profile out.
@@ -305,6 +306,69 @@ streams raw samples through standard input and output. Device routing,
 latency compensation and mixing with the dry signal belong to the host.
 The follower handles vowels and pitch better than complete words.
 
+### Follow a microphone without a model
+
+The [streaming controller](../crates/vocal/src/synthesis/revoice.rs)
+starts by listening to its own instrument. It measures vowel postures at
+15 pitches and air jets at several constrictions. It keeps the results
+as band powers and levels. Each 5 ms it estimates pitch, voicing, level
+and the movement of the airway. A correction pass plays five copies of
+the current voice, measures where they differ from the microphone and
+moves the tract and folds a little. The final instrument receives only
+controls. It can sing at a different pitch while the controller continues
+to compare at the original pitch.
+
+Try the spoken question that grows out of the melody in
+[the room](../examples/voice/imitation/continuum.wav). Here the generic
+instrument plays a minor third higher. It needs no profile, learned
+observer, voice pack or transcript.
+
+```sh
+cargo build --release -p lovelace-vocal --example voice_mirror
+mirror=target/release/examples/voice_mirror
+ffmpeg -v error -i examples/voice/imitation/continuum.wav \
+  -ar 24000 -ac 1 -f f32le - |
+  "$mirror" --geometry 2 --semitones 3 |
+  ffmpeg -v error -f f32le -ar 24000 -ac 1 -i - third.wav
+```
+
+The binary accepts mono 24 kHz little-endian float32. Supply a dry,
+isolated voice. It drains the pending gestures at EOF, including a partial
+final block, and returns exactly the input length with no leading delay
+in the file. It takes several seconds to measure the instrument at startup.
+
+| `--geometry` | Input buffered before the first output block | What to listen for |
+| --- | --- | --- |
+| 0 | 70 ms | The initial pitch and vowel path. Words can be hard to recover. |
+| 1 | 95 ms | The first adjustment to colour and level. |
+| 2 | 120 ms | More detail in moving vowels and consonants. |
+| 3 | 145 ms | The most expensive fit. Check breaths and fricatives by ear. |
+
+These are algorithmic delays. The first frame comes on the following
+5 ms call. Allow for processing, scheduling and device buffers as well.
+For a host, prepare `PreparedVoice::new(None)` once away from the audio
+thread and use `stream(passes)` per take. Push 120 samples with a
+semitone shift, which may change on every call. Read the frame's physical
+`target` and aligned `audio` together. At the end call `finish()` until
+it returns `None`. Use a worker thread and a buffer. On a busy machine
+even a fast average can hide calls that take longer than 5 ms.
+
+For a file, save the same controller's movements and edit the performance.
+
+```sh
+uv run scripts/trace_voice.py fit examples/voice/imitation/continuum.wav tracked \
+  --renderer "$mirror" --initial stream --passes 3 --iterations 0
+uv run scripts/trace_voice.py render tracked/motion.tsv bent.wav \
+  --renderer "$mirror" --curve examples/voice/imitation/rise.tsv
+uv run scripts/voice_spectrum.py tracked --output tracked.html
+```
+
+`--initial stream` defaults to two correction passes. Zero offline
+iterations saves just the stream's result. More iterations let the
+[offline fitter](#fit-a-performance-from-sound-alone) revisit the
+whole performance. Its file loader can raise quiet recordings before
+analysis. The raw binary leaves the input level alone within ±1.
+
 ### Drive a physical voice from a recording
 
 [voice_mirror](../crates/vocal/examples/voice_mirror.rs) listens to a
@@ -336,7 +400,7 @@ where the observer measures energy. Use 1 for the Heart reference and
 It can be omitted. The example needs the small control file above.
 Neither the Kokoro pack nor a speech recognizer is needed.
 
-For live use, the raw stream carries one little-endian 32-bit float
+With `--model`, the raw stream carries one little-endian 32-bit float
 per sample. Feed 120 samples every 5 ms at 24 kHz. The program returns
 one sample per input sample. The first 600 samples are silent. Budget
 25 ms for analysis, a few more milliseconds for the physical response
@@ -492,10 +556,15 @@ The second command uses only the control stream. Pitch and timing
 stay in that stream when changing anatomy. A different anatomy can
 move the resonances and change which syllables are clear.
 
-**Binary format.** Supply complete blocks of 120 mono samples to
-`--capture`. It emits one row upon receiving the fifth block and
-one per block thereafter. Include silence to finish the phrase.
-Each row is 39 little-endian 32-bit floats without a header.
+**Binary format.** Each row is 39 little-endian 32-bit floats
+without a header. The two estimators share the row format.
+
+- `--model … --capture` needs complete blocks of 120 mono samples.
+  It emits the first row on block five and one per block thereafter.
+  Include silence to finish the phrase.
+- `--geometry N --capture` accepts a partial last block and drains at
+  EOF. For nonempty input it writes one row per block plus one final
+  command for the last 96 samples. Empty input gives no rows.
 
 | Zero-based index | Physical control |
 | --- | --- |
@@ -507,10 +576,12 @@ Each row is 39 little-endian 32-bit floats without a header.
 | 37–38 | Constriction section from 0 to 21, release flag 0 or 1 |
 
 Replay advances through the five startup blocks silently and then
-writes 120 samples per row. With the same profile, replay matches
-the live stream after its 600 initial silent samples. It has one
-extra output block because it renders the final command. For an
-offline search, `--replay --batch-frames N` starts a fresh instrument
+writes 120 samples per row. With the original profile, replay of a
+geometry capture matches the aligned output after dropping 96 samples
+and keeping exactly the input length. For a learned capture, compare
+with the live stream after its 600 initial silent samples. Replay has
+one extra block because it renders the final command. For an offline
+search, `--replay --batch-frames N` starts a fresh instrument
 every N rows and rejects incomplete takes. Check the exit status
 before using the result.
 
@@ -571,7 +642,7 @@ using the same solver as the default fit. Listen to `start.wav` beside
 `physical.wav`. The first pass can miss entire words. `--model` and
 `--analysis-scale` apply only to `--initial observer`, the default.
 
-Both methods record their starting method and input hashes in
+All three routes record their starting method and input hashes in
 `metrics.json`. Given the same renderer and environment, replay with
 no edits should match the SHA-256 of `physical.wav`. Fitting always
 uses the input recording, including in the geometry experiment.

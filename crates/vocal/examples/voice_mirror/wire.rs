@@ -12,9 +12,9 @@ use lovelace_vocal::synthesis::{
 
 use crate::{
     follower::Predictor,
-    observer::{HOP, LOOKBACK},
+    observer::HOP,
     read_block, read_bytes,
-    renderer::{Renderer, Target},
+    renderer::{Renderer, Revoicer, Target},
     write_floats,
 };
 
@@ -119,13 +119,52 @@ pub(super) fn capture(
     }
 }
 
-fn preroll(profile: Option<PhysicalProfile>) -> Result<Renderer, String> {
-    let mut renderer = Renderer::new(profile)?;
-    let mut discard = [0.0; HOP];
-    for _ in 0..LOOKBACK {
-        renderer.render(&mut discard);
+/// A bounded-delay stream returns aligned audio after filling its
+/// history. Drain it at EOF even for takes shorter than the lookahead.
+pub(super) fn geometry(
+    mut input: impl Read,
+    mut output: impl Write,
+    mut stream: Revoicer,
+    semitones: f32,
+    capture: bool,
+) -> Result<(), Box<dyn Error>> {
+    let mut bytes = [0; 4 * HOP];
+    let mut samples = [0.0; HOP];
+    let mut row = [0; 4 * COLUMNS];
+    let mut pending = 0;
+    let mut draining = false;
+    loop {
+        let frame = if draining {
+            let Some(frame) = stream.finish()? else {
+                break;
+            };
+            frame
+        } else {
+            let n = read_block(&mut input, &mut bytes, &mut samples)?;
+            draining = n < HOP;
+            if n == 0 {
+                continue;
+            }
+            samples[n..].fill(0.0);
+            pending += n;
+            let Some(frame) = stream.push(&samples, semitones)? else {
+                continue;
+            };
+            frame
+        };
+        let count = pending.min(HOP);
+        if capture {
+            write_floats(&mut output, &mut row, &encode(frame.target))?;
+        } else {
+            write_floats(&mut output, &mut bytes, &frame.audio[..count])?;
+        }
+        pending -= count;
     }
-    Ok(renderer)
+    debug_assert_eq!(pending, 0);
+    if let (true, Some(tail)) = (capture, stream.trailing_target()) {
+        write_floats(&mut output, &mut row, &encode(tail))?;
+    }
+    Ok(())
 }
 
 pub(super) fn replay(
@@ -137,7 +176,7 @@ pub(super) fn replay(
     let mut row_bytes = [0; 4 * COLUMNS];
     let mut samples = [0.0; HOP];
     let mut audio_bytes = [0; 4 * HOP];
-    let mut renderer = preroll(profile)?;
+    let mut renderer = Renderer::primed(profile)?;
     let mut in_take = 0;
     let mut row_number = 0_u64;
     loop {
@@ -151,7 +190,7 @@ pub(super) fn replay(
         let row = std::array::from_fn(|i| f32::from_le_bytes(fields[i]));
         let target = decode(row).map_err(|err| format!("replay row {row_number}: {err}"))?;
         if batch_frames.is_some_and(|frames| in_take == frames.get()) {
-            renderer = preroll(profile)?;
+            renderer = Renderer::primed(profile)?;
             in_take = 0;
         }
         renderer
@@ -170,6 +209,7 @@ pub(super) fn replay(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::observer::LOOKBACK;
     use crate::{follower::Follower, model, model::Model, stream};
 
     fn model() -> Model {
@@ -278,6 +318,52 @@ mod tests {
             assert_eq!(wave.len(), (35 + 1 - LOOKBACK) * HOP * 4);
             let reference = &live[LOOKBACK * HOP * 4..];
             assert!(reference == &wave[..reference.len()]);
+        }
+    }
+
+    #[test]
+    #[ignore = "plays the full posture bank, run in release mode"]
+    fn geometry_drains_short_takes_and_replays_the_aligned_samples() {
+        use lovelace_vocal::synthesis::revoice::{PreparedVoice, RESPONSE};
+
+        let voice = PreparedVoice::new(None).unwrap();
+        let sound = microphone(39);
+        for length in [0, 1, 3 * HOP + 11, 38 * HOP, 39 * HOP - 1] {
+            let input = &sound[..length * 4];
+            let mut live = Vec::new();
+            geometry(
+                chopped(input, 13),
+                &mut live,
+                voice.stream(1).unwrap(),
+                3.0,
+                false,
+            )
+            .unwrap();
+            assert_eq!(live.len(), input.len());
+
+            let mut motion = Vec::new();
+            geometry(
+                chopped(input, 29),
+                &mut motion,
+                voice.stream(1).unwrap(),
+                3.0,
+                true,
+            )
+            .unwrap();
+            if input.is_empty() {
+                assert!(motion.is_empty());
+                continue;
+            }
+            assert_eq!(motion.len(), (length.div_ceil(HOP) + 1) * 4 * COLUMNS);
+            let mut wave = Vec::new();
+            replay(chopped(&motion, 31), &mut wave, None, None).unwrap();
+            assert_eq!(&wave[4 * RESPONSE..][..input.len()], live);
+        }
+
+        for invalid in [&sound[..3], &f32::NAN.to_le_bytes()] {
+            let mut output = Vec::new();
+            assert!(geometry(invalid, &mut output, voice.stream(0).unwrap(), 0.0, false).is_err());
+            assert!(output.is_empty());
         }
     }
 

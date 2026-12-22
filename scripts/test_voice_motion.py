@@ -72,6 +72,24 @@ class TransportTests(unittest.TestCase):
     def make_renderer(self):
         return Renderer(Path("voice_mirror"), "af_heart", self.samples)
 
+    def test_stream_uses_the_playback_anatomy_and_supplies_its_own_tail(self):
+        audio = np.full(self.samples, .21, dtype="<f4")
+        frames = (self.samples + HOP - 1) // HOP + 1
+        with patch("voice_motion.subprocess.run") as run:
+            run.return_value.stdout = valid_poses(frames).astype("<f4").tobytes()
+            poses = self.make_renderer().follow(audio, 3)
+            self.assertEqual(poses.shape, (frames, 39))
+            self.assertTrue(poses.flags.writeable)
+            self.assertEqual(run.call_args.args[0][1:],
+                             ["--capture", "--geometry", "3", "--profile", "af_heart"])
+            self.assertEqual(run.call_args.kwargs["input"], audio.tobytes())
+            for count in [True, -1, 4, 2.5]:
+                with self.subTest(count=count), self.assertRaises(ValueError):
+                    self.make_renderer().follow(audio, count)
+            with self.assertRaises(ValueError):
+                self.make_renderer().follow(audio[:-1], 0)
+            run.assert_called_once()
+
     def test_capture_pad_and_argument_separation(self):
         frames = (self.samples + HOP - 1) // HOP + TAIL
         with patch("voice_motion.subprocess.run") as run:

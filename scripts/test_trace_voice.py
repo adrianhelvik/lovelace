@@ -93,6 +93,9 @@ class ExampleRenderer:
     def capture(self, reference, model, scale):
         return gestures((self.samples + HOP - 1) // HOP + TAIL)
 
+    def follow(self, reference, passes):
+        return gestures((self.samples + HOP - 1) // HOP + 1)
+
     def render(self, controls):
         gains = np.repeat(controls[:, 31], HOP)[RESPONSE:RESPONSE + self.samples]
         return tone(duration=self.samples / RATE) * (.65 * gains)
@@ -146,6 +149,25 @@ class TraceTests(unittest.TestCase):
             curve.write_text(text)
             with self.subTest(text=text), self.assertRaises(ValueError):
                 trace.curve_values(curve, 12, 1400)
+
+    @patch("trace_voice.Renderer", ExampleRenderer)
+    def test_stream_has_no_model_input_and_can_seed_a_longer_fit(self):
+        source, executable = [self.folder / name for name in ("source.wav", "renderer")]
+        sf.write(source, tone(), RATE, subtype="FLOAT")
+        executable.touch()
+        for iterations, passes in [(0, None), (1, 3)]:
+            directory = self.folder / str(iterations)
+            info = trace.fit(source, directory, executable, initial="stream", passes=passes,
+                             profile="af_heart", iterations=iterations)
+            self.assertEqual(info["initialization"], "stream")
+            self.assertEqual(info["correction_passes"], 2 if passes is None else passes)
+            self.assertNotIn("model", info["sha256"])
+            self.assertNotIn("analysis_scale", info)
+            self.assertEqual(info["sha256"]["physical.wav"], trace.digest(directory / "physical.wav"))
+        for invalid in [{"passes": 2}, {"initial": "geometry", "passes": 0},
+                        {"initial": "stream", "model": source}, {"initial": "stream", "scale": 1.}]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                trace.fit(source, self.folder / "bad", executable, **invalid)
 
     @patch("trace_voice.Renderer", ExampleRenderer)
     def test_editable_motion_is_sufficient_for_sample_exact_replay(self):

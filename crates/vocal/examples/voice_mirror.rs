@@ -1,10 +1,11 @@
 //! Drive the pressure-based voice from a stream of microphone samples.
 //!
-//! The live path uses the PHYS49A observer in examples/voice/imitation and
-//! streams mono 24 kHz little-endian f32. Capture writes the inferred
-//! movements. Replay needs only these movements and the physical renderer.
-//! The acoustic lookback delays the
-//! control stream by 25 ms, before audio-device and synthesis response time.
+//! The geometry controller listens with a bank of physically played
+//! postures. The learned controller uses the PHYS49A observer. Either
+//! can emit movements for later replay, without any microphone samples.
+//!
+//!     cargo run --release -p lovelace-vocal --example voice_mirror -- \
+//!         --geometry 2 --semitones 3 < input.f32le > output.f32le
 //!
 //!     cargo run --release -p lovelace-vocal --example voice_mirror -- \
 //!         --model examples/voice/imitation/two-voices.model \
@@ -17,8 +18,6 @@ mod follower;
 mod model;
 #[path = "voice_mirror/observer.rs"]
 mod observer;
-#[path = "voice_mirror/renderer.rs"]
-mod renderer;
 #[path = "voice_mirror/wire.rs"]
 mod wire;
 
@@ -30,7 +29,7 @@ use std::{
     path::PathBuf,
 };
 
-use lovelace_vocal::synthesis::PhysicalProfile;
+use lovelace_vocal::synthesis::{revoice as renderer, PhysicalProfile};
 
 use follower::{Follower, Predictor};
 use model::Model;
@@ -38,20 +37,26 @@ use observer::HOP;
 
 const HELP: &str = "\
 Usage:
+  voice_mirror --geometry PASSES [--capture] [--profile NAME] [--semitones N]
   voice_mirror --model PATH [--profile NAME] [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --capture --model PATH [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --replay [--profile NAME] [--batch-frames COUNT]
 
-Live mode reads and writes mono 24 kHz f32le.
-Use a PHYS49A model such as examples/voice/imitation/two-voices.model.
-The live control delay is 25 ms. Append silence to preserve the delayed tail.
+Audio is mono 24 kHz f32le. Captures are 39-float f32le movement rows.
 
-  --capture              Write 39-float f32le actuator rows, one per complete
-                         120-sample hop from the fifth hop. Supply whole hops.
-  --replay               Read the actuator rows and write 120 samples per row.
-                         The silent startup advances internally without output.
+  --geometry PASSES      Estimate gestures without a model. Use 0 to 3 correction
+                         passes. Preparation takes seconds. Audio is aligned and
+                         drained at EOF, with 70 + 25 × PASSES ms of lookahead.
+                         Capture writes one row per hop plus one final command.
+  --model PATH           Use a PHYS49A observer with a 25 ms control delay.
+                         Append silence to preserve the delayed tail.
+  --capture              Write movements instead of audio. Model capture needs
+                         whole 120-sample hops and starts on the fifth hop.
+  --replay               Read movements and write 120 samples per row.
+                         Replay a geometry capture with the same profile.
+                         Skip the first 96 samples and keep the input length.
   --batch-frames COUNT   Reset replay for each take of COUNT rows.
-  --profile NAME         Live or replay voice anatomy, such as af_heart
+  --profile NAME         Voice anatomy such as af_heart, default generic
   --semitones N          Pitch interval from -24 to +24, default 0
   --analysis-scale N     Input formant scale from 0.65 to 1.45, default 1
   -h, --help             Show this message";
@@ -70,9 +75,16 @@ struct Analysis {
 }
 
 enum Action {
+    Geometry {
+        corrections: usize,
+        semitones: f32,
+        capture: bool,
+    },
     Live(Analysis),
     Capture(Analysis),
-    Replay { batch_frames: Option<NonZeroUsize> },
+    Replay {
+        batch_frames: Option<NonZeroUsize>,
+    },
 }
 
 struct Options {
@@ -84,7 +96,7 @@ impl Options {
     fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Self>, String> {
         let mut args = args.into_iter();
         let (mut model, mut profile, mut semitones, mut analysis_scale) = (None, None, None, None);
-        let (mut mode, mut batch_frames) = (None, None);
+        let (mut mode, mut batch_frames, mut geometry) = (None, None, None);
         while let Some(flag) = args.next() {
             let flag = flag.to_str().ok_or("expected an option name")?;
             if matches!(flag, "-h" | "--help") {
@@ -103,7 +115,12 @@ impl Options {
             }
             if !matches!(
                 flag,
-                "--model" | "--profile" | "--semitones" | "--analysis-scale" | "--batch-frames"
+                "--model"
+                    | "--geometry"
+                    | "--profile"
+                    | "--semitones"
+                    | "--analysis-scale"
+                    | "--batch-frames"
             ) {
                 return Err(format!("unknown option {flag}"));
             }
@@ -111,6 +128,14 @@ impl Options {
                 .next()
                 .ok_or_else(|| format!("expected a value after {flag}"))?;
             let previous = match flag {
+                "--geometry" => {
+                    let count = value
+                        .to_str()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .filter(|n| *n <= 3)
+                        .ok_or("--geometry expects a correction count from 0 to 3")?;
+                    geometry.replace(count).is_some()
+                }
                 "--model" => model.replace(PathBuf::from(value)).is_some(),
                 "--profile" => {
                     let name = value.to_str().ok_or("expected a profile name")?;
@@ -136,7 +161,20 @@ impl Options {
             }
         }
         let mode = mode.unwrap_or(Mode::Live);
-        let action = if mode == Mode::Replay {
+        let action = if let Some(corrections) = geometry {
+            if mode == Mode::Replay
+                || model.is_some()
+                || analysis_scale.is_some()
+                || batch_frames.is_some()
+            {
+                return Err("--geometry accepts only --capture, --profile and --semitones".into());
+            }
+            Action::Geometry {
+                corrections,
+                semitones: semitones.unwrap_or(0.0),
+                capture: mode == Mode::Capture,
+            }
+        } else if mode == Mode::Replay {
             if model.is_some() || semitones.is_some() || analysis_scale.is_some() {
                 return Err(
                     "--replay uses recorded controls without model, pitch, or scale options".into(),
@@ -148,7 +186,7 @@ impl Options {
                 return Err("--batch-frames requires --replay".into());
             }
             let settings = Analysis {
-                model: model.ok_or("supply the control model with --model PATH")?,
+                model: model.ok_or("choose --geometry PASSES or --model PATH")?,
                 semitones: semitones.unwrap_or(0.0),
                 scale: analysis_scale.unwrap_or(1.0),
             };
@@ -247,6 +285,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let input = io::stdin().lock();
     let output = io::stdout().lock();
     match options.action {
+        Action::Geometry {
+            corrections,
+            semitones,
+            capture,
+        } => {
+            let voice = renderer::PreparedVoice::new(options.profile)?;
+            let stream = voice.stream(corrections)?;
+            wire::geometry(input, output, stream, semitones, capture)
+        }
         Action::Live(settings) => {
             let model = Model::new(&settings.model)?;
             let follower =
@@ -305,6 +352,42 @@ mod tests {
             vec!["--model", "x", "--model", "y"],
         ] {
             assert!(parse(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn geometry_prepares_its_own_instrument() {
+        let options = parse(&[
+            "--geometry",
+            "3",
+            "--profile",
+            "af_heart",
+            "--capture",
+            "--semitones",
+            "-4",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(options.profile, Some(PhysicalProfile::Heart));
+        assert!(matches!(
+            options.action,
+            Action::Geometry {
+                corrections: 3,
+                semitones: -4.0,
+                capture: true
+            }
+        ));
+        for args in [
+            vec!["--geometry"],
+            vec!["--geometry", "-1"],
+            vec!["--geometry", "4"],
+            vec!["--geometry", "2", "--model", "model.bin"],
+            vec!["--geometry", "1", "--analysis-scale", "1"],
+            vec!["--geometry", "0", "--replay"],
+            vec!["--geometry", "1", "--batch-frames", "1"],
+            vec!["--geometry", "1", "--geometry", "2"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
         }
     }
 

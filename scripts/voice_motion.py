@@ -111,14 +111,14 @@ class Renderer:
         object.__setattr__(self, "profile", _profile_name(self.profile))
         object.__setattr__(self, "samples", _sample_count(self.samples))
 
-    def _run(self, args: list[str], data: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
+    def _run(self, args: list[str], data: np.ndarray, shape: tuple[int, ...], *, timeout=_TIMEOUT) -> np.ndarray:
         try:
             result = subprocess.run(
                 [str(self.executable), *args],
                 input=data.tobytes(),
                 capture_output=True,
                 check=True,
-                timeout=_TIMEOUT,
+                timeout=timeout,
             )
         except subprocess.CalledProcessError as error:
             reason = error.stderr.decode("utf-8", errors="replace").strip()
@@ -148,6 +148,24 @@ class Renderer:
             (frames, _COLUMNS),
         )
         return _poses(output, self.samples, 2).astype(np.float32, copy=True)
+
+    def follow(self, wave, passes: int) -> np.ndarray:
+        """Follow mono audio with measured physical postures and a bounded delay."""
+        if isinstance(passes, (bool, np.bool_)) or not isinstance(passes, (int, np.integer)) or not 0 <= passes <= 3:
+            raise ValueError("stream correction passes must be an integer from 0 to 3")
+        _, audio = _floats(wave)
+        if audio.shape != (self.samples,):
+            raise ValueError("streaming needs one mono waveform of the configured sample count")
+        args = ["--capture", "--geometry", str(passes)]
+        if self.profile is not None:
+            args += ["--profile", self.profile]
+        # The controller drains its own history, including one extra command
+        # needed for the last RESPONSE samples. Allow time for probe setup
+        # and for each pass to play five moving instruments per block.
+        frames = _hops(self.samples) + 1
+        timeout = _TIMEOUT + (1 + 5 * passes) * self.samples / RATE
+        rows = self._run(args, audio, (frames, _COLUMNS), timeout=timeout)
+        return _poses(rows, self.samples, 2).astype(np.float32, copy=True)
 
     def _replay(self, poses: np.ndarray, batched: bool) -> np.ndarray:
         takes, frames = poses.shape[:2]

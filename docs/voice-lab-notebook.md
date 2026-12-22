@@ -720,7 +720,7 @@ the method as a research experiment.
 
 Can the physical instrument recover the words and melody without seeing
 either in writing? We separated the causal [observer](../crates/vocal/examples/voice_mirror/follower.rs)
-from [playback](../crates/vocal/examples/voice_mirror/renderer.rs).
+from [playback](../crates/vocal/src/synthesis/revoice/renderer.rs).
 With the Kokoro pack unavailable, we checked two phrases for four input
 voices at zero, +3 and −7 semitones. Every replay matched the original
 live executable after its 600 silent startup samples, through the
@@ -1000,3 +1000,84 @@ held fixed. In moving speech, a tighter constriction also changes
 the jet and the pressure on the folds. Testing against a running
 singer is a separate experiment. In particular, the derivative at
 one geometry cannot decide whether a high note will start.
+
+## 22 December · Following a voice by listening to the instrument
+
+Can a physical voice learn enough about its own sound to follow an
+unseen performance without a trained movement estimator? We gave it
+a short calibration exercise. It plays 79 oral postures at 15 pitches
+and 22 jet settings. It retains spectral measurements and discards
+the audio. Every 5 ms a pitch tracker and two paths through the posture
+bank propose a starting movement. Each path penalizes rapid movement.
+
+To correct that estimate, play the ongoing gesture and four small
+variations. They test the nasal opening, effort and contact, posterior
+airflow and the oral jet. The [tract derivatives](#22-december--predicting-a-small-movement-of-the-tract)
+estimate ten more changes to the shape of the mouth. Give those
+derivatives less weight when the jet dominates. Compare 44 bands
+of the two sounds through a 25 ms window. Solve a damped least
+squares problem and smooth the resulting movement over adjacent
+frames. The next pass hears how the instrument actually responded.
+An independent instrument plays the final movement, optionally at
+another pitch.
+
+### What each correction buys
+
+Before replacing the slower moving probes with tract derivatives,
+we ran a pilot on six readers from [LibriSpeech](https://www.openslr.org/12/)
+and four English songs from [vocadito](https://arxiv.org/abs/2110.05580).
+These are development recordings. We used an unprompted, CPU-only
+small.en recognizer on each whole item. For the spectrum, we compared
+level-independent log magnitudes between 210 Hz and 5 kHz after
+smoothing in frequency. The numbers are medians across takes.
+
+| Passes in the pilot | Speech edits / 194 words | Song edits / 95 words | Speech shape (dB) | Song shape (dB) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 180 | 87 | 5.40 | 4.65 |
+| 1 | 116 | 59 | 4.27 | 3.68 |
+| 2 | 44 | 54 | 3.70 | 3.21 |
+| 3 | 16 | 48 | 3.42 | 2.98 |
+
+Pitch already agreed with the song annotations within 50 cents on
+96.8% of voiced frames before correction and 96.5% after three
+passes. Recognizing more words and tracking pitch are separate
+problems. On one 36-word song the decoder returned just one word.
+Splitting the same waveform at a pause reduced the edit count from
+36 to 13. In a later version, adding 600 ms of silence to the front
+raised the errors on that song from 11 to 36. The same manipulation
+left the original recording at two errors. A single transcription
+can badly misrepresent what a listener hears.
+
+### Time and replay
+
+The [public controller](voice-physics.md#follow-a-microphone-without-a-model)
+uses the faster derivative calculation. We rendered a spoken and sung
+phrase of 4.99 seconds and a second melody of 3.09 seconds, in unison,
+on a busy Mac. With the voice and history prepared, a counting allocator
+observed zero allocations from the first push through the final drain.
+The two timing columns below measure a single process with a 5 ms
+budget. Wall time includes waiting to run. We counted only calls
+returning a frame during input, excluding startup and final drainage.
+
+| Passes | Initial buffering | Median CPU per block | CPU over 5 ms | Wall time over 5 ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 70 ms | 0.25 ms | 0 / 1,588 | 59 / 1,588 |
+| 1 | 95 ms | 1.24 ms | 0 / 1,578 | 276 / 1,578 |
+| 2 | 120 ms | 2.40 ms | 0 / 1,568 | 516 / 1,568 |
+| 3 | 145 ms | 3.59 ms | 8 / 1,558 | 843 / 1,558 |
+
+The driver fed samples as fast as possible. There was no audio device
+or real-time scheduling. Preparing the 1,207 probes cost 4.83 CPU
+seconds in this run. A deadline miss here does not necessarily become
+a glitch in a buffered host. A fast mean cannot guarantee continuous
+playback, either.
+
+We retuned the melody by three semitones, captured its movements
+and replayed them without the input. After compensating for 96
+samples of physical response, the result matched every sample down
+to the partial final block. On the spoken and sung line, six extra
+offline iterations after three streaming passes reduced the fitter's
+own error from 3.03 to 1.80 dB. Listening back, the long vowel in
+“rise” became smoother. The last vowel in “did you hear it?” still
+sounded too open. This error uses the fitter's own weights and is
+distinct from the independent spectrum measurement in the table.

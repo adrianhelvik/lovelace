@@ -354,6 +354,7 @@ pub mod notation;
 use notation::Notation;
 mod performance;
 mod profile;
+pub mod revoice;
 mod selectors;
 mod timing;
 mod tract;
