@@ -466,6 +466,20 @@ impl Scene {
 }
 
 /// Visit all nodes in document order, parents before their children.
+impl SceneNode {
+    pub fn name(&self) -> Option<&str> {
+        Some(match self {
+            Self::Place(node) => &node.name,
+            Self::Group(node) => &node.name,
+            Self::Boolean(node) => &node.name,
+            Self::Link(node) => &node.name,
+            Self::Frame(node) => &node.name,
+            Self::Instance(node) => &node.name,
+            Self::World(node) => &node.name,
+        })
+    }
+}
+
 pub(crate) fn visit_nodes<'a>(nodes: &'a [SceneNode], visit: &mut dyn FnMut(&'a SceneNode)) {
     for node in nodes {
         visit(node);

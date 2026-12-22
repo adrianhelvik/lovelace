@@ -86,81 +86,77 @@ pub fn emit_scene(scene: &Scene) -> String {
                 crate::animate::format_time_secs(track.start),
                 crate::animate::format_time_secs(track.end),
             );
-            let ease_suffix = if track.easing == crate::animate::Easing::Linear {
+            let usual = match &track.kind {
+                crate::animate::TrackKind::Show { look, leaves, .. } => look.usual_easing(*leaves),
+                _ => crate::animate::Easing::Linear,
+            };
+            let ease_suffix = if track.easing == usual {
                 String::new()
             } else {
                 format!(" ease={}", track.easing)
             };
-            match &track.kind {
-                crate::animate::TrackKind::Scheme { from, to } => {
-                    out.push_str(&format!(
-                        "  {} scheme {} -> {}{}\n",
-                        span, from, to, ease_suffix
-                    ));
+            use crate::animate::TrackKind;
+            // Without a start it goes on from where the thing is.
+            let arrow = |from: Option<String>, to: String| match from {
+                Some(from) => format!("{from} -> {to}"),
+                None => format!("-> {to}"),
+            };
+            let movement = match &track.kind {
+                TrackKind::Scheme { from, to } => {
+                    format!("scheme {}", arrow(from.clone(), to.clone()))
                 }
-                crate::animate::TrackKind::TokenColor { token, from, to } => {
-                    out.push_str(&format!(
-                        "  {} token {} {} -> {}{}\n",
-                        span, token, from, to, ease_suffix
-                    ));
+                TrackKind::TokenColor { token, from, to } => {
+                    format!("token {token} {}", arrow(from.clone(), to.clone()))
                 }
-                crate::animate::TrackKind::NodeProp {
+                TrackKind::NodeProp {
                     target,
                     prop,
                     from,
                     to,
                 } => {
-                    out.push_str(&format!(
-                        "  {} {} {} {} -> {}{}\n",
-                        span,
-                        target,
-                        prop,
-                        from.format_for(*prop),
-                        to.format_for(*prop),
-                        ease_suffix
-                    ));
+                    let from = from.as_ref().map(|v| v.format_for(*prop));
+                    format!("{target} {prop} {}", arrow(from, to.format_for(*prop)))
                 }
-                crate::animate::TrackKind::WorldCamera { world, from, to } => {
-                    out.push_str(&format!(
-                        "  {span} {world}.camera {from} -> {to}{ease_suffix}\n"
-                    ));
+                TrackKind::WorldCamera { world, from, to } => {
+                    format!("{world}.camera {}", arrow(from.clone(), to.clone()))
                 }
-                crate::animate::TrackKind::WorldProp {
+                TrackKind::WorldProp {
                     world,
                     thing,
                     prop,
                     from,
                     to,
                 } => {
-                    let value = |v: &[f64; 3]| {
-                        if prop.is_vector() {
-                            v.map(fmt_num).join(",")
-                        } else {
-                            fmt_num(v[0])
-                        }
+                    let value = |v: &[f64; 3]| match prop.is_vector() {
+                        true => v.map(fmt_num).join(","),
+                        false => fmt_num(v[0]),
                     };
-                    let target = if thing.is_empty() {
-                        format!("{world}.{}", prop.name())
-                    } else {
-                        format!("{world}.{thing} {}", prop.name())
+                    let target = match thing.is_empty() {
+                        true => format!("{world}.{}", prop.name()),
+                        false => format!("{world}.{thing} {}", prop.name()),
                     };
-                    out.push_str(&format!(
-                        "  {span} {target} {} -> {}{ease_suffix}\n",
-                        value(from),
-                        value(to)
-                    ));
+                    format!("{target} {}", arrow(from.as_ref().map(value), value(to)))
                 }
-                crate::animate::TrackKind::Camera { prop, from, to } => {
-                    out.push_str(&format!(
-                        "  {} camera {} {} -> {}{}\n",
-                        span,
-                        prop,
-                        from.format_for(),
-                        to.format_for(),
-                        ease_suffix
-                    ));
+                TrackKind::Camera { prop, from, to } => {
+                    let from = from.as_ref().map(crate::animate::CameraValue::format_for);
+                    format!("camera {prop} {}", arrow(from, to.format_for()))
                 }
-            }
+                TrackKind::Show {
+                    target,
+                    look,
+                    by,
+                    leaves,
+                } => {
+                    let verb = if *leaves { "leave" } else { "enter" };
+                    let by = by.map_or(String::new(), |by| format!(" by={}", fmt_num(by)));
+                    format!("{target} {verb} {}{by}", look.name())
+                }
+            };
+            let stagger = match track.stagger {
+                0.0 => String::new(),
+                wait => format!(" stagger={}", crate::animate::format_time_secs(wait)),
+            };
+            out.push_str(&format!("  {span} {movement}{ease_suffix}{stagger}\n"));
         }
     }
 

@@ -1,0 +1,264 @@
+//! What a line in a `timeline` does to the picture.
+
+use std::sync::Arc;
+
+use strok_core::animate::{apply_timeline_and_scheme, TempoPoint, TimeContext, TimelineClock};
+use strok_core::dsl_emit::emit_scene;
+use strok_core::dsl_parse::parse_file_at;
+use strok_core::scene::{Scene, SceneNode};
+
+const PAGE: &str = "\
+documentsize 200x100
+shape dot template=ellipse
+  fill #ff0000
+shape words template=text
+  content \"Hello\"
+  font-size 20
+component badge
+  place disc shape=dot at=0,0 size=10x10
+place title shape=words at=20,50
+group dots
+  place dot-1 shape=dot at=0,0 size=10x10
+  place dot-2 shape=dot at=20,0 size=10x10
+  place dot-3 shape=dot at=40,0 size=10x10
+instance mark from=badge at=60,60
+solid ball template=sphere size=1
+world room at=0,0 size=50x50
+  place ball solid=ball at=0,1,0
+";
+
+fn clock(t: f64) -> TimeContext {
+    TimeContext::at_seconds(t, 10.0, 30.0).with_timeline_clock(Arc::new(TimelineClock {
+        beats_per_bar: 4.0,
+        points: vec![TempoPoint {
+            beat: 0.0,
+            seconds: 0.0,
+            bpm: 120.0,
+        }],
+        sections: vec![
+            ("verse".into(), 0.0),
+            ("chorus".into(), 4.0),
+            ("chorus".into(), 8.0),
+        ],
+    }))
+}
+
+fn at(lines: &str, t: f64) -> Result<Scene, String> {
+    let source = format!("{PAGE}timeline duration=10s\n{lines}\n");
+    let scene = parse_file_at(&source, clock(t)).map_err(|e| e.to_string())?;
+    apply_timeline_and_scheme(&scene, t, None).map_err(|e| e.to_string())
+}
+
+fn boxed(lines: &str, t: f64, name: &str) -> (f64, f64, f64, f64) {
+    let scene = at(lines, t).unwrap();
+    let boxes = strok_core::resolve::element_bboxes(&scene);
+    boxes[name]
+}
+
+/// How solid a thing is, with everything around it counted in.
+fn opacity(scene: &Scene, name: &str) -> f64 {
+    fn look(nodes: &[SceneNode], name: &str, so_far: f64) -> Option<f64> {
+        nodes.iter().find_map(|node| match node {
+            SceneNode::Group(g) => {
+                let here = so_far * g.opacity.unwrap_or(1.0);
+                look(&g.children, name, here).or((g.name == name).then_some(here))
+            }
+            other => (other.name() == Some(name)).then_some(so_far),
+        })
+    }
+    look(&scene.nodes, name, 1.0).unwrap()
+}
+
+fn left(lines: &str, t: f64, name: &str) -> f64 {
+    boxed(lines, t, name).0
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-6, "{a} is not {b}");
+}
+
+#[test]
+fn a_movement_without_a_start_goes_on_from_where_the_thing_is() {
+    let rest = left("", 0.0, "dot-2");
+    let lines = "  1s..2s dot-2 at -> 40,0\n  3s..4s dot-2 at -> 100,0";
+    close(left(lines, 0.0, "dot-2"), rest);
+    close(left(lines, 1.5, "dot-2"), rest + 10.0);
+    close(left(lines, 3.5, "dot-2"), rest + 50.0);
+    // The second one starts before the first has come all the way.
+    let lines = "  0s..2s dot-2 at 0,0 -> 100,0\n  1s..2s dot-2 at -> 0,0";
+    close(left(lines, 1.0, "dot-2"), rest - 20.0 + 50.0);
+    close(left(lines, 1.5, "dot-2"), rest - 20.0 + 25.0);
+}
+
+#[test]
+fn a_movement_can_pass_several_values() {
+    let lines = "  0s..4s dot-1 at 0,0 -> 10,0 -> 50,0";
+    let rest = left("", 0.0, "dot-1");
+    close(left(lines, 1.0, "dot-1"), rest + 5.0);
+    close(left(lines, 2.0, "dot-1"), rest + 10.0);
+    close(left(lines, 3.0, "dot-1"), rest + 30.0);
+    close(left(lines, 9.0, "dot-1"), rest + 50.0);
+}
+
+#[test]
+fn things_can_go_one_after_another() {
+    for target in ["dot-*", "dots"] {
+        let lines = format!("  0s..1s {target} offset 0,0 -> 10,0 stagger=0.5s");
+        let moved = |t, name| left(&lines, t, name) - left("", 0.0, name);
+        close(moved(1.0, "dot-1"), 10.0);
+        close(moved(1.0, "dot-2"), 5.0);
+        close(moved(1.0, "dot-3"), 0.0);
+        let lines = format!("  0s..1s {target} offset 0,0 -> 10,0 stagger=-0.5s");
+        let moved = |t, name| left(&lines, t, name) - left("", 0.0, name);
+        close(moved(1.0, "dot-1"), 0.0);
+        close(moved(1.0, "dot-3"), 10.0);
+    }
+}
+
+#[test]
+fn a_moment_can_have_a_name() {
+    let rest = left("", 0.0, "dot-1");
+    let lines = "  cue drop 1bar\n  drop-1beat..drop+1beat dot-1 at 0,0 -> 10,0";
+    close(left(lines, 1.5, "dot-1"), rest);
+    close(left(lines, 2.0, "dot-1"), rest + 5.0);
+    close(left(lines, 2.5, "dot-1"), rest + 10.0);
+    // The parts of the song are moments too.
+    let lines = "  chorus..chorus+1bar dot-1 at 0,0 -> 10,0";
+    close(left(lines, 5.0, "dot-1"), rest + 5.0);
+    let lines = "  chorus.2..9s dot-1 at 0,0 -> 10,0";
+    close(left(lines, 8.5, "dot-1"), rest + 5.0);
+}
+
+#[test]
+fn a_moment_nobody_has_named_is_an_error_that_helps() {
+    let error = at("  chrous..9s dot-1 at 0,0 -> 10,0", 0.0).unwrap_err();
+    assert!(error.contains("did you mean 'chorus'"), "{error}");
+    let error = at("  cue 2s 4s", 0.0).unwrap_err();
+    assert!(error.contains("already means"), "{error}");
+}
+
+#[test]
+fn things_come_into_view_and_leave() {
+    let lines =
+        "  1s..2s NAME enter rise by=20 ease=linear\n  5s..6s NAME leave left by=20 ease=linear";
+    for name in ["title", "dots", "mark", "dot-2"] {
+        let lines = lines.replace("NAME", name);
+        close(opacity(&at(&lines, 0.0).unwrap(), name), 0.0);
+        close(opacity(&at(&lines, 1.25).unwrap(), name), 0.4);
+        close(opacity(&at(&lines, 3.0).unwrap(), name), 1.0);
+        close(opacity(&at(&lines, 7.0).unwrap(), name), 0.0);
+        let place = |t| boxed(&lines, t, name);
+        close(place(1.5).1, place(3.0).1 + 10.0);
+        close(place(5.5).0, place(3.0).0 - 10.0);
+    }
+}
+
+#[test]
+fn a_thing_that_pops_keeps_its_middle() {
+    let middle = |(x0, _, x1, _): (f64, f64, f64, f64)| (x0 + x1) / 2.0;
+    let lines = "  0s..1s dot-3 enter pop ease=linear";
+    let (half, whole) = (boxed(lines, 0.5, "dot-3"), boxed(lines, 1.0, "dot-3"));
+    close(middle(half), middle(whole));
+    close(half.2 - half.0, (whole.2 - whole.0) * 0.8);
+}
+
+#[test]
+fn text_can_be_typed() {
+    let lines = "  0s..1s title enter type";
+    let width = |t| {
+        let b = boxed(lines, t, "title");
+        b.2 - b.0
+    };
+    assert!(width(0.5) < width(1.0) * 0.6);
+    close(width(1.0), {
+        let b = boxed("", 0.0, "title");
+        b.2 - b.0
+    });
+    let error = at("  0s..1s dot-1 enter type", 0.5).unwrap_err();
+    assert!(error.contains("not a text"), "{error}");
+}
+
+#[test]
+fn things_in_a_world_can_enter_too() {
+    let ball = |lines: &str, t| {
+        let scene = at(lines, t).unwrap();
+        let world = scene.nodes.iter().find_map(|n| match n {
+            SceneNode::World(w) => Some(w.clone()),
+            _ => None,
+        });
+        world.unwrap().things[0].clone()
+    };
+    close(
+        ball("  0s..1s room.ball enter pop ease=linear", 0.5).scale,
+        0.5,
+    );
+    close(
+        ball("  0s..1s room.ball enter fall by=2 ease=linear", 0.5).at[1],
+        2.0,
+    );
+    close(ball("  1s..2s room.ball at -> 0,3,0", 1.5).at[1], 2.0);
+    let error = at("  0s..1s room.ball enter fade", 0.5).unwrap_err();
+    assert!(error.contains("is solid"), "{error}");
+}
+
+#[test]
+fn an_instance_can_fade_turn_and_grow() {
+    let lines = "  0s..1s mark opacity 0 -> 1\n  0s..1s mark scale 1 -> 3";
+    close(opacity(&at(lines, 0.5).unwrap(), "mark"), 0.5);
+    let wide = |t| {
+        let b = boxed(lines, t, "mark");
+        b.2 - b.0
+    };
+    close(wide(0.5), wide(0.0) * 2.0);
+}
+
+#[test]
+fn a_property_that_a_thing_does_not_have_is_an_error() {
+    let error = at("  0s..1s dots fill #ff0000 -> #00ff00", 0.5).unwrap_err();
+    assert!(error.contains("fill of 'dots', which has none"), "{error}");
+    let error = at("  0s..1s dot-9* at 0,0 -> 1,1", 0.5).unwrap_err();
+    assert!(error.contains("nothing has a name like that"), "{error}");
+}
+
+#[test]
+fn every_kind_of_line_is_written_back_the_same() {
+    let lines = "  0s..1s title enter rise by=20\n  0s..1s dots leave fade stagger=0.1s\n  \
+                 1s..2s dot-1 at -> 40,0\n  1s..2s room.ball at -> 0,3,0\n  2s..3s dot-* opacity 1 -> 0 stagger=-0.2s";
+    let source = format!("{PAGE}timeline duration=10s\n{lines}\n");
+    let once = parse_file_at(&source, clock(0.0)).unwrap();
+    let text = emit_scene(&once);
+    for line in lines.lines() {
+        assert!(text.contains(line), "{line}\n is missing in\n{text}");
+    }
+    let twice = parse_file_at(&text, clock(0.0)).unwrap();
+    assert_eq!(once.timeline, twice.timeline);
+}
+
+#[test]
+fn a_thing_that_holds_others_has_a_box() {
+    // The disc stands in the corner of the badge, and the badge at 60,60.
+    let mark = boxed("", 0.0, "mark");
+    assert_eq!(mark, boxed("", 0.0, "mark.disc"));
+    close(
+        (mark.0 + mark.2) / 2.0,
+        60.0 + (left("", 0.0, "dot-1") + 5.0),
+    );
+    let dots = boxed("", 0.0, "dots");
+    close(dots.2 - dots.0, 50.0);
+    let page = "\
+documentsize 200x100
+shape s template=rectangle
+component badge
+  place disc shape=s at=0,0 size=10x10
+frame card at=50,20 size=40x30
+  place a shape=s at=card.br align=br size=10x10
+instance one from=badge at=100,50
+place next shape=s at=one.disc.right size=5x5
+";
+    let scene = parse_file_at(page, clock(0.0)).unwrap();
+    let boxes = strok_core::resolve::element_bboxes(&scene);
+    strok_core::resolve::validate_references(&scene).unwrap();
+    assert_eq!(boxes["card"], (50.0, 20.0, 90.0, 50.0));
+    assert_eq!(boxes["a"], (80.0, 40.0, 90.0, 50.0));
+    assert_eq!(boxes["next"].0, boxes["one"].2);
+}

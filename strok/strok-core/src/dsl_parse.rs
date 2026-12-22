@@ -3314,10 +3314,45 @@ fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timelin
         return Err(parse_err(line, "timeline duration must be greater than 0"));
     }
 
+    let clock = env.time().timeline_clock.clone();
+    let mut cues = crate::timeline::Cues::new();
     let mut tracks = Vec::new();
     for body_line in body {
-        if !body_line.tokens.is_empty() {
-            tracks.push(parse_timeline_track(body_line, env, seconds)?);
+        let at = |raw: &str, cues: &crate::timeline::Cues| {
+            let found = crate::timeline::moment(raw, cues, clock.as_deref(), &seconds);
+            match found {
+                // The names of a score are known once it has been read. Until
+                // then they do not hinder a look at the document.
+                Err(_) if clock.is_none() && header.audio.is_some() => Ok(0.0),
+                found => found.map_err(|e| parse_err(body_line, &plain(&e))),
+            }
+        };
+        match body_line.tokens.as_slice() {
+            [] => {}
+            [cue, name, time] if cue == "cue" => {
+                if TimeValue::parse(name).is_ok() || cues.contains_key(name) {
+                    return Err(parse_err(
+                        body_line,
+                        &format!("'{name}' already means something. Pick another name"),
+                    ));
+                }
+                crate::types::validate_ident(name)
+                    .map_err(|e| parse_err(body_line, &format!("invalid name: {}", plain(&e))))?;
+                let time = at(time, &cues)?;
+                cues.insert(name.clone(), time);
+            }
+            [cue, ..] if cue == "cue" => {
+                return Err(parse_err(
+                    body_line,
+                    "a cue is a name and a time, as in `cue drop 8bars`",
+                ))
+            }
+            _ => tracks.extend(parse_timeline_track(
+                body_line,
+                env,
+                &|raw| at(raw, &cues),
+                &seconds,
+            )?),
         }
     }
 
@@ -3330,145 +3365,216 @@ fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timelin
     })
 }
 
-/// Parse one track line inside a `timeline` block:
-/// - `<start>..<end> scheme <from> -> <to> [ease=<curve>]`
-/// - `<start>..<end> token <name> <from_hex> -> <to_hex> [ease=<curve>]`
-/// - `<start>..<end> <target> <prop> <from> -> <to> [ease=<curve>]`
+/// The text of an error, without the kind of error in front.
+fn plain(error: &StrokError) -> String {
+    match error {
+        StrokError::ParseError(message) => message.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Parse one line inside a `timeline` block, which is a movement of something
+/// past one or more values, or something that comes into view or leaves it:
+/// - `<start>..<end> <target> <prop> [<from>] -> <to> [-> <to>…] [ease=] [stagger=]`
+/// - `<start>..<end> <target> enter|leave [<look>] [by=] [ease=] [stagger=]`
 fn parse_timeline_track(
     line: &Line,
     env: &Env,
-    seconds: impl Fn(TimeValue) -> f64,
-) -> Result<Track> {
-    if line.tokens.len() < 5 {
-        return Err(parse_err(
-            line,
-            "timeline track expects `<start>..<end> <target> <prop> <from> -> <to> [ease=...]`",
-        ));
-    }
-
-    let span_raw = &line.tokens[0];
-    let Some((start_raw, end_raw)) = span_raw.split_once("..") else {
+    at: &dyn Fn(&str) -> Result<f64>,
+    seconds: &dyn Fn(TimeValue) -> f64,
+) -> Result<Vec<Track>> {
+    let span = &line.tokens[0];
+    let Some((start_raw, end_raw)) = span.split_once("..") else {
         return Err(parse_err(
             line,
             &format!(
-                "expected time range '<start>..<end>' (e.g. `0s..6s` or `0beats..8beats`), got '{}'",
-                span_raw
+                "expected time range '<start>..<end>' (e.g. `0s..6s` or `0beats..8beats`), got '{span}'"
             ),
         ));
     };
-    let start = TimeValue::parse(start_raw)
-        .map_err(|e| parse_err(line, &format!("invalid track start time: {e}")))?;
-    let end = TimeValue::parse(end_raw)
-        .map_err(|e| parse_err(line, &format!("invalid track end time: {e}")))?;
-    let (start, end) = (seconds(start), seconds(end));
+    let (start, end) = (at(start_raw)?, at(end_raw)?);
     if end < start {
         return Err(parse_err(
             line,
-            &format!(
-                "track end time ({}) cannot be before start time ({})",
-                end_raw, start_raw
-            ),
+            &format!("track end time ({end_raw}) cannot be before start time ({start_raw})"),
         ));
     }
 
-    // Separate trailing key=value options (currently `ease=...`) from positional tokens.
-    let mut positional: Vec<&str> = Vec::new();
-    let mut easing = Easing::Linear;
-    for tok in &line.tokens[1..] {
-        if let Some(val) = tok.strip_prefix("ease=") {
-            easing = Easing::parse(val).map_err(|e| parse_err(line, &format!("{e}")))?;
+    let mut words: Vec<&str> = Vec::new();
+    let (mut easing, mut stagger, mut by) = (None, 0.0, None);
+    for token in &line.tokens[1..] {
+        if let Some(raw) = token.strip_prefix("ease=") {
+            easing = Some(Easing::parse(raw).map_err(|e| parse_err(line, &format!("{e}")))?);
+        } else if let Some(raw) = token.strip_prefix("stagger=") {
+            let (sign, raw) = match raw.strip_prefix('-') {
+                Some(raw) => (-1.0, raw),
+                None => (1.0, raw),
+            };
+            let wait = TimeValue::parse(raw)
+                .map_err(|e| parse_err(line, &format!("invalid stagger: {}", plain(&e))))?;
+            stagger = sign * seconds(wait);
+        } else if let Some(raw) = token.strip_prefix("by=") {
+            by = Some(eval_scalar_l(line, raw, env)?);
         } else {
-            positional.push(tok.as_str());
+            words.push(token);
         }
     }
 
-    let kind = match positional.as_slice() {
-        ["scheme", from, "->", to] => TrackKind::Scheme {
-            from: (*from).to_string(),
-            to: (*to).to_string(),
-        },
-        ["camera", prop_raw, from_raw, "->", to_raw] => {
-            let prop = CameraProp::parse(prop_raw).map_err(|e| parse_err(line, &format!("{e}")))?;
-            let from = parse_camera_endpoint(line, prop, from_raw, env)?;
-            let to = parse_camera_endpoint(line, prop, to_raw, env)?;
-            TrackKind::Camera { prop, from, to }
-        }
-        ["token", raw_name, from, "->", to] => {
-            let token = raw_name.strip_prefix('$').unwrap_or(raw_name).to_string();
-            let from_hex = match Color::parse(from)? {
-                Color::Hex(h) => h,
-                _ => {
-                    return Err(parse_err(
-                        line,
-                        &format!("timeline token color '{}' must be a hex color", from),
-                    ))
-                }
-            };
-            let to_hex = match Color::parse(to)? {
-                Color::Hex(h) => h,
-                _ => {
-                    return Err(parse_err(
-                        line,
-                        &format!("timeline token color '{}' must be a hex color", to),
-                    ))
-                }
-            };
-            TrackKind::TokenColor {
-                token,
-                from: from_hex,
-                to: to_hex,
+    if let [target, verb @ ("enter" | "leave"), look @ ..] = words.as_slice() {
+        use crate::timeline::Look;
+        let leaves = *verb == "leave";
+        let look = match look {
+            [] if target.contains('.') => Look::Pop,
+            [] => Look::Fade,
+            [name] => Look::parse(name).ok_or_else(|| {
+                let names: Vec<&str> = Look::ALL.iter().map(|(_, n)| *n).collect();
+                let known = format!("a thing can {verb} with {}", names.join(", "));
+                let guess = crate::diagnostics::suggest(name, &names);
+                let guess = guess.map_or(String::new(), |g| format!(" (did you mean '{g}'?)"));
+                parse_err(
+                    line,
+                    &format!("'{name}' is not a way to {verb}. {known}{guess}"),
+                )
+            })?,
+            _ => {
+                return Err(parse_err(
+                    line,
+                    &format!("expected `<start>..<end> {target} {verb} [<look>] [by=]`"),
+                ))
             }
+        };
+        return Ok(vec![Track {
+            start,
+            end,
+            kind: TrackKind::Show {
+                target: (*target).to_string(),
+                look,
+                by,
+                leaves,
+            },
+            easing: easing.unwrap_or(look.usual_easing(leaves)),
+            stagger,
+        }]);
+    }
+    if by.is_some() {
+        return Err(parse_err(line, "only enter and leave have by="));
+    }
+
+    let expected = || {
+        parse_err(
+            line,
+            "expected `<start>..<end> <target> <prop> <from> -> <to>`, \
+             `<start>..<end> <target> enter <look>`, `<start>..<end> scheme <from> -> <to>`, or \
+             `<start>..<end> token <name> <#hex> -> <#hex>`",
+        )
+    };
+    let mut parts = words.split(|word| *word == "->");
+    let head = parts.next().unwrap_or_default();
+    let mut stops = Vec::new();
+    for part in parts {
+        match part {
+            [stop] => stops.push(*stop),
+            _ => return Err(expected()),
         }
-        [target, from, "->", to] if target.ends_with(".camera") => TrackKind::WorldCamera {
-            world: target.trim_end_matches(".camera").to_string(),
-            from: (*from).to_string(),
-            to: (*to).to_string(),
+    }
+    // What moves, and the value before the first arrow, which can be left out.
+    let (what, first): (&[&str], Option<&str>) = match head {
+        ["scheme", rest @ ..] => (&head[..1], rest.first().copied()),
+        [target, rest @ ..] if target.ends_with(".camera") || target.ends_with(".exposure") => {
+            (&head[..1], rest.first().copied())
+        }
+        [_, _, rest @ ..] => (&head[..2], rest.first().copied()),
+        _ => return Err(expected()),
+    };
+    if stops.is_empty() || head.len() > what.len() + 1 {
+        return Err(expected());
+    }
+
+    let mut tracks = Vec::new();
+    let each = (end - start) / stops.len() as f64;
+    let mut from = first;
+    for (i, to) in stops.iter().enumerate() {
+        tracks.push(Track {
+            start: start + each * i as f64,
+            end: if i + 1 == stops.len() {
+                end
+            } else {
+                start + each * (i + 1) as f64
+            },
+            kind: parse_movement(line, what, from, to, env)?,
+            easing: easing.unwrap_or(Easing::Linear),
+            stagger,
+        });
+        from = Some(to);
+    }
+    Ok(tracks)
+}
+
+/// A movement of `what`, which is a target and most often one of its properties.
+fn parse_movement(
+    line: &Line,
+    what: &[&str],
+    from: Option<&str>,
+    to: &str,
+    env: &Env,
+) -> Result<TrackKind> {
+    let hex = |raw: &str| match Color::parse(raw)? {
+        Color::Hex(hex) => Ok(hex),
+        _ => Err(parse_err(
+            line,
+            &format!("timeline token color '{raw}' must be a hex color"),
+        )),
+    };
+    Ok(match what {
+        ["scheme"] => TrackKind::Scheme {
+            from: from.map(str::to_string),
+            to: to.to_string(),
         },
-        [target, from, "->", to] if target.ends_with(".exposure") => {
-            let prop = WorldProp::Exposure;
-            TrackKind::WorldProp {
-                world: target.trim_end_matches(".exposure").to_string(),
-                thing: String::new(),
+        ["camera", prop] => {
+            let prop = CameraProp::parse(prop).map_err(|e| parse_err(line, &format!("{e}")))?;
+            let value = |raw| parse_camera_endpoint(line, prop, raw, env);
+            TrackKind::Camera {
                 prop,
-                from: world::parse_world_value(line, prop, from, env)?,
-                to: world::parse_world_value(line, prop, to, env)?,
+                from: from.map(value).transpose()?,
+                to: value(to)?,
             }
         }
-        [target, prop_raw, from_raw, "->", to_raw] if target.contains('.') => {
+        ["token", name] => TrackKind::TokenColor {
+            token: name.strip_prefix('$').unwrap_or(name).to_string(),
+            from: from.map(hex).transpose()?,
+            to: hex(to)?,
+        },
+        [target] if target.ends_with(".camera") => TrackKind::WorldCamera {
+            world: target.trim_end_matches(".camera").to_string(),
+            from: from.map(str::to_string),
+            to: to.to_string(),
+        },
+        [target] | [target, _] if target.contains('.') => {
             let (world, thing) = target.split_once('.').unwrap_or((target, ""));
-            let prop = world::parse_world_prop(line, thing, prop_raw)?;
+            let (thing, prop) = match what {
+                [_, prop] => (thing, world::parse_world_prop(line, thing, prop)?),
+                _ => ("", WorldProp::Exposure),
+            };
+            let value = |raw| world::parse_world_value(line, prop, raw, env);
             TrackKind::WorldProp {
                 world: world.to_string(),
                 thing: thing.to_string(),
                 prop,
-                from: world::parse_world_value(line, prop, from_raw, env)?,
-                to: world::parse_world_value(line, prop, to_raw, env)?,
+                from: from.map(value).transpose()?,
+                to: value(to)?,
             }
         }
-        [target, prop_raw, from_raw, "->", to_raw] => {
-            let prop = AnimProp::parse(prop_raw).map_err(|e| parse_err(line, &format!("{e}")))?;
-            let from = parse_anim_endpoint(line, prop, from_raw, env)?;
-            let to = parse_anim_endpoint(line, prop, to_raw, env)?;
+        [target, prop] => {
+            let prop = AnimProp::parse(prop).map_err(|e| parse_err(line, &format!("{e}")))?;
+            let value = |raw| parse_anim_endpoint(line, prop, raw, env);
             TrackKind::NodeProp {
                 target: (*target).to_string(),
                 prop,
-                from,
-                to,
+                from: from.map(value).transpose()?,
+                to: value(to)?,
             }
         }
-        _ => {
-            return Err(parse_err(
-                line,
-                "expected `<start>..<end> <target> <prop> <from> -> <to> [ease=...]`,                  `<start>..<end> scheme <from> -> <to>`, or                  `<start>..<end> token <name> <#hex> -> <#hex>`",
-            ));
-        }
-    };
-
-    Ok(Track {
-        start,
-        end,
-        kind,
-        easing,
+        _ => return Err(parse_err(line, "a movement needs something that moves")),
     })
 }
 

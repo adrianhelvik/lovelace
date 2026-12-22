@@ -53,7 +53,7 @@ impl Soundtrack {
         } else {
             (BeatMap::new(44_100.0, 120.0, &[]), 4.0)
         };
-        let timeline_clock = Arc::new(match bpm {
+        let mut timeline_clock = match bpm {
             Some(bpm) => TimelineClock {
                 beats_per_bar: 4.0,
                 points: vec![TempoPoint {
@@ -61,15 +61,20 @@ impl Soundtrack {
                     seconds: 0.0,
                     bpm,
                 }],
+                sections: Vec::new(),
             },
             None => clock_from_map(&map, beats_per_bar),
-        });
+        };
+        if let Some(bundle) = &bundle {
+            let sections = bundle.sections.iter();
+            timeline_clock.sections = sections.map(|s| (s.name.clone(), s.start_s)).collect();
+        }
         Ok(Self {
             path,
             bundle,
             map,
             beats_per_bar,
-            timeline_clock,
+            timeline_clock: Arc::new(timeline_clock),
         })
     }
 
@@ -196,6 +201,7 @@ fn clock_from_map(map: &BeatMap, beats_per_bar: f64) -> TimelineClock {
                 bpm,
             })
             .collect(),
+        sections: Vec::new(),
     }
 }
 
