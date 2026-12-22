@@ -209,12 +209,18 @@ class ShapeCommandTests(unittest.TestCase):
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 trace.main([*args, "--terminal-nasal", "m", ".01"])
             self.assertFalse(self.output.exists())
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                trace.main([*args, "--vibrato-support", "nan"])
+            self.assertFalse(self.output.exists())
             with redirect_stdout(StringIO()):
-                trace.main([*args, "--terminal-nasal", "m", str(ONSET)])
+                trace.main([*args, "--vibrato-support", ".8", "--terminal-nasal", "m", str(ONSET)])
         self.assertEqual(motor.call_args.args[:3], (5.4, 0., 722))
         self.assertEqual(self.motion.read_bytes(), before)
         metrics = json.loads((self.output / "metrics.json").read_text())
         self.assertEqual(metrics["vibrato"][0]["lead_seconds"], 0.)
+        self.assertEqual(metrics["vibrato"][0]["support"], {
+            "status": "insufficient cycles", "strength": .8, "probes": 0,
+        })
         self.assertEqual(metrics["terminal_nasal"]["phoneme"], "m")
         rows, _, _ = read_motion(self.output / "motion.tsv")
         self.assertGreater(np.ptp(rows[20:64, PITCH]), 3.)
@@ -244,6 +250,7 @@ class ShapeCommandTests(unittest.TestCase):
         self.assertEqual([n["seed"] for n in notes], [2**32 - 1, 1])
         self.assertEqual([n["depth_cents"] for n in notes], [30., 50.])
         self.assertTrue(all(n["first_changed_row"] == -1 for n in notes))
+        self.assertTrue(all("support" not in n for n in notes))
 
     def test_rejects_without_publishing(self):
         self.save_source(attack=True)

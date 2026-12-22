@@ -7,7 +7,7 @@ import numpy as np
 
 from voice_inversion import PITCH, ease
 from voice_motion import HOP, RATE, RESPONSE
-from voice_vibrato import vibrato
+from voice_vibrato import pitch_gesture, vibrato
 
 START, END = .2513, 1.0537
 
@@ -88,6 +88,17 @@ class VibratoTests(unittest.TestCase):
         self.assertLess(np.std(observed[center] - trend[center]), 3.)
         self.assertGreater(np.ptp(observed[center]), 14.)
         self.assertEqual(renderer.calls, [])
+
+    def test_reference_motion_keeps_the_trend_and_exact_fractional_boundaries(self):
+        renderer = NoteRenderer()
+        rows = note(renderer)
+        clock = np.arange(len(rows)) * HOP / RATE
+        rows[:, PITCH] *= np.exp2((31. * clock + 29. * np.sin(32. * clock)) / 1200.)
+        flat, _, _ = vibrato(renderer, rows, START, END, 0.)
+        moving = pitch_gesture(renderer, rows, START, END, 51.)
+        np.testing.assert_array_equal(moving.straight, flat)
+        self.assertFalse(np.array_equal(moving.controls, flat))
+        self.assertEqual(renderer.plays, 4)
 
     def test_zero_depth_on_a_flat_note_is_a_true_noop(self):
         renderer = NoteRenderer()

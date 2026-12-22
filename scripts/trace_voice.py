@@ -388,7 +388,7 @@ def nasal_mark(terminal_nasal):
 
 
 def shape(motion, destination, executable, *, transpose=0., curve=None, retarget=False,
-          terminal_nasal=None, vibrato=(),
+          terminal_nasal=None, vibrato=(), vibrato_support=None,
           vibrato_rate=None, vibrato_variation=None, vibrato_seed=None, vibrato_lead=None):
     """Edit the performance before shaping vibrato and its terminal nasal."""
     if destination.exists() or destination.is_symlink():
@@ -398,9 +398,13 @@ def shape(motion, destination, executable, *, transpose=0., curve=None, retarget
     if (not isinstance(transpose, Real) or isinstance(transpose, (bool, np.bool_))
             or not -24. <= transpose <= 24.):
         raise ValueError("transpose must be between -24 and 24 semitones")
-    options = (vibrato_rate, vibrato_variation, vibrato_seed, vibrato_lead)
+    options = (vibrato_rate, vibrato_variation, vibrato_seed, vibrato_lead, vibrato_support)
     if not vibrato and any(value is not None for value in options):
-        raise ValueError("motor settings require --vibrato START END CENTS")
+        raise ValueError("vibrato settings require --vibrato START END CENTS")
+    if vibrato_support is not None:
+        from voice_vibrato import _number
+
+        vibrato_support = _number(vibrato_support, 0., 1., "support strength")
     has_gesture = bool(vibrato) or terminal_nasal is not None
     if not has_gesture and not transpose and curve is None and not retarget:
         raise ValueError("supply --transpose, --curve, --vibrato or --terminal-nasal to shape the motion")
@@ -439,7 +443,8 @@ def shape(motion, destination, executable, *, transpose=0., curve=None, retarget
             metrics["pitch_retarget"] = receipt
 
         if vibrato:
-            from voice_vibrato import vibrato as apply_vibrato
+            from voice_vibrato import pitch_gesture
+            from voice_vibrato_support import support_vibrato
 
             rate = 5.4 if vibrato_rate is None else vibrato_rate
             variation = .18 if vibrato_variation is None else vibrato_variation
@@ -447,14 +452,23 @@ def shape(motion, destination, executable, *, transpose=0., curve=None, retarget
             lead = .22 if vibrato_lead is None else vibrato_lead
             metrics["vibrato"] = []
             for start, end, cents in vibrato:
-                controls, wave, (first, last) = apply_vibrato(
+                edit = pitch_gesture(
                     renderer, controls, start, end, cents, rate=rate, variation=variation, seed=seed, lead=lead,
                 )
-                metrics["vibrato"].append({
+                first, last = edit.changed
+                note = {
                     "start_seconds": start, "end_seconds": end, "depth_cents": cents, "rate_hz": rate,
                     "variation": variation, "seed": seed, "lead_seconds": lead,
                     "first_changed_row": first, "last_changed_row": last,
-                })
+                }
+                if vibrato_support is None:
+                    controls, wave = edit.controls, edit.wave
+                else:
+                    controls, wave, note["support"] = support_vibrato(
+                        renderer, controls, edit.controls, edit.wave, start, end, straight=edit.straight,
+                        rate=rate, strength=vibrato_support,
+                    )
+                metrics["vibrato"].append(note)
                 # Give each new phrase a fresh motor disturbance while keeping the take repeatable.
                 seed = seed % (2**32 - 1) + 1
         if terminal_nasal is not None:
@@ -524,6 +538,8 @@ def main(argv=None):
                          help="first nonzero 32-bit seed, incremented per note (default 722)")
     shaping.add_argument("--vibrato-lead", type=float, metavar="SECONDS",
                          help="run the motor 0 to 0.55 seconds before the gesture (default 0.22)")
+    shaping.add_argument("--vibrato-support", type=float, metavar="AMOUNT",
+                         help="coordinate breath, folds and mouth with vibrato from 0 to 1 (default off)")
     shaping.add_argument("--terminal-nasal", nargs=2, metavar=("PHONEME", "ONSET_SECONDS"),
                          help="shape the final m, n or ŋ at the supplied score onset")
 
@@ -553,7 +569,7 @@ def main(argv=None):
                 args.motion, args.directory, args.renderer, transpose=args.transpose, curve=args.curve,
                 retarget=args.retarget, terminal_nasal=args.terminal_nasal,
                 vibrato=args.vibrato, vibrato_rate=args.vibrato_rate, vibrato_variation=args.vibrato_variation,
-                vibrato_seed=args.vibrato_seed, vibrato_lead=args.vibrato_lead,
+                vibrato_seed=args.vibrato_seed, vibrato_lead=args.vibrato_lead, vibrato_support=args.vibrato_support,
             )
             print(json.dumps(metrics, indent=2))
             return

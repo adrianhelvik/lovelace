@@ -1799,3 +1799,107 @@ Those rows were identical. The later waveform can still differ
 because the physical instrument carries its state through the edit.
 For the hearing check, the opening samples up to 2.026 s agreed
 exactly. The new take replayed sample for sample from its saved rows.
+
+## 22 December · What moves with the note?
+
+The high /i/ has a distracting pulse. On some vowels the radiated
+sound gets quieter as pitch rises, while a high harmonic gets
+louder. Is the change already present in the glottal flow? Does a
+harmonic crossing a resonance explain it? Can a small change in
+posture alter it without editing pitch or the output gains?
+
+[Electroglottographic measurements](https://pubmed.ncbi.nlm.nih.gov/17658720/)
+give evidence of modulation at the larynx. [Airflow measurements](https://pubmed.ncbi.nlm.nih.gov/30190093/)
+also vary with pitch. A [single-singer study](https://pubmed.ncbi.nlm.nih.gov/40038009/)
+varied loudness and adduction as well. A mask at the mouth and the
+simulation's flow probe between the folds measure different signals.
+None of these observations specifies the forces for an individual voice.
+
+### Measure the phase of each change
+
+We used 107 usable windows of /i a u/ sung at C4 and C5 by six
+development singers from [VocalSet](https://zenodo.org/records/1203819).
+For each 800 ms window we estimated the pitch cycle, removed a
+quadratic trend and measured two components of level and brightness.
+One component moves with pitch. The other leads by a quarter cycle.
+Brightness is the fraction of power below 7 kHz that passes a
+gradual high-pass weighting centred at 1.75 kHz, expressed in dB.
+The phase of a nearly absent fluctuation is poorly determined.
+
+On the simulation side, one of 24 notes failed the continuous voicing
+check. We kept that result and ran 17 steady pitches around each of
+the other 23 notes. Combining the measured slope of the first harmonic
+of glottal flow with the calculated tract response predicted the
+radiated first-harmonic slope to within 0.02 dB per semitone at the
+median. The tract calculation assumes a given source. It cannot by
+itself predict a change in oscillation when the acoustic load changes.
+
+The first prominent acoustic peak on these C5 /i/ simulations lay
+around 300–364 Hz. [Soprano resonance measurements](https://pubmed.ncbi.nlm.nih.gov/15532674/)
+motivated raising that peak toward the note. A wider search could
+do it, but one attempt on Bella changed the register abruptly.
+Pitch agreement within 50 cents fell to about 88% of central frames.
+
+### Move the source and tract together
+
+We first measured 36 small perturbations per note. For each
+semitone of pitch movement we aimed for level components of
+(+1.10, −0.30) dB and brightness components of (0, −0.12) dB.
+The modest lag in level is intentional. This is one artistic choice
+informed by the recordings. We did not recover a singer's anatomy.
+
+| C5 /i/, median components in dB at the observed depth | Level with pitch | Level leading | Brightness with pitch | Brightness leading |
+| --- | ---: | ---: | ---: | ---: |
+| Four fitted voices with pitch alone | −0.87 | +0.33 | +1.97 | +0.01 |
+| Same voices with 36-probe correction | +0.64 | −0.27 | +0.61 | −0.12 |
+| Recorded soft and forte windows | +0.95 | −0.17 | −0.18 | −0.26 |
+
+Then we grouped the useful movements into three probes for breath,
+folds and mouth. Each follows the pitch excursion from the straight
+version of that gesture. Its smoothed rate of change approximates
+a quarter-cycle lead. The solver estimates the other phase response
+by rotation and limits each pair of coefficients to a unit disk.
+Replaying the candidate checks how well that approximation worked.
+
+### Change the key, rate and depth
+
+The controller settings were fixed before the next four keys.
+We used the same four Kokoro identities, the same three vowels
+and different rates, depths and disturbance seeds. The underlying
+motion came from physical fits using generic anatomy. The new keys
+were G3, E4, A4 and E5. We also tried six previously heard phrases.
+No audio from the guide enters this edit.
+
+Five of the 48 scale requests failed the pitch editor's voicing
+checks. In the phrase group I supplied one end time of 2.38 s for
+a 1.76 s take. I counted that as a protocol failure and left it
+out of the paired acoustic calculation. The first test implementation
+also failed to bound an area during a probe on Nicole's E5 /a/.
+We retained the log and completed the unfinished trials with
+17 area values in that probe limited to 2,500 mm². The final
+controls of that note did not hit the limit.
+
+The table reports the length of the four-component error vector
+in an 800 ms window, scaled to the measured pitch swing. This
+analysis uses its own cycle estimate and equal weights. The
+editor's internal guard uses a different weighting and clock.
+
+| Paired edits | Pitch alone | Three probes | Lower error | Kept pitch alone |
+| --- | ---: | ---: | ---: | ---: |
+| Median error on 43 scale notes | 0.91 dB | 0.35 dB | 42 | 1 |
+| Median error on 5 phrases | 0.95 dB | 0.40 dB | 5 | 0 |
+
+The pitch stability check kept Heart's G3 /i/ unchanged. The worst
+drop in central pitch agreement was 0.63 percentage points.
+Median absolute shifts of the steady level were 0.10 and 0.22 dB
+in the two groups. The corresponding brightness shifts were
+0.04 and 0.06 dB. The measurements share the controller's target
+and cannot establish a listening preference.
+
+In [the fifth](../examples/voice/imitation/sea-fifth.wav), I heard
+a sharper pulse with pitch alone. The [coordinated version](../examples/voice/imitation/sea-supported.wav)
+softens it. An octave up, the whistling quality remains. On “rain”
+the change is small and brightness variation actually increases
+slightly. The saved controls and audio for every applied or reverted
+case matched their respective physical replays exactly.
+[Reproduce the pair](voice-physics.md#let-breath-and-posture-follow-the-pitch).

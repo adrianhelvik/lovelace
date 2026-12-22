@@ -868,6 +868,7 @@ audible cycles give the motor a longer vowel.
 | `--vibrato-rate HZ` | 5.4 | Tune the feedback delay for 3.5–8.25 Hz. |
 | `--vibrato-lead SECONDS` | 0.22 | Give the motor up to 0.55 s to build before the note. Use 0 to hear its entrance. |
 | `--vibrato-variation AMOUNT` | 0.18 | Set the strength of the motor disturbance from 0 to 0.35. At 0 only the starting impulse remains. |
+| `--vibrato-support AMOUNT` | Off | Coordinate pressure, fold posture and vocal tract from 0 to 1 on each note. |
 | `--vibrato-seed N` | 722 | Start a repeatable sequence with an integer from 1 to 4294967295. Each further note advances the seed by one, wrapping to 1. |
 
 The motor sets a tendency. Individual cycles can exceed the requested
@@ -892,6 +893,46 @@ writes two seconds of control movement. Each little-endian float32 is
 a normalized excursion at 5 ms spacing. It takes no audio input.
 See [the experiments](voice-lab-notebook.md#22-december--a-vibrato-that-starts-with-a-push)
 for timing, calibration and limits.
+
+#### Let breath and posture follow the pitch
+
+Listen to “sea” up a fifth with [pitch alone](../examples/voice/imitation/sea-fifth.wav)
+and [coordinated vibrato](../examples/voice/imitation/sea-supported.wav).
+The pitch command and both output gains are identical. Listen for how
+the vowel brightens and fades during each swing in pitch.
+
+```sh
+mirror=target/release/examples/voice_mirror
+motion=examples/voice/imitation/sea.motion.tsv
+uv run scripts/trace_voice.py shape "$motion" fifth --renderer "$mirror" \
+  --transpose 7 --retarget --vibrato 1.08 2.88 68
+uv run scripts/trace_voice.py shape "$motion" supported --renderer "$mirror" \
+  --transpose 7 --retarget --vibrato 1.08 2.88 68 --vibrato-support 1
+```
+
+After changing the key and laying down the pitch gesture, the editor
+listens to three extra performances. Each varies one group of controls.
+The first moves lung pressure. The second changes fold contact,
+weight and posterior opening together, plus edge rounding in v2 files.
+The third coordinates five overlapping regions of the oral tract.
+
+The editor uses those responses to choose the strength and timing of
+each movement. The setting scales all three together, from 0 for pitch
+alone to 1 for the full correction. Try 0.4 for a smaller change.
+The editor tests its choice with a fourth replay, then saves the
+movements in the same format as the input to the vibrato step. The
+extra work happens offline. Replaying the new `motion.tsv` costs
+the same as playing any other motion of that duration and format.
+
+Choose a clear sustained vowel with room for at least two cycles.
+The support measurement listens between 70 and 980 Hz. A short
+or uncertain note, a zero-depth edit, a less stable result or a
+failure to improve the measured response leaves the pitch-only
+edit intact. Check `vibrato[].support` in `metrics.json` for each
+decision. Accepted edits include the movement coefficients in phase
+with pitch and a quarter cycle ahead, and the weighted error in
+dB per semitone. This measures the [chosen acoustic response](voice-lab-notebook.md#22-december--what-moves-with-the-note).
+A different target may suit a different singer.
 
 #### Shape the last consonant
 

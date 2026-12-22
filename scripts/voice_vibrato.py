@@ -1,16 +1,15 @@
 """Apply a reflex-driven pitch gesture to one voiced physical note."""
 
+from dataclasses import dataclass
 from numbers import Integral, Real
 
 import numpy as np
 import parselmouth
 from scipy.ndimage import gaussian_filter1d as smooth
 
-from voice_inversion import PITCH, ease, level, singing_melody
+from voice_inversion import ADDUCTION, PITCH, PRESSURE, ease, level, singing_melody
 from voice_motion import HOP, MAXIMUM, MINIMUM, NAMES, RATE, RESPONSE, Renderer, _poses
 
-_PRESSURE = NAMES.index("pressure_pa")
-_ADDUCTION = NAMES.index("adduction_fraction")
 _RELEASE = NAMES.index("release_bool")
 _RAMP = .115 * RATE
 _TREND_HOPS = 13.
@@ -56,7 +55,7 @@ def _voice(wave, rows, positions):
     fragment = wave[first:last]
     samples = clock - first
     tracked = _locked_pitch(fragment, samples / RATE, rows[positions, PITCH]) & (level(fragment, samples) > -55.)
-    driven = ((rows[positions, _PRESSURE] >= 140.) & (rows[positions, _ADDUCTION] >= .48)
+    driven = ((rows[positions, PRESSURE] >= 140.) & (rows[positions, ADDUCTION] >= .48)
               & (rows[positions, _RELEASE] == 0.))
     return tracked, driven
 
@@ -66,15 +65,41 @@ def _run_lengths(active):
     return edges[:, 1] - edges[:, 0]
 
 
+def _preserved(before, after):
+    """Limit both total lost voicing and the longest new gap at 5 ms spacing."""
+    lost = before & ~after
+    return (np.count_nonzero(lost) <= max(2., .03 * len(lost))
+            and np.max(_run_lengths(lost), initial=0) <= 3)
+
+
+@dataclass(frozen=True)
+class PitchGesture:
+    """Keep the matching straight note for measuring the motor's contribution."""
+
+    controls: np.ndarray
+    wave: np.ndarray
+    changed: tuple[int, int]
+    straight: np.ndarray
+
+
 def vibrato(renderer: Renderer, controls: np.ndarray, start: float, end: float, cents: float, *,
             rate: float = 5.4, variation: float = .18, seed: int = 722, lead: float = .22
             ) -> tuple[np.ndarray, np.ndarray, tuple[int, int]]:
     """Return the edited motion, native replay, and inclusive changed-row bounds.
 
+    A true no-op returns the original replay with row bounds ``(-1, -1)``.
+    """
+    edit = pitch_gesture(renderer, controls, start, end, cents, rate=rate, variation=variation, seed=seed, lead=lead)
+    return edit.controls, edit.wave, edit.changed
+
+
+def pitch_gesture(renderer: Renderer, controls: np.ndarray, start: float, end: float, cents: float, *,
+                  rate: float = 5.4, variation: float = .18, seed: int = 722, lead: float = .22) -> PitchGesture:
+    """Play one note and retain its pitch contour with the reflex turned off.
+
     Start and end are seconds on the motion's 5 ms clock. The selected note
     retains its slow log-pitch trend under two 115 ms smooth fades. A zero
-    depth omits the motor and attenuates existing vibrato. A true no-op
-    returns the original replay with row bounds ``(-1, -1)``.
+    depth omits the motor and attenuates existing vibrato.
     """
     duration = renderer.samples / RATE
     start = _number(start, 0., duration, "vibrato start in seconds") * RATE
@@ -117,6 +142,9 @@ def vibrato(renderer: Renderer, controls: np.ndarray, start: float, end: float, 
     if np.max(abs(np.diff(contour)), initial=0.) > 75.:
         raise ValueError("the vibrato span crosses a rapid pitch change. Select one note")
     trend = smooth(contour, _TREND_HOPS, mode="nearest")
+    envelope = ease(clock[positions], attack, attack + _RAMP) * (1. - ease(clock[positions], release - _RAMP, release))
+    straight = original.copy()
+    straight[positions, PITCH] = pitch * np.exp2(envelope * (trend - contour) / 1200.)
     if cents:
         motor_time = (clock[positions] - start) / HOP + lead * RATE / HOP
         count = int(np.ceil(motor_time[-1])) + 1
@@ -124,7 +152,6 @@ def vibrato(renderer: Renderer, controls: np.ndarray, start: float, end: float, 
         if motor.shape != (count,) or motor.dtype != np.dtype("<f4") or not np.isfinite(motor).all():
             raise RuntimeError("voice_mirror returned an invalid reflex excursion")
         trend += cents * np.interp(motor_time, np.arange(count), motor)
-    envelope = ease(clock[positions], attack, attack + _RAMP) * (1. - ease(clock[positions], release - _RAMP, release))
     offset = envelope * (trend - contour)
     lowest, highest = 1200. * np.log2([MINIMUM[PITCH], MAXIMUM[PITCH]], dtype=float)
     if np.any((contour + offset < lowest - 1.e-8) | (contour + offset > highest + 1.e-8)):
@@ -134,7 +161,7 @@ def vibrato(renderer: Renderer, controls: np.ndarray, start: float, end: float, 
     result[positions, PITCH] = pitch * np.exp2(offset / 1200.)
     changed = np.flatnonzero(result[:, PITCH] != original[:, PITCH])
     if not len(changed):
-        return result, baseline, (-1, -1)
+        return PitchGesture(result, baseline, (-1, -1), straight)
 
     wave = renderer.render(result)
     first_sample = max(0, changed[0] * HOP - RESPONSE)
@@ -142,8 +169,6 @@ def vibrato(renderer: Renderer, controls: np.ndarray, start: float, end: float, 
     if np.max(abs(wave[first_sample:last_sample])) >= 1.:
         raise ValueError("vibrato produces a full-scale peak. Lower the note's gain")
     stable, _ = _voice(wave, result, positions)
-    lost = good[active] & ~stable
-    if (np.count_nonzero(lost) > max(2, .03 * len(positions))
-            or np.max(_run_lengths(lost), initial=0) > 3):
+    if not _preserved(good[active], stable):
         raise ValueError("vibrato destabilizes the voiced note. Reduce its depth or select a steadier span")
-    return result, wave, (int(changed[0]), int(changed[-1]))
+    return PitchGesture(result, wave, (int(changed[0]), int(changed[-1])), straight)

@@ -373,11 +373,22 @@ class PitchShapeTests(unittest.TestCase):
             return np.column_stack((shifted, medial)), {"status": "assisted"}
 
         def vibrato(renderer, rows, start, end, cents, **motor):
+            from voice_vibrato import PitchGesture
+
             order.append("vibrato")
             self.assertEqual(rows.shape[1], 41)
             rows = rows.copy()
             rows[7, 25] += 2.
-            return rows, renderer.render(rows), (7, 7)
+            return PitchGesture(rows, renderer.render(rows), (7, 7), rows.copy())
+
+        def support(renderer, original, rows, wave, *args, **kwargs):
+            order.append("support")
+            self.assertEqual(kwargs["strength"], .76)
+            self.assertEqual(kwargs["rate"], 5.4)
+            self.assertAlmostEqual(rows[7, 25] - original[7, 25], 2.)
+            rows = rows.copy()
+            rows[7, 23] += 5.
+            return rows, renderer.render(rows), {"status": "applied"}
 
         def nasal(renderer, rows, phoneme, onset):
             order.append("terminal_nasal")
@@ -386,11 +397,14 @@ class PitchShapeTests(unittest.TestCase):
 
         destination = self.folder / "combined"
         with (patch("voice_pitch_edit.retarget_pitch", side_effect=retarget),
-              patch("voice_vibrato.vibrato", side_effect=vibrato),
+              patch("voice_vibrato.pitch_gesture", side_effect=vibrato),
+              patch("voice_vibrato_support.support_vibrato", side_effect=support),
               patch("voice_nasal.terminal_nasal", side_effect=nasal)):
             report = self.run_shape(destination, "--terminal-nasal", "n", ".15", "--retarget",
-                                    "--vibrato", ".03", ".16", "20", "--curve", str(self.curve), "--transpose", "4")
-        self.assertEqual(order, ["retarget", "vibrato", "terminal_nasal"])
+                                    "--vibrato", ".03", ".16", "20", "--curve", str(self.curve), "--transpose", "4",
+                                    "--vibrato-support", ".76")
+        self.assertEqual(order, ["retarget", "vibrato", "support", "terminal_nasal"])
+        self.assertEqual(report["vibrato"][0]["support"], {"status": "applied"})
         self.assertEqual(report["pitch_retarget"], {"status": "assisted"})
         edited, _, body = read_motion(destination / "motion.tsv")
         self.assertEqual((edited.shape[1], body), (41, self.profile))
@@ -398,7 +412,8 @@ class PitchShapeTests(unittest.TestCase):
     def test_invalid_or_inactive_edit_leaves_the_destination_unpublished(self):
         self.source()
         destination = self.folder / "missing-parent" / "shape"
-        for options in ((), ("--transpose", "0"), ("--transpose", "25"), ("--transpose", "nan"), ("--retarget",)):
+        for options in ((), ("--transpose", "0"), ("--transpose", "25"), ("--transpose", "nan"), ("--retarget",),
+                        ("--vibrato-support", ".5", "--transpose", "4")):
             with self.subTest(options=options), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 self.run_shape(destination, *options)
             self.assertFalse(destination.parent.exists())

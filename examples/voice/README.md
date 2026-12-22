@@ -127,6 +127,12 @@ movements and plays on the generic physical instrument.
 Listen to [“Far beyond the sea”](imitation/sea.wav) and try
 [changing the fold shape during the held vowel](../../docs/voice-physics.md#change-the-shape-of-the-vocal-folds).
 
+Compare the same phrase up a fifth with [pitch alone](imitation/sea-fifth.wav)
+and [coordinated vibrato](imitation/sea-supported.wav). The
+[editor](../../docs/voice-physics.md#let-breath-and-posture-follow-the-pitch)
+varies breath, fold posture and the mouth while keeping the pitch
+commands and gains identical across the pair.
+
 ### Give the singer a vowel
 
 In [Window](window.lace), change `voice: Willow` to `voice: Sienna`.
