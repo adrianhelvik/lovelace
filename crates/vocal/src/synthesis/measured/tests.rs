@@ -2,7 +2,7 @@ use lovelace_voice::{Voice as Singer, HOP};
 
 use super::{prepare, render, tune::Tune};
 use crate::midi_to_hz;
-use crate::synthesis::{ipa, Length, Score, Segment, Syllable, Voice, SAMPLE_RATE};
+use crate::synthesis::{ipa, Curve, Length, Score, Segment, Syllable, Voice, SAMPLE_RATE};
 
 const RATE: f32 = SAMPLE_RATE as f32;
 
@@ -304,4 +304,128 @@ fn two_singers_dont_waver_in_step() {
         let alike = alike(&ada, &other);
         assert!(alike < 0.75, "ada and {name}: {alike:.2}");
     }
+}
+
+/// Reported by ear as “a bit flat”. A crescendo in a score was a volume knob.
+#[test]
+fn a_written_crescendo_opens_the_voice() {
+    for (voice, midi) in [("ada", 62.0), ("byron", 50.0)] {
+        let score = |gain: f32| Score {
+            singing: true,
+            segments: vec![Segment::from(Syllable {
+                ipa: "lɑ".into(),
+                length: Some(Length::Total(1.5)),
+                pitch: vec![midi],
+                gain: Curve(vec![(0.0, gain)]),
+                ..Syllable::default()
+            })],
+            voice: Voice {
+                model: voice.into(),
+                vibrato: 0.0,
+                drift: 0.0,
+                support: 0.0,
+                ..Voice::default()
+            },
+            ..Score::default()
+        };
+        // Everything, and what is left of it above 2 kHz.
+        let bands = |gain: f32| {
+            let score = score(gain);
+            let phones = ipa::parse(&score).expect("a pronunciation");
+            let audio = render(&score, &phones).expect("a performance");
+            let middle = &audio[14_400..24_000];
+            let mut high = middle.to_vec();
+            for _ in 0..3 {
+                let (mut x1, mut y1) = (0.0, 0.0);
+                let pole = (-std::f32::consts::TAU * 2000.0 / RATE).exp();
+                for x in &mut high {
+                    let y = pole * (y1 + *x - x1);
+                    (x1, y1) = (*x, y);
+                    *x = y;
+                }
+            }
+            (20.0 * rms(middle).log10(), 20.0 * rms(&high).log10())
+        };
+        let ((soft, soft_top), (loud, loud_top)) = (bands(-8.0), bands(4.0));
+        let (whole, top) = (loud - soft, loud_top - soft_top);
+        assert!((whole - 12.0).abs() < 1.5, "{voice} grows by {whole:.1} dB, not 12");
+        assert!(top > whole + 3.0, "{voice}: the top grows by {top:.1} of {whole:.1} dB");
+    }
+}
+
+/// A direction changes the singer and not the song.
+#[test]
+fn a_direction_leaves_the_note_alone() {
+    for name in Singer::NAMES {
+        let hz = midi_to_hz(60.0);
+        let (soft, loud) = (
+            sung(name, "[softly] ɑ", 60.0, 1.2),
+            sung(name, "[loudly] ɑ", 60.0, 1.2),
+        );
+        assert_eq!(soft.len(), loud.len(), "{name}");
+        let middle = 7200..19_200;
+        for audio in [&soft, &loud] {
+            let cents = 1200.0 * (pitch(&audio[middle.clone()], 200.0, 340.0) / hz).log2();
+            assert!(cents.abs() < 15.0, "{name} is {cents:.0} cents away");
+        }
+        let growth = 20.0 * (rms(&loud[middle.clone()]) / rms(&soft[middle])).log10();
+        assert!((7.0..15.0).contains(&growth), "{name} grows by {growth:.1} dB");
+    }
+}
+
+#[test]
+fn a_voice_that_cannot_act_says_so() {
+    let score = Score {
+        segments: vec![Segment::from(Syllable {
+            ipa: "[softly] jˈɛs".into(),
+            ..Syllable::default()
+        })],
+        ..Score::default()
+    };
+    let why = crate::synthesis::render(&score).expect_err("a direction needs a measured voice");
+    assert!(why.contains("ada"), "{why}");
+}
+
+/// Reported by ear: the two voices of a duet sound “like one organ”. They
+/// changed notes in the same sample.
+#[test]
+fn two_singers_never_change_notes_together() {
+    let line = |octave: f32| Score {
+        singing: true,
+        segments: [("ɹˈeɪn", 60.0), ("kˈʌmz", 62.0), ("dˈaʊn", 64.0), ("nˈaʊ", 60.0)]
+            .map(|(ipa, midi)| {
+                Segment::from(Syllable {
+                    ipa: ipa.into(),
+                    length: Some(Length::Notes(vec![0.8, 0.7])),
+                    pitch: vec![midi - octave, midi + 2.0 - octave],
+                    ..Syllable::default()
+                })
+            })
+            .into(),
+        voice: Voice {
+            model: if octave > 0.0 { "byron" } else { "ada" }.into(),
+            ..Voice::default()
+        },
+        ..Score::default()
+    };
+    let changes = |score: &Score| -> (Vec<f32>, usize) {
+        let phones = ipa::parse(score).expect("a pronunciation");
+        let (plan, ..) = prepare(score, &phones).expect("a plan");
+        let rows = &plan.performance.timing.rows;
+        let notes = rows.iter().flat_map(|row| row.notes.iter().copied());
+        (notes.map(|at| at as f32 / RATE).skip(1).collect(), plan.samples)
+    };
+    let (ada, byron) = (changes(&line(0.0)), changes(&line(12.0)));
+    assert_eq!(ada.1, byron.1, "they still finish together");
+    let gaps: Vec<f32> = ada.0.iter().zip(&byron.0).map(|(a, b)| (a - b).abs()).collect();
+    let mean = gaps.iter().sum::<f32>() / gaps.len() as f32;
+    assert!((0.008..0.04).contains(&mean), "{:.0} ms apart: {gaps:?}", 1000.0 * mean);
+    // Nobody drifts away from the beat.
+    for (i, at) in ada.0.iter().enumerate() {
+        let beat = [0.8, 1.5, 2.3, 3.0, 3.8, 4.5, 5.3][i];
+        assert!((at - beat).abs() < 0.046, "change {i} at {at:.3}, beat {beat}");
+    }
+    let mut strict = line(0.0);
+    strict.voice.drift = 0.0;
+    assert!((changes(&strict).0[2] - 2.3).abs() < 0.001, "drift 0 is exact");
 }

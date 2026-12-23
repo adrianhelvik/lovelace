@@ -371,6 +371,7 @@ mod tests;
 
 /// Ordinary English in the phonetic alphabet, ready for [`Syllable::ipa`].
 pub use lovelace_voice::transcribe;
+use lovelace_voice::Mood;
 pub use landmarks::{Landmarks, Performance, RowTimes};
 pub use motion::{
     articulation_guide, articulation_samples, physical_score_guide,
@@ -396,9 +397,19 @@ pub fn inspect(score: &Score) -> Result<Performance, String> {
     Ok(plan(score)?.performance)
 }
 
-fn plan(score: &Score) -> Result<Plan, String> {
+/// The sounds of a score, for a voice that can perform them.
+fn read(score: &Score) -> Result<Vec<ipa::Phone<'_>>, String> {
     validate::score(score)?;
     let phones = ipa::parse(score)?;
+    let directed = phones.iter().any(|phone| phone.mood != Mood::default());
+    if directed && !measured::supports(&score.voice.model) {
+        return Err("has a direction like [softly]. It needs model: \"ada\" or \"byron\".".into());
+    }
+    Ok(phones)
+}
+
+fn plan(score: &Score) -> Result<Plan, String> {
+    let phones = read(score)?;
     if score.voice.self_contained() {
         Plan::new(score, &phones, None)
     } else if measured::supports(&score.voice.model) {
@@ -411,8 +422,7 @@ fn plan(score: &Score) -> Result<Plan, String> {
 /// Synthesize one mono phrase at [`SAMPLE_RATE`]. A score is self contained
 /// unless its voice explicitly names a model from the local voice pack.
 pub fn render(score: &Score) -> Result<Vec<f32>, String> {
-    validate::score(score)?;
-    let phones = ipa::parse(score)?;
+    let phones = read(score)?;
     let output = if score.voice.self_contained() {
         let plan = Plan::new(score, &phones, None)?;
         let mut audio = tract::render(&plan, &score.voice);

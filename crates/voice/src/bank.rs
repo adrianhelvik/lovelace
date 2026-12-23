@@ -110,6 +110,9 @@ pub struct Bank {
     air: Vec<i8>,
     pitch: Vec<i16>,
     voiced: Vec<bool>,
+    /// How much accented vowels differ in level, in dB. An even reader has a
+    /// low number.
+    pub evenness: f32,
 }
 
 /// What follows a sound and colours all of it.
@@ -325,12 +328,29 @@ impl Bank {
             air: Vec::with_capacity(frames * AIR),
             pitch: Vec::with_capacity(frames),
             voiced,
+            evenness: 1.0,
             takes,
         };
         bank.frames(&codes, payload)?;
         bank.index();
         bank.usual = bank.learn_usual();
+        bank.evenness = bank.vary();
         Some(bank)
+    }
+
+    fn vary(&self) -> f32 {
+        let accented = |t: &&Take| t.stress == 1 && t.voiced && !t.function;
+        let levels: Vec<f32> = self
+            .takes
+            .iter()
+            .filter(accented)
+            .step_by(4)
+            .map(|t| self.at(t.anchor as f32, t.start, t.start + t.frames).power())
+            .collect();
+        let count = levels.len().max(1) as f32;
+        let middle = levels.iter().sum::<f32>() / count;
+        let spread = levels.iter().map(|x| (x - middle).powi(2)).sum::<f32>() / count;
+        spread.sqrt().max(1.0)
     }
 
     fn learn_usual(&self) -> HashMap<(u8, Beside), Usual> {
@@ -589,6 +609,13 @@ pub struct Shape {
     pub voiced: bool,
     /// How exactly the folds repeat, from 0 for a talker to 1 for a singer.
     pub poise: f32,
+    /// Extra push from the lungs behind a high accent in speech, in dB. See
+    /// [`Colour::force`](crate::Colour::force).
+    pub push: f32,
+    /// What the speaker's [`Mood`](crate::Mood) adds to the controls of the
+    /// same names, in song as well.
+    pub force: f32,
+    pub breath: f32,
 }
 
 impl Shape {
@@ -622,6 +649,9 @@ impl Shape {
         }
         out.pitch += amount * (other.pitch - out.pitch);
         out.poise += amount * (other.poise - out.poise);
+        out.push += amount * (other.push - out.push);
+        out.force += amount * (other.force - out.force);
+        out.breath += amount * (other.breath - out.breath);
         if amount >= 0.5 {
             out.voiced = other.voiced;
         }
@@ -637,6 +667,9 @@ impl Default for Shape {
             pitch: 0.0,
             voiced: false,
             poise: 0.0,
+            push: 0.0,
+            force: 0.0,
+            breath: 0.0,
         }
     }
 }

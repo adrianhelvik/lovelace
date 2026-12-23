@@ -99,6 +99,126 @@ fn the_folds_change_the_balance_of_harmonics() {
     assert!(slack < plain - 3.0, "slack {slack}, plain {plain}");
 }
 
+/// Reported by ear as “a bit flat”. A louder note was the same note turned up.
+/// Twenty singers and 28 actors open the voice, and the singers do it more.
+#[test]
+fn a_harder_push_opens_the_voice() {
+    let cases = [130.0, 261.0, 392.0]
+        .into_iter()
+        .flat_map(|hz| [(hz, 1.0, 0.8, 1.4), (hz, 0.0, 0.95, 1.2)]);
+    for (hz, song, dull, bright) in cases {
+        let pushed = |force| hold(hz, Colour { force, song, ..Colour::default() });
+        let whole = |audio: &[f32]| {
+            10.0 * (audio.iter().map(|x| x * x).sum::<f32>() / audio.len() as f32).log10()
+        };
+        let high = (2600.0_f32 / hz).round() * hz;
+        let (soft, loud) = (pushed(-6.0), pushed(6.0));
+        let gain = whole(&loud) - whole(&soft);
+        let first = power(&loud, hz) - power(&soft, hz);
+        let third = power(&loud, high) - power(&soft, high);
+        assert!((gain - 12.0).abs() < 1.5, "{hz} Hz grows by {gain:.1} dB, not 12");
+        assert!(first < dull * gain, "{hz} Hz: the first harmonic grows by {first:.1}");
+        assert!(third > bright * gain, "{hz} Hz: the ring grows by {third:.1}");
+    }
+}
+
+/// Every note used to swell in the middle, and all of them alike.
+#[test]
+fn a_note_is_struck_and_let_go() {
+    let force = |habit: f32, since: f32, length: f32| {
+        Effort::at(Moment {
+            since,
+            left: Some(length - since),
+            fresh: false,
+            last: false,
+            habit,
+            arc: 0.0,
+        })
+        .force
+    };
+    for length in [0.3, 0.6, 1.0, 2.5] {
+        let fall = |habit| force(habit, 0.05, length) - force(habit, 0.9 * length, length);
+        assert!((1.5..4.5).contains(&fall(0.0)), "falls {:.1} in {length} s", fall(0.0));
+        assert!(fall(-0.8) > fall(0.8) + 2.0, "every note has the same shape");
+    }
+}
+
+/// Most notes ended before the vibrato got there, so they stood still.
+#[test]
+fn vibrato_arrives_while_the_note_is_young() {
+    for habit in [-1.0, 0.0, 1.0] {
+        let effort = Effort::at(Moment {
+            since: 0.25,
+            left: Some(0.5),
+            fresh: true,
+            last: false,
+            habit,
+            arc: 0.0,
+        });
+        assert!(effort.vibrato > 0.6, "{:.2} of it after 250 ms", effort.vibrato);
+    }
+}
+
+/// Averages had shortened the long vowels and lengthened the short ones. The
+/// speakers score 70 and 66 on this, the normalized pairwise variability of
+/// their vowels, and Ada and Byron 61 and 58.
+#[test]
+fn a_sentence_keeps_its_beat() {
+    for name in Voice::NAMES {
+        let voice = Voice::named(name).expect("a voice");
+        let vowels = "aa ae ah ao aw ax ay eh er ey ih iy ow oy uh uw";
+        let vowels: Vec<u8> = vowels.split(' ').filter_map(|v| voice.sound(v)).collect();
+        let texts = [
+            "Then came my boy code.",
+            "And as we hurried up town, Joe Goose explained.",
+            "The scents of strange vegetation blew off the tropic land.",
+            "The life there was healthful and athletic, but too juvenile.",
+            "She had a warm coat, but the wind went straight through it.",
+            "It was the first time in years that the whole family came.",
+        ];
+        let mut steps = Vec::new();
+        for text in texts {
+            let (sounds, slots, _) = read_aloud(voice, text);
+            let lengths: Vec<f32> = sounds
+                .iter()
+                .zip(&slots)
+                .filter(|(sound, _)| vowels.contains(&sound.symbol))
+                .map(|(_, slot)| (slot.end - slot.start) as f32)
+                .collect();
+            steps.extend(lengths.windows(2).map(|w| 200.0 * (w[0] - w[1]).abs() / (w[0] + w[1])));
+        }
+        let beat = steps.iter().sum::<f32>() / steps.len() as f32;
+        assert!((59.0..85.0).contains(&beat), "{name} beats {beat:.0}");
+    }
+}
+
+/// Reported by ear as “a bit flat”. Readers place the top tenth of their pitch
+/// 4.3 semitones above the middle. The recorded voices did 2.7 and 3.1.
+#[test]
+fn accents_reach_as_high_as_people_take_them() {
+    for name in Voice::NAMES {
+        let voice = Voice::named(name).expect("a voice");
+        let texts = [
+            "The scents of strange vegetation blew off the tropic land.",
+            "She had a warm coat, but the wind went straight through it.",
+            "I never said that he was the one who took the money.",
+            "It was the first time in years that the whole family came.",
+        ];
+        let reach = texts.map(|text| {
+            let mut pitch: Vec<f32> = read_aloud(voice, text)
+                .2
+                .iter()
+                .filter(|shape| shape.voiced)
+                .map(|shape| 12.0 * shape.pitch)
+                .collect();
+            pitch.sort_by(f32::total_cmp);
+            pitch[pitch.len() * 9 / 10] - pitch[pitch.len() / 2]
+        });
+        let mean = reach.iter().sum::<f32>() / reach.len() as f32;
+        assert!((3.4..5.4).contains(&mean), "{name} reaches {mean:.1}: {reach:.1?}");
+    }
+}
+
 #[test]
 fn a_moving_pitch_keeps_the_harmonics_apart() {
     let rate = SAMPLE_RATE as f32;
@@ -223,6 +343,7 @@ fn a_silent_posture_is_silent_and_loud_ones_stay_finite() {
     assert!(audio.iter().all(|x| x.abs() < 1e-4));
     let palette = Palette::default();
     let wild = Colour {
+        force: 24.0,
         size: 0.5,
         jaw: 3.0,
         tongue: -3.0,
@@ -568,7 +689,7 @@ fn questions_climb_and_answers_fall() {
             "Where was she? Did you see her?",
         ] {
             let (climb, fall) = end(text);
-            assert!(climb > 4.0 && fall > -1.5, "{name} “{text}”: {climb:.1} {fall:.1}");
+            assert!(climb > 4.0 && fall > -0.8, "{name} “{text}”: {climb:.1} {fall:.1}");
         }
         for text in [
             "Where is it raining?",
@@ -617,4 +738,196 @@ fn read_aloud(voice: &Voice, text: &str) -> (Vec<Sound>, Vec<Slot>, Vec<Shape>) 
         .collect();
     let shapes = performance.trace(&slots, start);
     (sounds, slots, shapes)
+}
+
+/// Median pitch in semitones, mean push in dB and length in seconds.
+fn state(voice: &Voice, text: &str) -> (f32, f32, f32) {
+    let (_, slots, shapes) = read_aloud(voice, text);
+    let (from, to) = (slots[1].start / HOP, slots[slots.len() - 2].end / HOP);
+    let voiced: Vec<&Shape> = shapes[from..to].iter().filter(|s| s.voiced).collect();
+    let mut pitch: Vec<f32> = voiced.iter().map(|s| 12.0 * s.pitch).collect();
+    pitch.sort_by(f32::total_cmp);
+    let push = voiced.iter().map(|s| s.force + s.push).sum::<f32>() / voiced.len() as f32;
+    (pitch[pitch.len() / 2], push, (to - from) as f32 * 0.005)
+}
+
+/// Reported by ear: “the speaker doesn't seem to change their mind or
+/// emotional state as they speak”. The bounds are around the performances of
+/// 28 actors that most listeners recognised.
+#[test]
+fn a_direction_changes_the_whole_speaker() {
+    for name in Voice::NAMES {
+        let voice = Voice::named(name).expect("a voice");
+        let text = "I'm on my way to the meeting.";
+        let plain = state(voice, text);
+        let (louder, higher) = (state(voice, &text.replace('.', "!")), 0.4..1.8);
+        assert!(higher.contains(&(louder.0 - plain.0)), "{name} exclaims {louder:?}, {plain:?}");
+        assert!((0.8..3.0).contains(&(louder.1 - plain.1)), "{name}: {louder:?}, {plain:?}");
+        for (direction, pitch, push, length) in [
+            ("angry", 5.0..8.0, 10.0..16.0, 0.76..0.88),
+            ("happy", 4.0..7.0, 6.0..11.0, 0.85..0.95),
+            ("afraid", 5.0..8.0, 5.0..10.0, 0.9..1.0),
+            ("sad", -1.0..1.0, -6.5..-3.0, 1.04..1.15),
+        ] {
+            let felt = state(voice, &format!("[{direction}] {text}"));
+            let (up, louder, longer) = (felt.0 - plain.0, felt.1 - plain.1, felt.2 / plain.2);
+            assert!(pitch.contains(&up), "{name}, {direction}: {up:.1} semitones");
+            assert!(push.contains(&louder), "{name}, {direction}: {louder:.1} dB");
+            assert!(length.contains(&longer), "{name}, {direction}: {longer:.2} times as long");
+        }
+    }
+}
+
+/// Joy and fear are both high and loud. A blind listener heard neither. The
+/// actors people recognised were wide when happy and narrow when afraid, and
+/// neither fell away like a plain reading.
+#[test]
+fn joy_is_wide_and_fear_is_narrow() {
+    for name in Voice::NAMES {
+        let voice = Voice::named(name).expect("a voice");
+        let text = "Maybe tomorrow it will be cold.";
+        let melody = |direction: &str| {
+            let text = format!("[{direction}] {text}");
+            let shapes = read_aloud(voice, &text).2;
+            let voiced = shapes.iter().filter(|s| s.voiced);
+            let pitch: Vec<f32> = voiced.map(|s| 12.0 * s.pitch).collect();
+            let mut sorted = pitch.clone();
+            sorted.sort_by(f32::total_cmp);
+            let at = |share: f32| sorted[(share * (sorted.len() - 1) as f32) as usize];
+            // Semitones along the straight line through all but the last fall.
+            let body = &pitch[..pitch.len() * 7 / 8];
+            let center = 0.5 * (body.len() - 1) as f32;
+            let mean = body.iter().sum::<f32>() / body.len() as f32;
+            let away = |i: usize| i as f32 - center;
+            let tilt: f32 = body.iter().enumerate().map(|(i, x)| away(i) * (x - mean)).sum();
+            let spread: f32 = (0..body.len()).map(|i| away(i).powi(2)).sum();
+            (at(0.9) - at(0.1), tilt / spread * body.len() as f32)
+        };
+        let (plain, happy, afraid) = (melody("plainly"), melody("happy"), melody("afraid"));
+        assert!(happy.0 > 1.5 * afraid.0, "{name}: {:.1} and {:.1}", happy.0, afraid.0);
+        for (feeling, climb) in [("happy", happy.1), ("afraid", afraid.1)] {
+            assert!(climb > plain.1 + 1.5, "{name}, {feeling}: {climb:.1}, plain {:.1}", plain.1);
+        }
+    }
+}
+
+/// Reported by ear: “it almost sounds like somebody switching acting
+/// directions between sentences”.
+#[test]
+fn a_mood_fades_into_the_next_sentence() {
+    for name in Voice::NAMES {
+        let voice = Voice::named(name).expect("a voice");
+        let text = "[angry] Did you even try to call? [plainly] It doesn't matter to me now.";
+        let (sounds, slots, shapes) = read_aloud(voice, text);
+        let turn = sounds.iter().position(|s| s.punctuation == Some('?')).expect("a question");
+        let start = slots[turn + 2].start / HOP;
+        let force = |seconds: f32| shapes[start + (seconds / 0.005) as usize].force;
+        assert!((2.5..7.0).contains(&force(0.2)), "{name}: {:.1} dB of anger", force(0.2));
+        assert!(force(1.2) < 0.4 * force(0.2), "{name} stays angry, {:.1} dB", force(1.2));
+    }
+}
+
+#[test]
+fn a_direction_lasts_until_the_next_one() {
+    let ada = Voice::named("ada").expect("a voice");
+    let moods = |text: &str| -> Vec<f32> {
+        let mut forces: Vec<f32> = ada.read_text(text).iter().map(|s| s.mood.force).collect();
+        forces.dedup();
+        forces
+    };
+    let force = |name: &str| Mood::read(name).expect("a direction").force;
+    assert_eq!(
+        moods("Well. [softly] Come in, sit down. [very angry] Now! [plainly] Thank you."),
+        [0.0, force("softly"), force("very angry"), 0.0],
+    );
+    // A written pronunciation keeps it.
+    let written = crate::transcribe("[a little sad] Come in.");
+    assert_eq!(written, "[a little sad] kˈʌm ɪn.");
+}
+
+/// Leaning on a word used to give it a peak of its own. The words after it
+/// carried on as if nothing had been said.
+#[test]
+fn a_speaker_lets_go_after_the_word_they_lean_on() {
+    for name in Voice::NAMES {
+        let voice = Voice::named(name).expect("a voice");
+        let part = |text: &str, words: std::ops::Range<usize>| {
+            let (sounds, slots, shapes) = read_aloud(voice, text);
+            let inside = |s: &Sound| words.contains(&s.word) && s.symbol != sounds[0].symbol;
+            let frames = sounds
+                .iter()
+                .zip(&slots)
+                .filter(|(sound, _)| inside(sound))
+                .flat_map(|(_, slot)| slot.start / HOP..slot.end / HOP)
+                .filter(|&i| shapes[i].voiced);
+            let (mut pitch, mut push, mut count) = (0.0, 0.0, 0.0);
+            for i in frames {
+                pitch += 12.0 * shapes[i].pitch;
+                push += shapes[i].push;
+                count += 1.0;
+            }
+            (pitch / count, push / count)
+        };
+        let (plain, led) = (
+            "My mother wanted the money for Diana.",
+            "My *mother* wanted the money for Diana.",
+        );
+        let (before, on) = (part(plain, 2..3), part(led, 2..3));
+        assert!(on.0 > before.0 + 1.5, "{name} raises the word by {:.1}", on.0 - before.0);
+        assert!(on.1 > before.1 + 2.5, "{name} pushes it by {:.1} dB", on.1 - before.1);
+        let (before, after) = (part(plain, 4..8), part(led, 4..8));
+        assert!(after.0 < before.0 - 0.5, "{name}: {:.1} semitones", after.0 - before.0);
+        assert!(after.1 < before.1 - 1.0, "{name}: {:.1} dB", after.1 - before.1);
+    }
+}
+
+/// The page sends its lines to the audio thread as numbers.
+#[test]
+fn a_line_arrives_as_it_was_sent() {
+    let ada = Voice::named("ada").expect("a voice");
+    let sent = live::Line::new(ada, &ada.read_text("[breathy, loud] I *never* said that."));
+    let got = live::Line::from_floats(&sent.to_floats()).expect("a line");
+    let state = |line: &live::Line| -> Vec<[f32; 4]> {
+        let shapes = line.spoken.shapes.iter();
+        shapes.map(|s| [s.pitch, s.push, s.force, s.breath]).collect()
+    };
+    assert!(state(&sent).iter().any(|s| s[1] > 2.0 && s[2] > 4.0 && s[3] > 0.2));
+    assert_eq!(state(&sent), state(&got));
+}
+
+/// Reported by ear: “the bridge” had an “awkward, slightly broken onset”. The
+/// voice stopped in the B. Between two voiced sounds the median B, D and G of
+/// both speakers is voiced all the way, and lasts 40 to 75 ms.
+#[test]
+fn a_voiced_stop_keeps_humming_between_vowels() {
+    for name in Voice::NAMES {
+        let voice = Voice::named(name).expect("a voice");
+        let texts = [
+            "The bridge was closed, and there was nobody on the road.",
+            "I never said that he was the one who took the body.",
+            "They began to dig in the garden behind a big old building.",
+            "Maybe it will be a better day to go.",
+            "He had a rubber band around the baby's ladder.",
+        ];
+        let (mut shares, mut lengths) = (Vec::new(), Vec::new());
+        for text in texts {
+            let (sounds, slots, shapes) = read_aloud(voice, text);
+            let kind = |i: usize| context::class(voice.names(&sounds[i..=i]).next().unwrap());
+            for i in 1..sounds.len() - 1 {
+                let stop = kind(i) == context::Class::VoicedStop;
+                if stop && kind(i - 1).sonorant() && kind(i + 1).sonorant() {
+                    let frames = slots[i].start / HOP..slots[i].end / HOP;
+                    let voiced = frames.clone().filter(|&k| shapes[k].voiced).count();
+                    shares.push(voiced as f32 / frames.len() as f32);
+                    lengths.push(5.0 * frames.len() as f32);
+                }
+            }
+        }
+        shares.sort_by(f32::total_cmp);
+        lengths.sort_by(f32::total_cmp);
+        let quarter = shares[shares.len() / 4];
+        assert!(quarter > 0.9, "{name}: a quarter of them hums for {quarter:.2} or less");
+        let long = lengths[lengths.len() * 9 / 10];
+        assert!(long <= 110.0, "{name}: one in ten lasts {long} ms or more");
+    }
 }

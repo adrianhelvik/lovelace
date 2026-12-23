@@ -99,14 +99,33 @@ Wilkins, Prem Seetharaman, Alison Wahl and Bryan Pardo, which is licensed
 under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The code
 holds medians over 10 to 20 singers: the breath noise of a held vowel, small
 drifts of pitch, vibrato, the timing of a step between notes, the opening of
-the mouth and the loudness of high notes. No recording or singer from it is
-included.
+the mouth and how the spectrum opens in a louder note. No recording or
+singer from it is included.
 
-## Questions and short answers
+The strength of a note over its length and of the notes in a phrase comes
+from our measurements of 40 excerpts in
+[Vocadito](https://zenodo.org/records/5578807) by Rachel Bittner and others,
+which is licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The code holds a
+few medians. No recording or singer from it is included.
 
-How a question climbs, how a short answer falls and how long a word on its
-own lasts come from our measurements of 642 sentences in
-[LibriTTS](https://www.openslr.org/60/) by Heiga Zen and others, which is
+## Melody of speech
+
+How high an accent goes, what an exclamation mark does, how a question
+climbs, how a short answer falls and how long a word on its own lasts come
+from our measurements of 950 sentences in [LibriTTS](https://www.openslr.org/60/) by Heiga Zen and others, which is
 licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It
 is made from [LibriVox](https://librivox.org) audiobooks. The code holds a
 few medians. No recording or reader from it is included.
+
+## Feelings
+
+How anger, joy, fear, sadness and disgust change a voice comes from our
+measurements of 2,277 clips by 28 actors in
+[CREMA-D](https://github.com/CheyneyComputerScience/CREMA-D) by Houwei Cao and
+others. The database is made available under the
+[Open Database License](http://opendatacommons.org/licenses/odbl/1.0/), and
+its contents under the
+[Database Contents License](http://opendatacommons.org/licenses/dbcl/1.0/).
+The code holds five medians for each feeling. No recording or actor from it
+is included.

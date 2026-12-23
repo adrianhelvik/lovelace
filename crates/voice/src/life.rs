@@ -59,13 +59,12 @@ fn stray(t: f32, seed: f32) -> f32 {
 pub struct Life {
     /// Semitones.
     pub pitch: f32,
-    /// dB.
-    pub level: f32,
+    /// See [`Colour::force`].
+    pub force: f32,
     /// Multiplies the depth of a vibrato.
     pub vibrato: f32,
     /// Multiplies its rate.
     pub rate: f32,
-    tension: f32,
     jaw: f32,
     tongue: f32,
 }
@@ -76,33 +75,29 @@ impl Life {
         let effort = wander(seconds, seed);
         Self {
             pitch: amount * (stray(seconds, seed + 11.0) + 0.03 * effort),
-            level: amount * 1.3 * effort,
+            force: amount * 3.0 * effort,
             vibrato: 1.0 + amount * 0.45 * wander(seconds, seed + 23.0),
             rate: 1.0 + amount * 0.16 * wander(1.7 * seconds, seed + 29.0),
-            tension: amount * 0.22 * effort,
             jaw: amount * 0.05 * wander(seconds, seed + 37.0),
             tongue: amount * 0.045 * wander(seconds, seed + 41.0),
         }
     }
 
-    /// Add a vibrato that is `semitones` above the note right now. The folds
-    /// close harder at the top of each cycle, so it is louder and brighter
-    /// there. In 281 notes with vibrato the median singer gained half a dB at
-    /// the fundamental and 2 dB between 1 and 2 kHz for each semitone.
-    /// Tighter folds alone would weaken the fundamental, so the breath rises
-    /// with them.
+    /// Add a vibrato that is `semitones` above the note right now. The push
+    /// comes and goes with it. In 281 notes with vibrato the median singer
+    /// gained half a dB at the fundamental and 2 dB between 1 and 2 kHz for
+    /// each semitone, which is what [`Colour::force`] does.
     pub fn sway(self, semitones: f32) -> Self {
         Self {
             pitch: self.pitch + semitones,
-            level: self.level + 1.6 * semitones,
-            tension: self.tension + 0.05 * semitones,
+            force: self.force + 1.2 * semitones,
             ..self
         }
     }
 
     pub fn touch(&self, colour: &Colour) -> Colour {
         Colour {
-            tension: colour.tension + self.tension,
+            force: colour.force + self.force,
             jaw: colour.jaw + self.jaw,
             tongue: colour.tongue + self.tongue,
             ..*colour

@@ -1205,7 +1205,12 @@ computed at a time, so every curve on the score reaches the sound within
 one cycle. They take their pace and intonation from the speaker. A
 question climbs at the end, unless it begins with a word such as “who” or
 “where”, and a short answer falls. In speech `drift` scales this melody:
-0 is a monotone, 1 is the speaker and 2 is twice as lively. Use
+0 is a monotone, 1 is a lively reader and 2 is twice that. In song it also
+lets each change of note land up to 45 ms from the beat, differently for
+each voice, and 0 is exact. In a phrase
+`gain` is how hard they push. From −12 to 9 dB a louder note is also brighter
+and clearer, as in a person, and a softer one is darker. To turn the
+finished voice up without changing it, use `|> volume()`. Use
 `pitch`, `drift`, `formant`, `breath`, `tension`, `metal`, `density`,
 `twang`, `roughness` and the vibrato fields to change them. They have no
 separate settings for the larynx or anatomy. You can also
@@ -1214,6 +1219,34 @@ separate settings for the larynx or anatomy. You can also
 ```lovelace
 const Ada = { model: "ada", vibrato: 0.35, twang: [0.0 -> 0.4] }
 ```
+
+These two voices also take directions, in square brackets, in `text` and in
+IPA. A direction sets how the speaker feels from there until the next one,
+through as many rows as that takes. Some of the last feeling is left over for
+half a second or so. In song it sets the push and the breath
+and leaves the notes and their lengths alone.
+
+```lovelace
+sample take = speak(
+  text: "[angry] Did you *even* try to call? [softly] It doesn't matter now. [a little sad, slowly] Come in.",
+  voice: Ada,
+)
+```
+
+| Direction | Effect |
+|---|---|
+| `angry`, `happy`, `afraid`, `sad`, `disgusted` | The push, pitch, melody and pace of actors whose feeling most listeners recognised. |
+| `loudly`, `shouting`, `softly`, `gently` | A harder or an easier push, with the pitch that goes with it. |
+| `whispering`, `breathy` | Air. |
+| `slowly`, `quickly`, `flatly` | Only the pace, or only the melody. |
+| `plainly` | Back to an ordinary reading. |
+
+Put `a little`, `rather`, `very` or `extremely` before one to change its
+size, and commas between several. A name it doesn't know is an error.
+
+Stars around a `*word*` lean on it. In IPA that is a double or triple stress
+mark, as in `/nˈˈɛvɚ/`. The speaker lets go of the words after it. Words such
+as “never”, “all” and “four” get a little of this by themselves.
 
 The built-in `model: "tract"` accepts a `vowels` array on the voice.
 Each entry sets `ipa` to one supported monophthong, `formants` to three

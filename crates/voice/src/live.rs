@@ -7,7 +7,7 @@ use crate::bank::{band_hz, BANDS};
 use crate::context::{class, glides, Class};
 use crate::motion::{between, Slot, HOP};
 use crate::{
-    Colour, Ear, Effort, Life, Moment, Palette, Shape, Sound, Throat, Voice, SAMPLE_RATE,
+    Colour, Ear, Effort, Life, Moment, Mood, Palette, Shape, Sound, Throat, Voice, SAMPLE_RATE,
 };
 
 const RATE: f32 = SAMPLE_RATE as f32;
@@ -120,7 +120,7 @@ impl Line {
 fn write(out: &mut Vec<f32>, shape: &Shape) {
     out.extend(shape.spectrum);
     out.extend(shape.air);
-    out.push(shape.pitch);
+    out.extend([shape.pitch, shape.push, shape.force, shape.breath]);
     out.push(f32::from(u8::from(shape.voiced)));
 }
 
@@ -130,6 +130,9 @@ fn read(floats: &mut impl Iterator<Item = f32>) -> Option<Shape> {
         *slot = floats.next()?;
     }
     shape.pitch = floats.next()?;
+    shape.push = floats.next()?;
+    shape.force = floats.next()?;
+    shape.breath = floats.next()?;
     shape.voiced = floats.next()? > 0.5;
     Some(shape)
 }
@@ -142,8 +145,10 @@ impl Track {
             symbol: pause,
             word: usize::MAX,
             stress: -1,
+            lean: 0.0,
             function: false,
             punctuation: None,
+            mood: Mood::default(),
             note: None,
         };
         let mut all = vec![quiet.clone()];
@@ -719,6 +724,7 @@ impl Player {
         };
         let (c, g) = (&mut now.colour, &goal.colour);
         move_to(&mut c.size, g.size);
+        move_to(&mut c.force, g.force);
         move_to(&mut c.jaw, g.jaw);
         move_to(&mut c.tongue, g.tongue);
         move_to(&mut c.lips, g.lips);
@@ -784,6 +790,7 @@ impl Player {
             fresh: self.fresh,
             last: true,
             habit: 0.0,
+            arc: 0.0,
         })
         .climb(12.0 * (self.note - self.register.log2()))
         .scale(self.song);
@@ -800,8 +807,6 @@ impl Player {
         };
         let level = LEVEL
             + self.reached.level
-            + life.level
-            + effort.level
             + 20.0 * self.gate.max(1e-5).log10();
         let hz = pitch.exp2();
         self.palette.mix(&shape, &colour, hz, level)

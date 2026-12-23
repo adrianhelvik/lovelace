@@ -49,15 +49,24 @@ fn rms(audio: &[f32]) -> f32 {
 
 /// Pitch by the best repeat of the wave near `near` Hz.
 fn pitch(audio: &[f32], near: f32) -> f32 {
+    pitch_within(audio, near, 1.3)
+}
+
+/// Speech moves by more than an octave, so ask how far to look.
+fn pitch_within(audio: &[f32], near: f32, reach: f32) -> f32 {
     let lag = |hz: f32| RATE as f32 / hz;
     let score = |lag: usize| {
         let (a, b) = (&audio[..audio.len() - lag], &audio[lag..]);
         let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
         dot / (rms(a) * rms(b) * a.len() as f32)
     };
-    let best = (lag(near * 1.3) as usize..lag(near / 1.3) as usize)
-        .max_by(|&a, &b| score(a).total_cmp(&score(b)))
-        .unwrap();
+    let range = lag(near * reach) as usize..lag(near / reach) as usize;
+    let top = range.clone().map(score).fold(f32::MIN, f32::max);
+    // Two cycles repeat as well as one. The first peak is the pitch.
+    let best = range
+        .clone()
+        .find(|&i| score(i) > 0.93 * top && score(i) >= score(i - 1) && score(i) >= score(i + 1))
+        .unwrap_or(range.start);
     let (l, c, r) = (score(best - 1), score(best), score(best + 1));
     RATE as f32 / (best as f32 + 0.5 * (l - r) / (l - 2.0 * c + r))
 }
@@ -267,7 +276,7 @@ fn a_mirror_copies_speech() {
     let (mut close, mut voiced, mut apart) = (0, 0, Vec::new());
     for (a, b) in said.chunks(1200).zip(copy.chunks(1200)) {
         if rms(a) > 0.04 {
-            let (x, y) = (pitch(a, 190.0), pitch(b, 190.0));
+            let (x, y) = (pitch_within(a, 190.0, 2.0), pitch_within(b, 190.0, 2.0));
             voiced += 1;
             close += usize::from(cents(x, y).abs() < 60.0);
             apart.push(level(a) - level(b));
@@ -315,6 +324,7 @@ fn a_higher_note_takes_more_breath() {
         run(&mut player, 0.6);
         20.0 * rms(&run(&mut player, 0.4)).log10()
     };
-    let octave = -level(262.0) + level(523.0);
+    // No two notes are alike, so compare a few.
+    let octave = (0..4).map(|_| -level(262.0) + level(523.0)).sum::<f32>() / 4.0;
     assert!((4.0..14.0).contains(&octave), "{octave:.1} dB for an octave");
 }

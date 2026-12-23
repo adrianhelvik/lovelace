@@ -20,11 +20,48 @@ const CALM: [(f32, f32); 5] = [
     (9000.0, -5.0),
 ];
 
+/// A harder push from the lungs doesn't turn a voice up, it opens it. The
+/// folds snap shut faster, so the high harmonics grow about twice as much as
+/// the whole and the first one hardly grows at all. This is the gain in dB of
+/// one harmonic for each dB of the whole, fitted to 98 swells from soft to
+/// loud and back by 20 singers (*messa di voce*, VocalSet).
+fn opening(harmonic: f32, hz: f32) -> f32 {
+    const HIGH: [(f32, f32); 5] = [
+        (700.0, 1.51),
+        (1500.0, 1.63),
+        (2600.0, 1.95),
+        (4500.0, 1.66),
+        (9000.0, 1.52),
+    ];
+    let first = 0.61 * (-(harmonic.max(1.0) - 1.0) / 1.2).exp() + 4.37 * (-hz / 108.0).exp();
+    (crate::interpolate(hz, &HIGH) - first).max(0.2)
+}
+
+/// In speech the pitch goes up as well, and the spectrum opens by this share
+/// of what it does on a held note. The same 28 actors behind
+/// [`Mood`](crate::Mood) spoke 12 dB louder in anger, and their harmonics
+/// above 1 kHz were 5 dB louder than that.
+const SPOKEN: f32 = 0.6;
+
+/// A person steps back from the microphone before a shout. This share of the
+/// extra level goes, and the sound of the effort stays.
+const STEP_BACK: f32 = 0.5;
+
+/// The jaw opens with the push. The first resonance goes up by 3.5 Hz for each
+/// dB (Liénard and Di Benedetto, 1999).
+const JAW: f32 = 0.022;
+
+/// The noise between the harmonics grows less than they do, by this much.
+const CLEARER: f32 = 0.55;
+
 /// The live controls of the instrument. The default leaves a voice as it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Colour {
     /// Scale of the resonances. Above one is a shorter throat.
     pub size: f32,
+    /// How hard the lungs push, in dB. Zero is easy speech. Louder is also
+    /// brighter and clearer, and softer is darker with more air.
+    pub force: f32,
     /// Jaw from closed (-1) to open (1). Mostly moves the first resonance.
     pub jaw: f32,
     /// Tongue from back (-1) to front (1). Mostly moves the second.
@@ -51,6 +88,7 @@ impl Default for Colour {
     fn default() -> Self {
         Self {
             size: 1.0,
+            force: 0.0,
             jaw: 0.0,
             tongue: 0.0,
             lips: 0.0,
@@ -113,7 +151,10 @@ impl Palette {
     pub fn mix(&self, shape: &Shape, colour: &Colour, hz: f32, level: f32) -> Posture {
         let c = colour;
         let voiced = shape.voiced && hz > 0.0;
-        let breath = c.breath.clamp(0.0, 1.0);
+        let breath = (c.breath + shape.breath).clamp(0.0, 1.0);
+        // A sung line replaces the melody of speech, and its accents with it.
+        let force = c.force + shape.force + shape.push * (1.0 - c.song.clamp(0.0, 1.0));
+        let openness = SPOKEN + (1.0 - SPOKEN) * c.song.clamp(0.0, 1.0);
         let whisper = ((breath - 0.75) * 4.0).clamp(0.0, 1.0);
         let mut posture = Posture {
             hz: if voiced && whisper < 1.0 { hz } else { 0.0 },
@@ -124,14 +165,17 @@ impl Palette {
         let rd = (MODAL
             * (-0.85 * c.tension - 0.55 * c.metal - 0.5 * (c.density - 0.5) + 0.9 * breath).exp())
         .clamp(PRESSED, BREATHY);
-        posture.rd = rd;
+        // A hard push also sharpens the corner in the pulse.
+        posture.rd = (rd * (-0.04 * force).exp()).clamp(PRESSED, BREATHY);
+        let (mut before, mut after) = (0.0, 0.0);
         for (band, out) in posture.spectrum.iter_mut().enumerate() {
             let f = self.hz[band];
             let mut source = f / c.size.max(0.25);
             // Pull the spectrum from where this resonance used to be.
             let low = bump(f, 550.0, 0.75);
             let middle = bump(f, 1650.0, 0.55);
-            let shift = 0.45 * c.jaw * low + (0.38 * c.tongue - 0.10 * c.jaw) * middle
+            let jaw = c.jaw + JAW * force;
+            let shift = 0.45 * jaw * low + (0.38 * c.tongue - 0.10 * jaw) * middle
                 - c.lips * (0.16 * low + 0.24 * middle + 0.08 * bump(f, 2900.0, 0.5));
             source *= (-shift).exp2();
             let mut value = read(&shape.spectrum, source);
@@ -143,14 +187,30 @@ impl Palette {
             value += ring * bump(f, 3050.0 * c.size.sqrt(), 0.32);
             value += 3.0 * c.metal * bump(f, 1300.0, 0.6) - 2.0 * c.metal * bump(f, 200.0, 0.8);
             value += 6.0 * (c.density - 0.5) * bump(f, 330.0, 1.0);
+            if voiced {
+                let harmonic = f / hz;
+                let share = if harmonic > 0.7 { f + 700.0 } else { 0.0 };
+                before += share * 10.0_f32.powf(value / 10.0);
+                // The hiss of the breath doesn't follow a shout all the way up.
+                let top = 1.0 - (1.0 - openness) * 1.5 * smooth((f - 4000.0) / 3000.0);
+                value += force * (1.0 + openness * top * (opening(harmonic, f) - 1.0));
+                after += share * 10.0_f32.powf(value / 10.0);
+            }
             *out = value + level;
+        }
+        // An actor's anger keeps more of its noise than a singer's crescendo.
+        let tidy = 0.3 + 0.7 * c.song.clamp(0.0, 1.0);
+        // `force` is the change of the whole, whatever the vowel and the note.
+        let rest = if after > 0.0 { 10.0 * (before / after).log10() } else { 0.0 };
+        for out in &mut posture.spectrum {
+            *out += force + rest - STEP_BACK * shape.force.max(0.0);
         }
         for i in 0..AIR {
             let calm = if voiced {
                 // Where noise carries the sound, as in a V or a voiced H,
                 // a singer needs it.
                 let vowel = 1.0 - smooth((shape.air[i] + 9.0) / 6.0);
-                c.song * vowel * crate::interpolate(AIR_HZ[i], &CALM)
+                vowel * (c.song * crate::interpolate(AIR_HZ[i], &CALM) - CLEARER * tidy * force)
             } else {
                 0.0
             };

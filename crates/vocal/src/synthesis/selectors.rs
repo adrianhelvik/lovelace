@@ -86,6 +86,12 @@ pub fn inline_pins(text: &str) -> Result<(String, Vec<(usize, String)>), String>
             .split_once(']')
             .ok_or("missing ] after a phone duration")?;
         let literal = value.trim();
+        // A word is a direction for the speaker, such as [softly].
+        if literal.starts_with(char::is_alphabetic) {
+            clean.push_str(&format!("[{literal}]"));
+            rest = tail;
+            continue;
+        }
         if literal.is_empty() || literal.contains('[') {
             return Err("write one duration such as [60ms] after a sound".into());
         }
@@ -93,7 +99,7 @@ pub fn inline_pins(text: &str) -> Result<(String, Vec<(usize, String)>), String>
         rest = tail;
     }
     clean.push_str(rest);
-    if clean.contains(']') {
+    if clean.matches(']').count() != clean.matches('[').count() {
         return Err("unexpected ] in a pronunciation".into());
     }
     let row = sounds(&clean)?;
@@ -123,6 +129,10 @@ mod tests {
         let (ipa, pins) = inline_pins(" tʰ[94ms]ˈɪl, t͡ʃˈeɪ[0.5beats]n").unwrap();
         assert_eq!(ipa, " tʰˈɪl, t͡ʃˈeɪn");
         assert_eq!(pins, [(0, "94ms".into()), (4, "0.5beats".into())]);
+        // A word in brackets is a direction and no length.
+        let (ipa, pins) = inline_pins("[a little sad] tˈaɪ[94ms]").unwrap();
+        assert_eq!(ipa, "[a little sad] tˈaɪ");
+        assert_eq!(pins, [(1, "94ms".into())]);
         for text in [
             "e[1s]ɪ",
             "t[60ms]ʃ",

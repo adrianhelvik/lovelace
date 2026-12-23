@@ -257,6 +257,11 @@ phrase answer {
 }
 ```
 
+Say how with a direction in square brackets, and lean on a word with stars:
+`"[softly] Did you hear the *rain*?"`. The
+[language reference](../../SPEC.md#speech-and-singing--speak-and-sing) lists
+the directions.
+
 A pronouncing dictionary turns each word into sounds. Write the sounds
 yourself when it picks the wrong ones, or when you want a word to lean
 another way: `"hear" /hˈiɹ/ C4:1beat`. The next section has the alphabet.

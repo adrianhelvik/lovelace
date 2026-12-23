@@ -19,6 +19,7 @@ mod forest;
 mod glottis;
 mod life;
 pub mod live;
+mod mood;
 mod motion;
 mod note;
 #[cfg(test)]
@@ -34,10 +35,11 @@ pub use colour::{Colour, Palette};
 pub use context::Sound;
 pub use ear::{Ear, LAG};
 pub use life::Life;
+pub use mood::Mood;
 pub use motion::{between, Slot, HOP};
 pub use note::{Effort, Moment};
 pub use throat::{Posture, Throat, LATENCY};
-pub use words::transcribe;
+pub use words::{check, transcribe};
 
 use bank::Bank;
 use choose::Choice;
@@ -130,10 +132,12 @@ impl Performance<'_> {
     /// phrase in octaves above the register.
     pub fn trace(&self, slots: &[Slot], samples: usize) -> Vec<Shape> {
         let mut shapes = motion::trace(self.bank, &self.choice, slots, samples);
-        let pitch = motion::intonation(&self.choice, slots, &shapes);
-        for (shape, pitch) in shapes.iter_mut().zip(pitch) {
+        let melody = motion::intonation(&self.choice, slots, &shapes);
+        for (shape, (pitch, push)) in shapes.iter_mut().zip(melody) {
             shape.pitch = pitch;
+            shape.push = push;
         }
+        motion::feel(&self.choice, slots, &mut shapes);
         shapes
     }
 }

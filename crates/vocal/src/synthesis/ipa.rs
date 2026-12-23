@@ -4,6 +4,8 @@
 
 use std::str::Chars;
 
+use lovelace_voice::Mood;
+
 use super::{PhoneEdit, Score, Segment, Syllable};
 
 pub(super) const VOWELS: &str = "iɪɛæɑɒɔʊuʌəɚɜaeoAIOWY";
@@ -44,6 +46,8 @@ pub(super) struct Phone<'a> {
     pub punctuation: Option<char>,
     pub rest: f64,
     pub edit: Option<&'a PhoneEdit>,
+    /// Set by a direction like `[softly]`, until the next one.
+    pub mood: Mood,
 }
 
 impl Phone<'_> {
@@ -66,6 +70,7 @@ impl Phone<'_> {
 
 pub(super) fn parse(score: &Score) -> Result<Vec<Phone<'_>>, String> {
     let mut phones = Vec::new();
+    let mut mood = Mood::default();
     for (block, segment) in score.segments.iter().enumerate() {
         match segment {
             Segment::Rest(seconds) | Segment::Inhale { seconds, .. } => {
@@ -73,7 +78,7 @@ pub(super) fn parse(score: &Score) -> Result<Vec<Phone<'_>>, String> {
             }
             Segment::Syllable(syllable) => {
                 let start = phones.len();
-                read_block(syllable, block, &mut phones)
+                read_block(syllable, block, &mut mood, &mut phones)
                     .map_err(|why| format!("{} {why}", score.location(block)))?;
                 if phones.len() == start {
                     return Err(format!("segment {} needs a sound in ipa", block + 1));
@@ -104,6 +109,7 @@ fn pause(block: usize, rest: f64) -> Phone<'static> {
 fn read_block<'a>(
     syllable: &'a Syllable,
     block: usize,
+    mood: &mut Mood,
     phones: &mut Vec<Phone<'a>>,
 ) -> Result<(), String> {
     let source = syllable.ipa.trim_end();
@@ -115,6 +121,11 @@ fn read_block<'a>(
     while let Some(c) = text.next() {
         let next = text.clone().next();
         match c {
+            // Another mark is extra stress: /ˈˈ/ leans on the word, /ˈˈˈ/ more.
+            'ˈ' if stress >= 1.0 => {
+                stress = f32::min(stress + 0.5, 2.0);
+                continue;
+            }
             'ˈ' | 'ˌ' => {
                 stress = if c == 'ˈ' { 1.0 } else { 0.55 };
                 continue;
@@ -142,6 +153,14 @@ fn read_block<'a>(
                 return Err("needs a vowel or sonorant immediately before a phonation mark".into());
             }
             c if c.is_whitespace() => {
+                word_start = true;
+                continue;
+            }
+            '[' => {
+                let rest = text.as_str();
+                let end = rest.find(']').ok_or("is missing ] after a direction")?;
+                *mood = Mood::read(&rest[..end])?;
+                text = rest[end + 1..].chars();
                 word_start = true;
                 continue;
             }
@@ -182,6 +201,7 @@ fn read_block<'a>(
             } else {
                 0.0
             },
+            mood: *mood,
             ..phone
         });
         if aspirated {
@@ -408,6 +428,45 @@ mod tests {
             assert_eq!(phones[3].edit.unwrap().index, 2);
             assert_eq!(phones[3].punctuation, Some('!'));
         }
+    }
+
+    #[test]
+    fn a_direction_lasts_through_the_rows_after_it() {
+        let mut score = score("aɪ [softly] hˈɪɹ ju.", Vec::new());
+        score.segments.push(
+            Syllable {
+                ipa: "[very angry] nˈoʊ".into(),
+                ..Syllable::default()
+            }
+            .into(),
+        );
+        score.segments.insert(
+            1,
+            Syllable {
+                ipa: "stˈeɪ".into(),
+                ..Syllable::default()
+            }
+            .into(),
+        );
+        let moods: Vec<_> = parse(&score).unwrap().iter().map(|p| (p.symbol, p.mood)).collect();
+        let mood = |name| Mood::read(name).unwrap();
+        let expected = [
+            ("I", Mood::default()),
+            ("hɪɹjustA", mood("softly")),
+            ("nO", mood("very angry")),
+        ];
+        let expected: Vec<_> = expected
+            .into_iter()
+            .flat_map(|(sounds, mood)| sounds.chars().map(move |c| (c, mood)))
+            .collect();
+        assert_eq!(moods, expected);
+    }
+
+    #[test]
+    fn an_unknown_direction_is_named_with_the_known_ones() {
+        let why = parse(&score("[sofly] jˈɛs", Vec::new())).unwrap_err();
+        assert!(why.contains("[sofly]") && why.contains("softly"), "{why}");
+        assert!(parse(&score("[softly jˈɛs", Vec::new())).unwrap_err().contains(']'));
     }
 
     #[test]

@@ -2882,3 +2882,120 @@ because two people don't share a vibrato, but this wasn't what makes the
 duet sound like a machine. The two voices still start, change and end every
 sound at the same instant, and their levels still move together. That is the
 next thing to try.
+
+## A bit flat
+
+The user listened to the rain song and said it sounded a bit flat. That word
+has at least four meanings, so we measured each of them against people.
+
+| | People | Ours, then |
+| --- | ---: | ---: |
+| A louder note gets brighter, first harmonic against 2.6 kHz | +0.5 against +1.95 dB per dB | +1 against +1 |
+| A long note is strongest after this share of it | 20% | 43% |
+| Vibrato arrives | in 0.1 to 0.2 s | in about 1 s |
+| The top tenth of spoken pitch, above the middle | 4.3 semitones | 2.7 and 3.1 |
+| Loudness inside a long note moves slowly by | 5.9 dB | 2.6 dB |
+| Spread of vowel lengths | | 13% too narrow |
+
+They have one cause. Everything in the voice came from averages, and an
+average is flat. It takes the peaks off the pitch, evens out the rhythm and
+gives every note the same swell. Some of the damage was ours in another way.
+We had learned how to hold a note from people who were asked to sing with a
+straight tone.
+
+**The law of effort.** The first row matters most. We took 98 notes where 20
+singers swell from soft to loud and back (*messa di voce*, VocalSet) and
+fitted a line through every frequency band. For each dB of the whole, the
+first harmonic grows by 0.5 and the region around 2.6 kHz by almost 2, and
+the noise between the harmonics falls behind by 0.55. So a push from the
+lungs is one number that opens the spectrum, clears the noise and drops the
+jaw. The attack of a note, a high note, the end of a breath, a crescendo in
+the score, a spoken accent and each cycle of vibrato now go through it.
+
+**Nobody heard it.** In a blind test the listener couldn't tell the new
+version from the old one. Not for the woman, the man or the song. All the
+numbers had moved and the voice hadn't. But it said what was missing: “The
+speaker doesn't seem to change their mind or emotional state as they speak.
+Here the same vocal effort persists through both thoughts.”
+
+**Leaning on a word.** So we gave the push something to follow. A word such as
+“never”, “whole” or “four” now gets a little more of it, and a word in
+`*stars*` a lot. The next blind test was no longer close. The version with
+the small, automatic emphasis won for both voices, and Byron went from 3 to
+4.5 out of 7 for how alive he sounds. The version with the strong emphasis
+came second. “So I WAAALKED” was almost comic, and every word that mattered
+had a peak of its own. The listener asked for the change to carry across the
+words around it.
+
+Three things came out of that. Pressure from the lungs is slower than the
+muscles that set pitch, so a push now spreads over the neighbours of the word
+it is for. After the word the speaker lets go, lower, flatter and softer,
+until the phrase ends. And the stretched vowel lost half of its stretch.
+
+**Changing your mind.** A feeling lasts longer than a word. In
+[CREMA-D](https://github.com/CheyneyComputerScience/CREMA-D) 91 actors say
+the same twelve sentences in anger, joy, fear, sadness and disgust, and once
+with no feeling at all. We measured 28 of them against their own neutral
+reading.
+
+| | Push, dB | Pitch, semitones | Length |
+| --- | ---: | ---: | ---: |
+| Angry | +12.0 | +5.3 | ×0.87 |
+| Happy | +5.6 | +4.0 | ×0.93 |
+| Afraid | +2.2 | +3.5 | ×1.00 |
+| Disgusted | −0.1 | +0.1 | ×1.13 |
+| Sad | −4.5 | −0.2 | ×1.08 |
+
+That became `[angry]`, `[softly]` and the other directions in square
+brackets. Then Ada and Byron acted the same sentences, and the same program
+measured them. Pitch, push and length landed on the actors. The spectrum
+didn't. Above 1.6 kHz it opened by 9 dB where the actors did 5, because the
+law of effort came from held notes. In speech the pitch rises with the
+effort and does part of the work. With 60% of the singers' opening, both
+voices are within a dB or two of the actors up to 5 kHz.
+
+With directions, both voices won their blind test clearly. Ada got 5.5 out of
+7 for human and 5.5 for alive, and Byron 5 and 5. Those are the highest
+scores any version has had.
+
+**Strong is not the same as angry.** The same test had a harder part. The
+listener heard fifteen short clips and named the feeling. It got all five
+actors right and four of our ten. “The synthetic voices can communicate how
+strongly someone is speaking more readily than what they are feeling.”
+
+We had copied the median actor. CREMA-D also has the answers of a crowd that
+heard the voices without the faces, and the median actor is hard to read.
+Listeners gave 55% of their votes to the intended feeling for anger, 32% for
+fear, 29% for joy and 24% for sadness. So we threw the unclear performances
+away and measured again.
+
+| At least 60% of the votes | Push, dB | Pitch | Width of the melody | Climb | Length |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Angry | +15.1 | +7.6 | −2.9 | +1.7 | ×0.81 |
+| Happy | +8.1 | +6.2 | +2.7 | +5.4 | ×0.90 |
+| Afraid | +8.7 | +6.9 | −2.8 | +3.1 | ×0.97 |
+
+Joy and fear push equally hard and sit equally high. The difference is all in
+the melody. Joy is wide and climbs through the sentence. Fear is narrow. We
+had given them nearly the same width, and no climb to either.
+
+We also built a second ear, a linear classifier over 23 measurements, taught
+only by performances the crowd recognised. It names 55% of the feelings of
+actors it has never heard. On ours it went from 50% to 71%.
+
+An exclamation mark does less than you might think. Seventeen readers raised
+those sentences by one semitone and widened the melody by 10%.
+
+**A bridge that broke.** The listener kept calling Byron's “The bridge”
+awkward and “slightly broken”, in every version. In the picture of the sound
+the voice stops in the B and starts again 120 ms later. In his own recordings
+the median B between two vowels hums all the way through and takes 72 ms. A
+movement is cut from one sentence and used in another, and a B that came
+after a silence has no hum. A quarter of Byron's B, D and G were silent for a
+third of their length. Now the folds keep going behind closed lips.
+
+**Two singers, one clock.** Both voices of the duet changed notes in the same
+sample. Now each change lands up to 45 ms from the beat, a different way for
+each singer, and one note gets what the next one gives. The voices are 8 to
+40 ms apart on average and still finish together. We took the size from what
+is usual between singers and haven't measured it.

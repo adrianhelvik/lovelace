@@ -114,6 +114,13 @@ pub unsafe extern "C" fn voice_syllables(voice: *const Voice, length: usize) {
     answer(labels.join("\n").into_bytes());
 }
 
+/// What is wrong with the text in the input, or nothing.
+#[no_mangle]
+pub extern "C" fn voice_check(length: usize) {
+    let fault = bytes(length, |text| lovelace_voice::check(&String::from_utf8_lossy(text)).err());
+    answer(fault.unwrap_or_default().into_bytes());
+}
+
 /// A player for the person in the input. Null if the data is damaged.
 #[no_mangle]
 pub extern "C" fn player_new(length: usize) -> *mut Player {
@@ -246,6 +253,7 @@ pub unsafe extern "C" fn player_touch(player: *mut Player, control: u32, value: 
         14 => &mut touch.vibrato,
         15 => &mut touch.vibrato_rate,
         16 => &mut touch.glide,
+        17 => &mut colour.force,
         _ => return,
     } = value;
 }

@@ -2,9 +2,17 @@
 //! of one sound to the middle of the next, where a mouth holds still or
 //! closed. The best takes suit their surroundings and meet without a jump.
 
+use std::ops::Range;
+
 use super::bank::{Bank, Course, HOP_SECONDS, MOVES};
 use super::context::{class, place, settings, sigh, Class, Setting, Sound};
 use super::ending::{endings, Ending, ALONE};
+use super::mood::{Mood, EXCLAIMED};
+
+/// How much accented vowels differ in level in a lively voice, in dB. In the
+/// same sentences the syllables of 60 readers varied by 4.0 dB, Byron's by 3.6
+/// and Ada's by 2.4.
+const LIVELY: f32 = 7.2;
 
 /// Consider this many takes for every movement.
 const CANDIDATES: usize = 100;
@@ -30,6 +38,88 @@ pub struct Choice {
     pub pitch: Vec<[f32; 3]>,
     /// How questions and short answers end.
     pub endings: Vec<Ending>,
+    pub accents: Vec<Accent>,
+    pub moods: Vec<Mood>,
+    /// Each with the silence before it.
+    pub sentences: Vec<Range<usize>>,
+    /// Extra contrast between loud and soft syllables, for an even reader.
+    pub widen: f32,
+}
+
+/// The weight of the syllable a sound belongs to.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Accent {
+    /// 1 in an accented syllable, 0 in a weak one.
+    pub strong: f32,
+    /// See [`Sound::lean`].
+    pub lean: f32,
+    /// From 0 to 1 after a word somebody leaned on, until the phrase ends.
+    pub after: f32,
+}
+
+/// Consonants belong to the vowel after them, and at the end of a word to the
+/// one before.
+fn accents(sounds: &[Sound], settings: &[Setting]) -> Vec<Accent> {
+    let vowel = |i: usize| settings[i].class.vowel();
+    let near = |i: usize| {
+        let same = |k: &usize| sounds[*k].word == sounds[i].word;
+        let next = (i..sounds.len()).take_while(same).find(|&k| vowel(k));
+        next.or_else(|| (0..i).rev().take_while(same).find(|&k| vowel(k)))
+    };
+    // The word that was leaned on, and how hard.
+    let (mut word, mut leaned) = (usize::MAX, 0.0);
+    (0..sounds.len())
+        .map(|i| {
+            let Some(k) = near(i).filter(|_| settings[i].class != Class::Pause) else {
+                leaned = 0.0;
+                return Accent::default();
+            };
+            let lean = sounds[k].lean;
+            if lean > 0.0 {
+                (word, leaned) = (sounds[i].word, lean);
+            }
+            Accent {
+                strong: match sounds[k].stress {
+                    1 if !sounds[k].function => 1.0,
+                    2 => 0.4,
+                    _ => 0.0,
+                },
+                lean,
+                after: if sounds[i].word == word { 0.0 } else { leaned },
+            }
+        })
+        .collect()
+}
+
+/// A silence belongs to the words before it, and the first one to the words
+/// after. A note has its own length.
+fn moods(sounds: &[Sound], settings: &[Setting]) -> Vec<Mood> {
+    let spoken = |i: &usize| settings[*i].class != Class::Pause;
+    let mark = |i: usize| sounds[i].punctuation.filter(|mark| matches!(mark, '.' | '!' | '?'));
+    (0..sounds.len())
+        .map(|i| {
+            let from = (0..=i).rev().find(spoken).or_else(|| (i..sounds.len()).find(spoken));
+            let mut mood = from.map_or_else(Mood::default, |from| sounds[from].mood);
+            if (from.unwrap_or(i)..sounds.len()).find_map(mark) == Some('!') {
+                mood = mood.and(EXCLAIMED);
+            }
+            if sounds[i].note.is_some() {
+                mood.pace = 1.0;
+            }
+            mood
+        })
+        .collect()
+}
+
+fn sentences(sounds: &[Sound]) -> Vec<Range<usize>> {
+    let mut start = 0;
+    sounds
+        .split_inclusive(|sound| matches!(sound.punctuation, Some('.' | '!' | '?')))
+        .map(|sentence| {
+            start += sentence.len();
+            start - sentence.len()..start
+        })
+        .collect()
 }
 
 struct Alphabet {
@@ -143,12 +233,19 @@ pub fn choose(bank: &Bank, sounds: &[Sound]) -> Choice {
         lanes.push(lane);
     }
     shortlist(&mut lanes);
+    let accents = accents(sounds, &settings);
+    let moods = moods(sounds, &settings);
+    let sentences = sentences(sounds);
     Choice {
         takes: shortest(bank, sounds, &settings, &lanes),
         settings,
         frames,
         pitch,
         endings,
+        accents,
+        moods,
+        sentences,
+        widen: (LIVELY / bank.evenness - 1.0).clamp(0.0, 0.8),
     }
 }
 
@@ -375,6 +472,17 @@ fn meet(bank: &Bank, a: usize, b: usize) -> f32 {
         + 0.25)
 }
 
+/// Trees and shared takes pull every vowel toward the usual length, and the
+/// beat of a sentence goes flat. In 33 sentences that aren't in the voice
+/// files the lengths vary by 15% more, on a log scale, when their speakers
+/// read them. This gives it back, around the usual vowel.
+const BEAT: f32 = 1.15;
+const VOWEL_FRAMES: f32 = 15.0;
+/// One in ten of the recorded B, D and G lasts more frames than this.
+const CLOSED: f32 = 20.0;
+/// How much longer the vowel gets in a word that somebody leans on.
+const LINGER: f32 = 0.15;
+
 /// Natural length of a sound when its two halves come from these takes.
 pub fn natural_frames(bank: &Bank, choice: &Choice, i: usize) -> f32 {
     let mut frames = 0.0;
@@ -401,7 +509,16 @@ pub fn natural_frames(bank: &Bank, choice: &Choice, i: usize) -> f32 {
     let alone = |ending: &&Ending| ending.alone && (ending.accent..ending.phrase.end).contains(&i);
     let setting = &choice.settings[i];
     let frames = frames * choice.endings.iter().find(alone).map_or(1.0, |_| linger(setting));
-    ((1.0 - trust) * frames.ln() + trust * (1.05 * choice.frames[i]).ln()).exp()
+    let frames = ((1.0 - trust) * frames.ln() + trust * (1.05 * choice.frames[i]).ln()).exp();
+    let frames = if setting.class == Class::VoicedStop && frames > CLOSED {
+        CLOSED + 0.3 * (frames - CLOSED)
+    } else if setting.class.vowel() {
+        let lean = 1.0 + LINGER * choice.accents[i].lean;
+        VOWEL_FRAMES * (frames / VOWEL_FRAMES).powf(BEAT) * lean
+    } else {
+        frames
+    };
+    frames / choice.moods[i].pace
 }
 
 pub fn seconds(frames: f32) -> f64 {

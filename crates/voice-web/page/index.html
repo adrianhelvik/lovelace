@@ -11,7 +11,7 @@ html,body{margin:0;height:100%}
 body{background:var(--page);color:var(--ink);font:16px/1.45 "Avenir Next","Segoe UI",system-ui,sans-serif;overflow-x:clip}
 h1{font-size:32px;line-height:1.05;margin:0;font-weight:650;letter-spacing:-.01em}
 h2{font-size:17px;margin:0 0 10px;font-weight:650}
-.next{margin-top:18px}
+h2.next{margin-top:18px}
 .band{padding:24px max(5vw,16px)}
 .stage{background:var(--skin)}
 .top{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center;justify-content:space-between;max-width:1240px;margin:auto}
@@ -28,6 +28,7 @@ label{display:block}
 textarea{display:block;width:100%;font:inherit;font-size:20px;padding:12px 14px;border:0;border-radius:10px;background:light-dark(#fffaf7,#2c0f1d);color:var(--ink);resize:vertical;min-height:80px}
 #beats{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0;max-height:150px;overflow:auto;padding:3px}
 .chip{min-height:36px;padding:4px 10px;font-size:18px;background:none;box-shadow:inset 0 0 0 1.5px var(--line)}
+.moods{margin:12px 0 0}
 .chip.now{background:var(--cool);color:var(--on-cool);box-shadow:none}
 .chip.next{box-shadow:inset 0 0 0 2.5px var(--cool)}
 #scrub{width:100%;margin:8px 0 14px}
@@ -75,6 +76,7 @@ input[type=range]{accent-color:var(--cool);width:100%;height:28px;margin:0}
     <div>
       <label for="words"><h2>Words to say or sing</h2></label>
       <textarea id="words" spellcheck="false"></textarea>
+      <div class="pick moods" id="moods" role="group" aria-label="How to say what follows"></div>
       <div id="beats" aria-label="Syllables. Choose one to sing it next."></div>
       <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" aria-label="Place in the sentence">
       <div class="pick">
@@ -89,7 +91,7 @@ input[type=range]{accent-color:var(--cool);width:100%;height:28px;margin:0}
         <button id="copy">Copy a recording</button>
         <input id="file" type="file" accept="audio/*" hidden>
       </div>
-      <p class="note">Each key sings the next syllable and holds it. Shift slides to a new note on the same syllable. Drag the bar to move through the sentence by hand. In the mirror, the controls reshape a real voice, and a held key turns its speech into song. Wear headphones.</p>
+      <p class="note">Put a direction before the words it is for, and stars around a word to *lean* on it. Each key sings the next syllable and holds it. Shift slides to a new note on the same syllable. Drag the bar to move through the sentence by hand. In the mirror, the controls reshape a real voice, and a held key turns its speech into song. Wear headphones.</p>
     </div>
   </div>
   <div id="keys" aria-label="Piano keys"></div>
@@ -112,7 +114,7 @@ const NAMES = ["ada", "byron"];
 const LINE = "Leave the window open. I can hear the rain falling.";
 // number, set, name, low, high, natural
 const CONTROLS = [
-  [6, 0, "Metal", 0, 1, 0], [7, 0, "Density", 0, 1, .5], [8, 0, "Twang", 0, 1, 0],
+  [17, 0, "Push", -12, 12, 0], [6, 0, "Metal", 0, 1, 0], [7, 0, "Density", 0, 1, .5], [8, 0, "Twang", 0, 1, 0],
   [4, 1, "Tension", -1, 1, 0], [5, 1, "Breath", 0, 1, 0], [9, 1, "Roughness", 0, 1, 0],
   [0, 1, "Size", .7, 1.4, 1], [1, 1, "Jaw", -1, 1, 0], [2, 1, "Tongue", -1, 1, 0], [3, 1, "Lips", -1, 1, 0],
   [13, 2, "Speed", 0, 2, 1], [12, 2, "Intonation", 0, 2, 1], [11, 2, "Bend", -12, 12, 0],
@@ -160,7 +162,6 @@ async function choose(which) {
   piano();
   compose();
   if (node) introduce();
-  show("Ready.");
 }
 function introduce() {
   engine.voice_person(voice);
@@ -180,6 +181,9 @@ function compose() {
     chip.onclick = () => { next = i; send("seek", i); mark(-1); };
     return chip;
   }));
+  engine.voice_check(give(text));
+  const fault = new TextDecoder().decode(taken());
+  show(fault ? "The voice " + fault : "Ready.");
   next = 0; mark(-1);
   send("line", line);
   localStorage.words = $("words").value;
@@ -276,7 +280,8 @@ async function midi() {
     if (!access) return;
     const listen = () => { for (const input of access.inputs.values()) input.onmidimessage = ({ data: [status, a, b] }) => {
       const kind = status & 240;
-      if (kind === 144 && b) press(a); else if (kind === 128 || kind === 144) release(a);
+      // A harder key is a harder push from the lungs, not only a louder note.
+      if (kind === 144 && b) { set(17, (b - 80) / 6); press(a); } else if (kind === 128 || kind === 144) release(a);
       else if (kind === 224) set(11, ((b << 7 | a) - 8192) / 8192 * 2);
       else if (kind === 176 && a === 1) set(14, b / 127 * 1.5);
     }; };
@@ -315,6 +320,18 @@ $("scrub").onpointerdown = async () => { scrubbing = true; await wake(); send("t
 $("scrub").oninput = async () => { await wake(); if (!scrubbing) send("touch", 13, 0); send("scrub", +$("scrub").value); };
 $("scrub").onchange = () => { scrubbing = false; send("stop"); send("touch", 13, values[13]); };
 let wait;
+// A direction goes where the cursor is and lasts until the next one.
+$("moods").replaceChildren(...["Softly", "Happy", "Angry", "Afraid", "Sad", "Whispering", "Plainly"].map(label => {
+  const b = document.createElement("button");
+  b.className = "chip"; b.textContent = label;
+  b.onclick = () => {
+    const box = $("words"), at = box.selectionStart;
+    const gap = at && !/\s/.test(box.value[at - 1]) ? " " : "";
+    box.setRangeText(`${gap}[${label.toLowerCase()}] `, at, box.selectionEnd, "end");
+    box.focus(); box.oninput();
+  };
+  return b;
+}));
 $("words").oninput = () => { clearTimeout(wait); wait = setTimeout(compose, 250); };
 
 // ---- the mirror

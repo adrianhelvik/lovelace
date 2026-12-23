@@ -21,6 +21,28 @@ const EXIT_TO_R: f32 = 12.0;
 /// Averaging takes and trees flattens the melody. This restores the range
 /// of the people who were recorded.
 const RANGE: f32 = 1.4;
+/// Those two people read calmly. In 220 sentences, 60 readers went as low as
+/// they do and much higher: the top tenth of their pitch was 4.3 semitones
+/// above the middle, and Ada's 2.7. An accent goes up by this much more, in
+/// octaves, once it is clearly above the middle.
+const LIFT: f32 = 2.2 / 12.0;
+const CLEAR: f32 = 1.3 / 12.0;
+/// The push behind the extra height, in dB per octave.
+const PUSH: f32 = 6.0;
+/// What a speaker adds to a word they lean on: octaves and dB. An accent of
+/// the top tenth of 60 readers is this far above an ordinary one.
+const LEAN: f32 = 3.0 / 12.0;
+const LEAN_PUSH: f32 = 6.0;
+/// After it the speaker lets go until the phrase ends. The melody is lower
+/// and flatter, and the voice softer (Xu and Xu, 2005). This is the share of
+/// the melody that goes, then octaves and dB.
+const LET_GO: (f32, f32, f32) = (0.35, 1.2 / 12.0, 2.0);
+/// Muscles in the larynx move a pitch within a syllable. The pressure from the
+/// lungs takes this many frames either way, so it spreads over the words
+/// around the one it is meant for.
+const LUNGS: usize = 26;
+/// A syllable is never this far from the rest of its phrase, in dB.
+const CONTRAST: f32 = 6.0;
 
 /// Frames until a mouth that opens has reached the vowel of a long note, and
 /// for closing again. In 217 notes by ten singers the bands up to 4.5 kHz
@@ -126,6 +148,13 @@ pub fn trace(bank: &Bank, choice: &Choice, slots: &[Slot], samples: usize) -> Ve
     for frames in sighs {
         sigh(&mut shapes, frames);
     }
+    for i in 1..slots.len().saturating_sub(1) {
+        let class = |i: usize| choice.settings[i].class;
+        if class(i) == Class::VoicedStop && class(i - 1).sonorant() && class(i + 1).sonorant() {
+            let frame = |sample: usize| sample.div_ceil(HOP).min(total);
+            murmur(&mut shapes, frame(slots[i].start)..frame(slots[i].end));
+        }
+    }
     for (at, from, to) in joins {
         blend(&mut shapes, at, from, to);
     }
@@ -135,7 +164,35 @@ pub fn trace(bank: &Bank, choice: &Choice, slots: &[Slot], samples: usize) -> Ve
     for frames in hisses {
         hiss(&mut shapes[frames]);
     }
+    for ending in choice.endings.iter().filter(|ending| ending.climbs) {
+        wake(ending, choice, slots, &mut shapes);
+    }
     shapes
+}
+
+/// Every take from the end of a sentence falls, and may creak or let go on the
+/// way down. Folds that climb are tight and keep going.
+fn wake(ending: &Ending, choice: &Choice, slots: &[Slot], shapes: &mut [Shape]) {
+    for i in ending.accent..ending.phrase.end {
+        if !choice.settings[i].class.sonorant() {
+            continue;
+        }
+        let end = slots[i].end.div_ceil(HOP).min(shapes.len());
+        let sound = slots[i].start.div_ceil(HOP).min(end)..end;
+        let voiced = |&i: &usize| shapes[i].voiced;
+        let (Some(first), Some(last)) = (sound.clone().find(voiced), sound.rev().find(voiced))
+        else {
+            continue;
+        };
+        for shape in &mut shapes[first..last] {
+            if !shape.voiced {
+                shape.voiced = true;
+                for air in &mut shape.air {
+                    *air = air.min(-7.0);
+                }
+            }
+        }
+    }
 }
 
 /// Share of noise in a voiced V, TH, Z or H, in dB at [`AIR_HZ`](super::AIR_HZ). The larynx
@@ -187,6 +244,42 @@ fn sigh(shapes: &mut [Shape], frames: std::ops::Range<usize>) {
             shape.voiced = true;
             shape.pitch = hum.pitch;
             shape.air = HISS;
+        }
+    }
+}
+
+/// The hum of a B, D or G through closed lips or tongue, against the quieter of
+/// its neighbours, in dB. Medians of 2,000 recorded ones.
+const MURMUR: [(f32, f32); 3] = [(230.0, -4.0), (310.0, -9.0), (420.0, -16.0)];
+/// A vowel this many frames away from the closure is at its own level.
+const CLEAR_OF: usize = 6;
+
+/// Between two voiced sounds the folds keep going behind a B, D or G. A take
+/// that was cut from other surroundings may stop there, and the voice breaks.
+fn murmur(shapes: &mut [Shape], frames: std::ops::Range<usize>) {
+    let silent = |i: &usize| !shapes[*i].voiced;
+    let (Some(first), Some(last)) = (frames.clone().find(silent), frames.clone().rfind(silent))
+    else {
+        return;
+    };
+    // The vowel may need a moment to start as well.
+    let last = (last + 1..shapes.len()).find(|&i| shapes[i].voiced).unwrap_or(last + 1);
+    let (Some(from), to) = (frames.start.checked_sub(CLEAR_OF), frames.end + CLEAR_OF) else {
+        return;
+    };
+    if to >= shapes.len() || !shapes[from].voiced || !shapes[to].voiced {
+        return;
+    }
+    let (from, to) = (shapes[from], shapes[to]);
+    for shape in &mut shapes[first..last] {
+        for (band, hz) in band_hz().enumerate().take_while(|&(_, hz)| hz < 500.0) {
+            let hum = from.spectrum[band].min(to.spectrum[band]) + crate::interpolate(hz, &MURMUR);
+            shape.spectrum[band] = shape.spectrum[band].max(hum);
+        }
+        if !shape.voiced {
+            shape.voiced = true;
+            shape.air = HISS;
+            shape.pitch = 0.5 * (from.pitch + to.pitch);
         }
     }
 }
@@ -420,9 +513,14 @@ fn blend(shapes: &mut [Shape], at: usize, from: usize, to: usize) {
     }
 }
 
-/// The natural pitch of the phrase in octaves. The takes give it detail
-/// and the trees keep the whole phrase on one line.
-pub fn intonation(choice: &Choice, slots: &[Slot], shapes: &[Shape]) -> Vec<f32> {
+fn lift(height: f32) -> f32 {
+    let height = height.max(0.0).powi(2);
+    LIFT * height / (height + CLEAR * CLEAR)
+}
+
+/// The natural pitch of the phrase in octaves, and the push behind it in dB.
+/// The takes give it detail and the trees keep the whole phrase on one line.
+pub fn intonation(choice: &Choice, slots: &[Slot], shapes: &[Shape]) -> Vec<(f32, f32)> {
     const MODEL: f32 = 0.3;
     let mut knots = Vec::new();
     for (i, slot) in slots.iter().enumerate() {
@@ -449,20 +547,174 @@ pub fn intonation(choice: &Choice, slots: &[Slot], shapes: &[Shape]) -> Vec<f32>
         .collect();
     let voiced = || (0..shapes.len()).filter(|&i| shapes[i].voiced);
     let middle = voiced().map(|i| mixed[i]).sum::<f32>() / voiced().count().max(1) as f32;
-    let mut course: Vec<f32> = mixed
-        .iter()
-        .map(|pitch| middle + RANGE * (pitch - middle))
+    // Only an accent goes up. A weak syllable that is high already stays.
+    let accent = |what: fn(&super::choose::Accent) -> f32, reach| {
+        track(slots, shapes.len(), choice.accents.iter().map(what), reach)
+    };
+    let mood = |what| linger(choice, slots, shapes.len(), what);
+    let strong = accent(|accent| accent.strong, 8);
+    let lean = accent(|accent| accent.lean, 8);
+    let press = accent(|accent| accent.lean, LUNGS);
+    let after = accent(|accent| accent.after, 12);
+    let (reach, height) = (mood(|mood| mood.reach), mood(|mood| mood.height / 12.0));
+    let force = mood(|mood| mood.force);
+    let fall = falls(choice, slots, shapes, &mixed);
+    let build = track(slots, shapes.len(), builds(choice, slots).into_iter(), LUNGS);
+    let lifts: Vec<f32> = (0..shapes.len())
+        .map(|i| strong[i] * lift(RANGE * (mixed[i] - middle)))
         .collect();
+    let mut course: Vec<f32> = (0..shapes.len())
+        .map(|i| {
+            let reach = reach[i] * (1.0 - LET_GO.0 * after[i]);
+            let moves = RANGE * (mixed[i] - middle - fall[i]) + lifts[i];
+            middle + RANGE * fall[i] + reach * moves - LET_GO.1 * after[i] + build[i]
+        })
+        .collect();
+    let mut detail: Vec<f32> = fast
+        .iter()
+        .zip(&slow)
+        .map(|(fast, slow)| (fast - slow).clamp(-0.15, 0.15))
+        .collect();
+    // The accent of a question waits low before the climb, so it can't go up.
+    let mut free = vec![1.0; shapes.len()];
     for ending in &choice.endings {
-        finish(ending, slots, shapes, &mut course);
+        finish(ending, slots, shapes, &mut course, &mut detail);
+        if ending.climbs {
+            let start = slots[ending.accent].start / HOP;
+            free[start.min(shapes.len())..].fill(0.0);
+        }
     }
+    let free = smooth(&free, |_| 1.0, 8);
+    let contrast = contrast(slots, choice, shapes);
     (0..shapes.len())
-        .map(|i| course[i] + (fast[i] - slow[i]).clamp(-0.15, 0.15))
+        .map(|i| {
+            let push = PUSH * lifts[i] + LEAN_PUSH * press[i] - LET_GO.2 * after[i]
+                + choice.widen * contrast[i];
+            let lean = LEAN * lean[i] * free[i] * reach[i];
+            let steady = 1.0 - 0.3 * (force[i] / 13.0).clamp(0.0, 1.0);
+            (course[i] + steady * detail[i] + lean + height[i], push)
+        })
         .collect()
 }
 
+/// One value for each sound, over time.
+fn track(
+    slots: &[Slot],
+    frames: usize,
+    values: impl Iterator<Item = f32>,
+    reach: usize,
+) -> Vec<f32> {
+    let mut out = vec![0.0; frames];
+    for (value, slot) in values.zip(slots) {
+        // The last frame lies just after the last sound.
+        out[slot.start.div_ceil(HOP).min(frames)..].fill(value);
+    }
+    smooth(&out, |_| 1.0, reach)
+}
+
+/// A speaker doesn't change their mind between two sentences and be done with
+/// it. This share of the last mood is still there, and fades in this many
+/// frames.
+const LEFT_OVER: f32 = 0.45;
+const FADE: f32 = 160.0;
+
+/// One side of the speaker's mood, over time.
+fn linger(
+    choice: &Choice,
+    slots: &[Slot],
+    frames: usize,
+    what: fn(&crate::Mood) -> f32,
+) -> Vec<f32> {
+    let mut out = track(slots, frames, choice.moods.iter().map(what), LUNGS);
+    let mut late = out.first().copied().unwrap_or(0.0);
+    for now in &mut out {
+        late += (*now - late) / FADE;
+        *now += LEFT_OVER * (late - *now);
+    }
+    out
+}
+
+/// The straight line through the melody of each sentence, around its middle. A
+/// lively melody moves further around that line and doesn't fall any faster.
+fn falls(choice: &Choice, slots: &[Slot], shapes: &[Shape], melody: &[f32]) -> Vec<f32> {
+    let mut out = vec![0.0; shapes.len()];
+    let frame = |sample: usize| (sample / HOP).min(shapes.len());
+    for sentence in &choice.sentences {
+        let frames = frame(slots[sentence.start].start)..frame(slots[sentence.end - 1].end);
+        let voiced = || frames.clone().filter(|&i| shapes[i].voiced);
+        let count = voiced().count().max(1) as f32;
+        let center = voiced().map(|i| i as f32).sum::<f32>() / count;
+        let mean = voiced().map(|i| melody[i]).sum::<f32>() / count;
+        let spread: f32 = voiced().map(|i| (i as f32 - center).powi(2)).sum();
+        let tilt: f32 = voiced().map(|i| (i as f32 - center) * (melody[i] - mean)).sum();
+        for i in frames.clone() {
+            out[i] = tilt / spread.max(1.0) * (i as f32 - center);
+        }
+    }
+    out
+}
+
+/// What each sound gets of the climb over its sentence, in octaves.
+fn builds(choice: &Choice, slots: &[Slot]) -> Vec<f32> {
+    let mut out = vec![0.0; slots.len()];
+    for sentence in &choice.sentences {
+        let mut words = sentence.clone().filter(|&i| choice.settings[i].class != Class::Pause);
+        let (Some(first), Some(last)) = (words.next(), words.next_back()) else {
+            continue;
+        };
+        let (start, end) = (slots[first].start, slots[last].end);
+        for i in first..=last {
+            let middle = (slots[i].start + slots[i].end) / 2;
+            let place = (middle - start) as f32 / (end - start).max(1) as f32;
+            out[i] = choice.moods[i].build / 12.0 * (place - 0.5);
+        }
+    }
+    out
+}
+
+/// Lay the push and the breath of the speaker's mood over the phrase.
+pub fn feel(choice: &Choice, slots: &[Slot], shapes: &mut [Shape]) {
+    let force = linger(choice, slots, shapes.len(), |mood| mood.force);
+    // A whisper is a choice, and starts at once.
+    let breath = track(slots, shapes.len(), choice.moods.iter().map(|mood| mood.breath), LUNGS);
+    for (shape, (force, breath)) in shapes.iter_mut().zip(force.into_iter().zip(breath)) {
+        shape.force = force;
+        shape.breath = breath;
+    }
+}
+
+/// How much louder each syllable is than the rest of its phrase, in dB.
+fn contrast(slots: &[Slot], choice: &Choice, shapes: &[Shape]) -> Vec<f32> {
+    let mut out = vec![0.0; shapes.len()];
+    let pause = |i: usize| choice.settings[i].class == Class::Pause;
+    let level: Vec<f32> = shapes.iter().map(Shape::power).collect();
+    let weight = |i: usize| if shapes[i].voiced { 1.0 } else { 0.001 };
+    let slow = smooth(&level, weight, 14);
+    let mut start = 0;
+    while start < slots.len() {
+        let end = (start..slots.len()).find(|&i| pause(i)).unwrap_or(slots.len());
+        if end > start {
+            let frame = |sample: usize| (sample / HOP).min(shapes.len());
+            let phrase = frame(slots[start].start)..frame(slots[end - 1].end);
+            let voiced = || phrase.clone().filter(|&i| shapes[i].voiced);
+            let middle = voiced().map(|i| slow[i]).sum::<f32>() / voiced().count().max(1) as f32;
+            for i in phrase.clone() {
+                out[i] = (slow[i] - middle).clamp(-CONTRAST, CONTRAST);
+            }
+        }
+        start = end + 1;
+    }
+    smooth(&out, |_| 1.0, 6)
+}
+
 /// End a phrase as people do. See [`super::ending`].
-fn finish(ending: &Ending, slots: &[Slot], shapes: &[Shape], course: &mut [f32]) {
+fn finish(
+    ending: &Ending,
+    slots: &[Slot],
+    shapes: &[Shape],
+    course: &mut [f32],
+    detail: &mut [f32],
+) {
     let frame = |sample: usize| (sample / HOP).min(shapes.len() - 1);
     let from = frame(slots[ending.phrase.start].start);
     let end = frame(slots[ending.phrase.end - 1].end);
@@ -488,6 +740,8 @@ fn finish(ending: &Ending, slots: &[Slot], shapes: &[Shape], course: &mut [f32])
         let goal = middle + ending.pitch(seconds(last.saturating_sub(i)), length);
         let share = ending.weight * life::smooth((i - near) as f32 / 18.0);
         *pitch += share * (goal - *pitch);
+        // The take under it may come from the end of another melody.
+        detail[i] *= 1.0 - 0.8 * share;
     }
 }
 

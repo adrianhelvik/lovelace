@@ -4,7 +4,7 @@
 
 use std::sync::OnceLock;
 
-use crate::{Sound, Voice};
+use crate::{Mood, Sound, Voice};
 
 /// Little words that are usually said without an accent.
 const FUNCTION: &str = " a an the of to in on at by for from with and or but if as is was were be been am are it its he she his her him they them their we our us you your i me my that this these those had has have do did does not no so than then there which who whom what when where will would could should can may might must ";
@@ -464,20 +464,37 @@ fn count(n: u64, out: &mut Vec<String>) {
     }
 }
 
+/// Words that say how much, how many or how often. People lean on them without
+/// being told to, as in “the whole street” and “it took four hours”.
+const TELLING: &str = " never always even only all every everything everyone everybody nothing nobody nowhere none very really too still whole entire both same completely absolutely totally exactly two three four five six seven eight nine ten twenty fifty hundred thousand million ";
+
 /// A piece of written text, in the order it is read.
 enum Piece {
-    /// ARPABET sounds of one word, and whether it is a little word.
-    Word(Vec<String>, bool),
+    /// ARPABET sounds of one word, whether it is a little word and how hard
+    /// to lean on it.
+    Word(Vec<String>, bool, f32),
     /// A word that was already given as IPA.
     Phonetic(String),
     Mark(char),
+    /// What is written between square brackets.
+    Direction(String),
 }
 
 fn pieces(text: &str) -> Vec<Piece> {
     let mut pieces = Vec::new();
+    let mut leaning = false;
     for (i, part) in text.split('/').enumerate() {
         if i % 2 == 1 {
-            pieces.extend(part.split_whitespace().map(|w| Piece::Phonetic(w.to_owned())));
+            let mut rest = part;
+            loop {
+                let (sounds, after) = rest.split_once('[').unwrap_or((rest, ""));
+                pieces.extend(sounds.split_whitespace().map(|w| Piece::Phonetic(w.to_owned())));
+                let Some((direction, after)) = after.split_once(']') else {
+                    break;
+                };
+                pieces.push(Piece::Direction(direction.trim().to_owned()));
+                rest = after;
+            }
             continue;
         }
         let part = part.to_lowercase().replace('’', "'");
@@ -495,7 +512,8 @@ fn pieces(text: &str) -> Vec<Piece> {
                     _ => names
                         .extend(digits.bytes().map(|d| ONES[usize::from(d - b'0')].to_owned())),
                 }
-                pieces.extend(names.iter().map(|name| Piece::Word(pronounce(name), false)));
+                let lean = if leaning { 1.0 } else { 0.0 };
+                pieces.extend(names.iter().map(|name| Piece::Word(pronounce(name), false, lean)));
                 // A comma after a number is punctuation.
                 if rest[..end].ends_with(',') {
                     pieces.push(Piece::Mark(','));
@@ -506,11 +524,29 @@ fn pieces(text: &str) -> Vec<Piece> {
                 let bare = full.trim_matches('\'');
                 let written = if Dictionary::get().look(full).is_some() { full } else { bare };
                 if !written.is_empty() {
-                    let little = FUNCTION.contains(&format!(" {written} "));
-                    pieces.push(Piece::Word(pronounce(written), little));
+                    let is_in = |list: &str| list.contains(&format!(" {written} "));
+                    let lean = match (leaning, is_in(TELLING)) {
+                        (true, _) => 1.0,
+                        (_, true) => 0.5,
+                        _ => 0.0,
+                    };
+                    let mut sounds = pronounce(written);
+                    if lean > 0.0 && !sounds.iter().any(|name| name.ends_with('1')) {
+                        let first = sounds.iter_mut().find(|name| name.ends_with(['0', '2']));
+                        if let Some(name) = first {
+                            name.pop();
+                            name.push('1');
+                        }
+                    }
+                    pieces.push(Piece::Word(sounds, is_in(FUNCTION) && !leaning, lean));
                 }
             } else {
                 match c {
+                    '[' if rest.contains(']') => {
+                        end = rest.find(']').unwrap_or(0);
+                        pieces.push(Piece::Direction(rest[1..end].trim().to_owned()));
+                    }
+                    '*' => leaning = !leaning,
                     '.' | '…' | '\n' => pieces.push(Piece::Mark('.')),
                     ',' | ';' | ':' | '—' | '–' | '(' | ')' => pieces.push(Piece::Mark(',')),
                     '?' | '!' => pieces.push(Piece::Mark(c)),
@@ -542,8 +578,19 @@ fn letters(name: &str) -> &'static str {
     }
 }
 
+/// Look for a direction that [`Mood::read`] doesn't know. The error names it
+/// and lists the ones there are.
+pub fn check(text: &str) -> Result<(), String> {
+    pieces(text)
+        .iter()
+        .try_for_each(|piece| match piece {
+            Piece::Direction(direction) => Mood::read(direction).map(drop),
+            _ => Ok(()),
+        })
+}
+
 /// Write English text in the phonetic alphabet, as a dictionary would.
-/// Little words carry no stress mark. Punctuation stays.
+/// Little words carry no stress mark. Punctuation and directions stay.
 ///
 /// ```
 /// let written = lovelace_voice::transcribe("Did you hear the rain?");
@@ -554,7 +601,7 @@ pub fn transcribe(text: &str) -> String {
     for piece in pieces(text) {
         let gap = if out.is_empty() { "" } else { " " };
         match piece {
-            Piece::Word(sounds, little) => {
+            Piece::Word(sounds, little, lean) => {
                 out += gap;
                 let mut before = "";
                 for sound in &sounds {
@@ -566,7 +613,10 @@ pub fn transcribe(text: &str) -> String {
                         out.push('.');
                     }
                     match stress {
-                        1 if !little => out.push('ˈ'),
+                        1 if !little => {
+                            // More than one mark is extra stress in IPA.
+                            out.extend(std::iter::repeat_n('ˈ', 1 + (2.0 * lean) as usize));
+                        }
                         2 if !little => out.push('ˌ'),
                         _ => {}
                     }
@@ -583,6 +633,10 @@ pub fn transcribe(text: &str) -> String {
                     out.push(mark);
                 }
             }
+            Piece::Direction(direction) => {
+                out += gap;
+                out += &format!("[{direction}]");
+            }
         }
     }
     out
@@ -590,15 +644,22 @@ pub fn transcribe(text: &str) -> String {
 
 impl Voice {
     /// The sounds of some English text. Pauses follow the punctuation. A
-    /// part between slashes is IPA, as in `my name is /ˈeɪdʌ/`.
+    /// part between slashes is IPA, as in `my name is /ˈeɪdʌ/`. A direction
+    /// in square brackets sets the mood of what follows, as in `[softly] Come
+    /// in.` One that [`Mood::read`] doesn't know changes nothing.
     pub fn read_text(&self, text: &str) -> Vec<Sound> {
         let silence = self.sound("pau").unwrap_or(0);
         let mut sounds: Vec<Sound> = Vec::new();
         let mut word = 0;
+        let mut mood = Mood::default();
         for piece in pieces(text) {
-            let (spoken, function) = match piece {
-                Piece::Word(spoken, little) => (spoken, little),
-                Piece::Phonetic(written) => (phonetic(&written), false),
+            let (spoken, function, lean) = match piece {
+                Piece::Word(spoken, little, lean) => (spoken, little, lean),
+                Piece::Phonetic(written) => {
+                    let marks = written.matches('ˈ').count().min(3);
+                    let lean = if written.contains("ˈˈ") { 0.5 * (marks - 1) as f32 } else { 0.0 };
+                    (phonetic(&written), false, lean)
+                }
                 Piece::Mark(mark) => {
                     if let Some(last) = sounds.last_mut().filter(|s| s.symbol != silence) {
                         last.punctuation = Some(mark);
@@ -608,10 +669,16 @@ impl Voice {
                             word,
                             stress: -1,
                             function: false,
+                            lean: 0.0,
                             punctuation: None,
+                            mood,
                             note: None,
                         });
                     }
+                    continue;
+                }
+                Piece::Direction(direction) => {
+                    mood = Mood::read(&direction).unwrap_or(mood);
                     continue;
                 }
             };
@@ -623,7 +690,9 @@ impl Voice {
                     word,
                     stress,
                     function,
+                    lean: if stress == 1 { lean } else { 0.0 },
                     punctuation: None,
+                    mood,
                     note: None,
                 })
             }));

@@ -3,6 +3,7 @@
 //! voice file format.
 
 use super::bank::Bank;
+use super::mood::Mood;
 
 /// A sound to perform, before anything is known about its timing.
 #[derive(Clone, Debug)]
@@ -13,7 +14,11 @@ pub struct Sound {
     pub stress: i8,
     /// An unaccented little word, like “the”.
     pub function: bool,
+    /// How hard the speaker leans on this vowel, from 0 to 1. A word like
+    /// “never” gets half of it, and a word written `*so*` gets it all.
+    pub lean: f32,
     pub punctuation: Option<char>,
+    pub mood: Mood,
     /// A written note, in octaves from the speaker's register.
     pub note: Option<f32>,
 }

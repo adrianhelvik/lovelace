@@ -38,8 +38,7 @@ times faster than real time.
    mouth does in this context. A question climbs at the end unless it asks
    “who” or “where”, and a short answer falls.
 3. **A note stops the clock.** The mouth waits in the vowel and wavers a
-   little. Effort rises and drains over the note, and loudness, closure,
-   breath, jaw and vibrato follow it. Letting go sings the end of the
+   little. A note is struck and eases off. Letting go sings the end of the
    syllable.
 4. **Each cycle of the folds is computed.** A glottal pulse passes through
    the mouth as it is at that moment, with a puff of turbulence as the folds
@@ -48,6 +47,48 @@ times faster than real time.
 There is no neural network and no recorded waveform in the program. The
 decision trees and the measurements were made beforehand, from
 [recordings of two people](voices/NOTICE.md).
+
+## One push moves everything
+
+**Push** is how hard the lungs work, in dB. A person who sings louder doesn't
+turn up a sound, they open it. The folds snap shut faster, so for each dB of
+the whole the first harmonic grows by half a dB or so and the region from 2
+to 4 kHz by almost two. We measured that in 98 swells by 20 singers.
+
+The same number carries the attack of a note, the end of a breath, a high
+note, a high accent in speech and each cycle of vibrato. A harder key on a
+MIDI keyboard is a harder push, and `gain` in a score is one too.
+
+## Tell it how to say something
+
+```
+[angry] Did you *even* try to call? [softly] It doesn't matter now.
+```
+
+A direction in square brackets lasts until the next one. It changes the
+whole speaker: push, pitch, melody, pace and breath. The sizes come from
+[CREMA-D](https://github.com/CheyneyComputerScience/CREMA-D), where actors
+say the same twelve sentences in six ways and a crowd says what it heard. We
+used the performances that at least six in ten recognised from the voice
+alone. Then we had Ada and Byron act the same sentences and measured them
+with the same program.
+
+| Against a plain reading | Pitch, semitones | Width of the melody | Climb over the sentence | Length |
+| --- | ---: | ---: | ---: | ---: |
+| Angry, people | +7.6 | −2.9 | +1.7 | ×0.81 |
+| Angry, ours | +6.1 | −1.8 | +1.8 | ×0.83 |
+| Happy, people | +6.2 | +2.7 | +5.4 | ×0.90 |
+| Happy, ours | +5.4 | +0.6 | +4.5 | ×0.90 |
+| Afraid, people | +6.9 | −2.8 | +3.1 | ×0.97 |
+| Afraid, ours | +5.9 | −2.7 | +2.8 | ×0.96 |
+
+Half of a louder mood stays out of the level you hear, as if the speaker took
+a step back from the microphone. The sound of the effort stays.
+
+There is `happy`, `afraid`, `disgusted`, `loudly`, `shouting`, `gently`,
+`whispering`, `breathy`, `slowly`, `quickly`, `flatly` and `plainly`, and you
+can write `a little angry` or `very sad, slowly`. Stars lean on one word,
+and the voice lets go of the words after it.
 
 ## Use it from Rust
 
@@ -62,7 +103,7 @@ player.touch().colour = Colour::mode("overdrive").unwrap_or_default();
 
 player.note_on(220.0);        // “a”
 player.render(&mut block);    // 24 kHz, any block size
-player.touch().colour.breath = 0.4;
+player.touch().colour.force = 6.0;
 player.note_on(293.7);        // “ma”
 player.note_off();
 ```
@@ -73,12 +114,13 @@ hand it over with `load`.
 ## How good is it?
 
 On 32 sentences that were kept out of the voice files, an independent
-speech recogniser misheard 5.3% of Ada's words and 5.6% of Byron's. It
+speech recogniser misheard 5.6% of Ada's words and 6.0% of Byron's. It
 misheard 3.6% and 5.0% of the same speakers' own recordings, in the first 16
 of those sentences.
 
 You can still tell. An AI model that hears audio rates clips blind, out of
-7. Ada and Byron get 4.5 to 5 for speech and 4 to 5 for song. People and the
-best neural voice we tried get 6.5. What gives the voice away most often is
-a long vowel that is too steady and consonants that run together.
+7. Ada and Byron get 4.5 to 5 for speech, 5 to 5.5 for speech with
+directions and 4 to 5 for song. People and the best neural voice we tried get
+6.5. What gives the voice away most often is a long vowel that is too steady
+and consonants that run together.
 [The lab notebook](../../docs/voice-lab-notebook.md) has the tests.
