@@ -3112,3 +3112,62 @@ the old player and half first with the new one. It wrote down what it heard.
 The new one was easier to understand six times out of six. In three songs the
 words went from 3 to 4.5 out of 7 up to 6.5. That's as clear as the same lines
 sung from a score, where the voice knows everything in advance.
+
+## Nine good ideas and a softer push
+
+“The recording sounds a bit flat.” So we made a ladder. At the top is a
+singer the listener finds human, at 6.5 out of 7. That's a small neural network,
+and we only use it to compare. Sent through our own throat it's still 6.5, so
+the throat isn't the problem. At the bottom is Ada, at 4.5 in the same song.
+
+Then we moved one thing at a time from one to the other. Timbre, weight and
+vowel quality didn't cost anything alone. The movement inside the notes did. It
+took a point from the reference and gave Ada half a point back.
+
+It would have been nice if that had told us what to do. People spread the
+movement over the whole note, and ours happens near the edges. So we spread it
+out, and it lost four out of four. “Falling” became “fwoah-ling”. A slow
+entrance is worse than a still vowel. This is everything we tried, blind:
+
+| Idea | Result |
+| --- | --- |
+| Take only the clearest recordings | No difference |
+| Share the time between sounds by how much they move | Lost 4 of 4 |
+| Larger movements | Lost 4 of 4 |
+| A quick entrance, then more movement | No difference |
+| Even out the loudness of the sounds | No difference |
+| Consonants and entrances from the better singer | Half a point |
+| Tongue further back in “ee” | “Shuh-uz” |
+| Push harder, 4 or 8 dB | Worse, “a buzzer” |
+| **Push softer, 4 dB** | **Won 4 of 4** |
+| Push softer, 8 dB | Muffled |
+
+Ada and Byron read aloud to be understood. We sang slow songs with that same
+push. Now a sung note is made with 4 dB less, and is just as loud. We also
+compared held vowels with those of 20 singers, which the listener knows nothing
+about. Eight out of ten came closer.
+
+| Miss in dB | a | e | i | o | u |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ada, before | 7.2 | 6.3 | 8.6 | 9.0 | 5.3 |
+| Ada, after | 5.6 | 4.9 | 8.4 | 7.6 | 4.6 |
+| Byron, before | 6.3 | 8.1 | 9.9 | 13.8 | 10.5 |
+| Byron, after | 5.3 | 7.5 | 10.4 | 12.6 | 14.3 |
+
+Byron's “oo” got worse. His vowel has a different shape from the singers', and
+that's not about push.
+
+**A test that said no.** The softer push broke an old test: a note that should
+grow by 12 dB grew by 10. We wrote that number down in the first place, so we
+went to see where the rest had gone. A harder push opens the jaw. That moves the
+first resonance, and sometimes it lands on a harmonic, or leaves it. We
+corrected the loudness by adding up the smooth spectrum, but only the harmonics
+make sound. Some notes were 2.7 dB off, and the softer push had just moved the
+fault to where the test could see it. Now we add up the harmonics, and every push
+changes the level by what it says, at every pitch.
+
+**The recordings are the ceiling.** We took Ada's real recordings, slowed
+them down and gave them the melody. They score 5 out of 7. Our Ada also scores 5.
+She was recorded in 2003, reading 1,132 sentences evenly in a studio. You can't get
+more life out of her than she put in. So the next step isn't another rule, but
+another reader.

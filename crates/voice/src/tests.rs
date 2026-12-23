@@ -64,8 +64,11 @@ fn pitch(audio: &[f32], low: f32, high: f32) -> f32 {
 }
 
 fn hold(hz: f32, colour: Colour) -> Vec<f32> {
+    hold_shape(vowel(), hz, colour)
+}
+
+fn hold_shape(shape: Shape, hz: f32, colour: Colour) -> Vec<f32> {
     let palette = Palette::default();
-    let shape = vowel();
     let mut audio = vec![0.0; SAMPLE_RATE as usize + LATENCY];
     Throat::new().render(&mut audio, |_| palette.mix(&shape, &colour, hz, -20.0));
     audio.split_off(LATENCY + 2400)
@@ -101,6 +104,8 @@ fn the_folds_change_the_balance_of_harmonics() {
 
 /// Reported by ear as “a bit flat”. A louder note was the same note turned up.
 /// Twenty singers and 28 actors open the voice, and the singers do it more.
+/// The jaw opens as well, and then a resonance may land on a harmonic. The note
+/// still grows by as much as you ask for.
 #[test]
 fn a_harder_push_opens_the_voice() {
     let cases = [130.0, 261.0, 392.0]
@@ -116,9 +121,30 @@ fn a_harder_push_opens_the_voice() {
         let gain = whole(&loud) - whole(&soft);
         let first = power(&loud, hz) - power(&soft, hz);
         let third = power(&loud, high) - power(&soft, high);
-        assert!((gain - 12.0).abs() < 1.5, "{hz} Hz grows by {gain:.1} dB, not 12");
+        assert!((gain - 12.0).abs() < 0.3, "{hz} Hz grows by {gain:.1} dB, not 12");
         assert!(first < dull * gain, "{hz} Hz: the first harmonic grows by {first:.1}");
         assert!(third > bright * gain, "{hz} Hz: the ring grows by {third:.1}");
+    }
+}
+
+/// Reported by ear as “electric”. The voices sang as hard as they read aloud.
+/// Singers of a calm, held vowel are duller than that, and no quieter. The folds
+/// are equally steady here, because jitter alone blurs the high harmonics.
+#[test]
+fn a_note_is_sung_more_gently_than_a_word_is_read() {
+    for hz in [130.0, 196.0, 261.0, 392.0] {
+        let steady = Shape { poise: 1.0, ..vowel() };
+        let made = |song| hold_shape(steady, hz, Colour { song, ..Colour::default() });
+        let (read, sung) = (made(0.0), made(1.0));
+        let whole = |audio: &[f32]| {
+            10.0 * (audio.iter().map(|x| x * x).sum::<f32>() / audio.len() as f32).log10()
+        };
+        let high = (2600.0_f32 / hz).round() * hz;
+        let ring = |audio: &[f32]| power(audio, high) - whole(audio);
+        let level = whole(&sung) - whole(&read);
+        let softer = ring(&read) - ring(&sung);
+        assert!(level.abs() < 0.3, "{hz} Hz changes by {level:.1} dB when sung");
+        assert!((1.0..5.0).contains(&softer), "{hz} Hz rings {softer:.1} dB less when sung");
     }
 }
 

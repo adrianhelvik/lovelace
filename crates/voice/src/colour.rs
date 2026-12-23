@@ -43,6 +43,13 @@ fn opening(harmonic: f32, hz: f32) -> f32 {
 /// above 1 kHz were 5 dB louder than that.
 const SPOKEN: f32 = 0.6;
 
+/// People push harder when they read aloud than when they sing a slow song. A
+/// sung note is made with this much less push than a spoken sound, in dB, and
+/// is as loud. That brought held vowels closer to those of 20 singers in 8 of
+/// 10 cases, and won all four songs in a blind test. With twice as much the
+/// voices were muffled. With a harder push they buzzed.
+const GENTLE: f32 = 4.0;
+
 /// A person steps back from the microphone before a shout. This share of the
 /// extra level goes, and the sound of the effort stays.
 const STEP_BACK: f32 = 0.5;
@@ -146,6 +153,15 @@ fn bump(hz: f32, center: f32, octaves: f32) -> f32 {
     (-0.5 * x * x).exp()
 }
 
+/// The power of a note with this spectrum, of which only the harmonics sound.
+fn whole(spectrum: &[f32; BANDS], hz: f32) -> f32 {
+    (1..)
+        .map(|k| k as f32 * hz)
+        .take_while(|&f| f <= hz.max(5000.0))
+        .map(|f| 10.0_f32.powf(read(spectrum, f) / 10.0))
+        .sum()
+}
+
 impl Palette {
     /// `level` is in dB. `hz` is zero where the folds are apart.
     pub fn mix(&self, shape: &Shape, colour: &Colour, hz: f32, level: f32) -> Posture {
@@ -153,8 +169,10 @@ impl Palette {
         let voiced = shape.voiced && hz > 0.0;
         let breath = (c.breath + shape.breath).clamp(0.0, 1.0);
         // A sung line replaces the melody of speech, and its accents with it.
-        let force = c.force + shape.force + shape.push * (1.0 - c.song.clamp(0.0, 1.0));
-        let openness = SPOKEN + (1.0 - SPOKEN) * c.song.clamp(0.0, 1.0);
+        let song = c.song.clamp(0.0, 1.0);
+        let push = c.force + shape.force + shape.push * (1.0 - song);
+        let force = push - GENTLE * song;
+        let openness = SPOKEN + (1.0 - SPOKEN) * song;
         let whisper = ((breath - 0.75) * 4.0).clamp(0.0, 1.0);
         let mut posture = Posture {
             hz: if voiced && whisper < 1.0 { hz } else { 0.0 },
@@ -167,18 +185,18 @@ impl Palette {
         .clamp(PRESSED, BREATHY);
         // A hard push also sharpens the corner in the pulse.
         posture.rd = (rd * (-0.04 * force).exp()).clamp(PRESSED, BREATHY);
-        let (mut before, mut after) = (0.0, 0.0);
+        let mut easy = [0.0; BANDS];
         for (band, out) in posture.spectrum.iter_mut().enumerate() {
             let f = self.hz[band];
-            let mut source = f / c.size.max(0.25);
             // Pull the spectrum from where this resonance used to be.
             let low = bump(f, 550.0, 0.75);
             let middle = bump(f, 1650.0, 0.55);
-            let jaw = c.jaw + JAW * force;
-            let shift = 0.45 * jaw * low + (0.38 * c.tongue - 0.10 * jaw) * middle
-                - c.lips * (0.16 * low + 0.24 * middle + 0.08 * bump(f, 2900.0, 0.5));
-            source *= (-shift).exp2();
-            let mut value = read(&shape.spectrum, source);
+            let mouth = |jaw: f32| {
+                let shift = 0.45 * jaw * low + (0.38 * c.tongue - 0.10 * jaw) * middle
+                    - c.lips * (0.16 * low + 0.24 * middle + 0.08 * bump(f, 2900.0, 0.5));
+                read(&shape.spectrum, f / c.size.max(0.25) * (-shift).exp2())
+            };
+            let mut value = 0.0;
             if voiced {
                 value += self.glottis.change(MODAL, rd, f / hz);
                 value -= whisper * 14.0 * bump(f, 180.0, 1.2);
@@ -187,30 +205,34 @@ impl Palette {
             value += ring * bump(f, 3050.0 * c.size.sqrt(), 0.32);
             value += 3.0 * c.metal * bump(f, 1300.0, 0.6) - 2.0 * c.metal * bump(f, 200.0, 0.8);
             value += 6.0 * (c.density - 0.5) * bump(f, 330.0, 1.0);
+            easy[band] = value + mouth(c.jaw);
+            value += mouth(c.jaw + JAW * force);
             if voiced {
                 let harmonic = f / hz;
-                let share = if harmonic > 0.7 { f + 700.0 } else { 0.0 };
-                before += share * 10.0_f32.powf(value / 10.0);
                 // The hiss of the breath doesn't follow a shout all the way up.
                 let top = 1.0 - (1.0 - openness) * 1.5 * smooth((f - 4000.0) / 3000.0);
                 value += force * (1.0 + openness * top * (opening(harmonic, f) - 1.0));
-                after += share * 10.0_f32.powf(value / 10.0);
             }
-            *out = value + level;
+            *out = value;
         }
         // An actor's anger keeps more of its noise than a singer's crescendo.
-        let tidy = 0.3 + 0.7 * c.song.clamp(0.0, 1.0);
-        // `force` is the change of the whole, whatever the vowel and the note.
-        let rest = if after > 0.0 { 10.0 * (before / after).log10() } else { 0.0 };
+        let tidy = 0.3 + 0.7 * song;
+        // `push` is the change of the whole, whatever the vowel and the note.
+        // The jaw moves the resonances on and off the harmonics, so count those.
+        let rest = if voiced {
+            10.0 * (whole(&easy, hz) / whole(&posture.spectrum, hz)).log10()
+        } else {
+            0.0
+        };
         for out in &mut posture.spectrum {
-            *out += force + rest - STEP_BACK * shape.force.max(0.0);
+            *out += level + push + rest - STEP_BACK * shape.force.max(0.0);
         }
         for i in 0..AIR {
             let calm = if voiced {
                 // Where noise carries the sound, as in a V or a voiced H,
                 // a singer needs it.
                 let vowel = 1.0 - smooth((shape.air[i] + 9.0) / 6.0);
-                vowel * (c.song * crate::interpolate(AIR_HZ[i], &CALM) - CLEARER * tidy * force)
+                vowel * (c.song * crate::interpolate(AIR_HZ[i], &CALM) - CLEARER * tidy * push)
             } else {
                 0.0
             };
