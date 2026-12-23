@@ -289,6 +289,32 @@ fn a_mirror_copies_speech() {
     assert!(mean.abs() < 6.0 && spread < 3.0, "level is off by {mean} with a spread of {spread}");
 }
 
+/// Heard at the start of a copied file: 0.6 seconds at full scale. The ear took
+/// anyone louder than its first guess for a shout. People who are settled go 8 dB
+/// above their strong vowels one time in a hundred.
+#[test]
+fn a_mirror_answers_a_stranger_at_the_right_level() {
+    let mut speaker = player("Oh, how are you? I was away.");
+    speaker.speak(false);
+    let said = run(&mut speaker, 2.6);
+    let level = |audio: &[f32]| 20.0 * (rms(audio) + 1e-5).log10();
+    for gain in [0.03, 0.3, 1.0, 3.0] {
+        let person: Vec<f32> = said.iter().map(|x| x * gain).collect();
+        let mut mirror = Player::new(ada());
+        mirror.mirror(true);
+        let first = reflect(&mut mirror, &person);
+        reflect(&mut mirror, &person);
+        let known = reflect(&mut mirror, &person);
+        for (i, (a, b)) in first.chunks(1200).zip(known.chunks(1200)).enumerate() {
+            if rms(&said[i * 1200..][..a.len()]) > 0.04 {
+                let off = level(a) - level(b);
+                let at = i as f32 * 0.05;
+                assert!(off.abs() < 8.0, "{off:.1} dB off at {at:.2} s for a person at {gain}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_key_gives_the_melody_to_a_mirror() {
     let mut speaker = player("Oh, how are you? I was away.");
@@ -301,7 +327,9 @@ fn a_key_gives_the_melody_to_a_mirror() {
     mirror.note_on(330.0);
     let sung = reflect(&mut mirror, &said[RATE..]);
     let mut right = 0;
-    let strong: Vec<_> = sung[RATE / 2..].chunks_exact(1200).filter(|x| rms(x) > 0.05).collect();
+    let parts: Vec<_> = sung[RATE / 2..].chunks_exact(1200).collect();
+    let loudest = parts.iter().map(|x| rms(x)).fold(0.0, f32::max);
+    let strong: Vec<_> = parts.iter().filter(|x| rms(x) > 0.3 * loudest).collect();
     for part in &strong {
         right += usize::from(cents(pitch(part, 330.0), 330.0).abs() < 60.0);
     }

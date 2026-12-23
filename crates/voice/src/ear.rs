@@ -43,6 +43,14 @@ const UNVOICED: f32 = 500.0;
 /// Histories of the pitch kept in mind.
 const PATHS: usize = 12;
 
+/// dB before the ear has heard anyone. Fainter voices stay faint.
+const FAINT: f32 = -50.0;
+/// People go this many dB above their own strong vowels in one frame of a
+/// hundred (28 actors, 30 seconds each).
+const SHOUT: f32 = 8.0;
+/// Voiced frames before the ear lets someone go that far.
+const ACQUAINTED: f32 = 200.0;
+
 #[derive(Clone, Copy)]
 struct Path {
     lag: usize,
@@ -68,6 +76,8 @@ pub struct Ear {
     climb: f32,
     /// dB of a strong vowel from this speaker, learned as they go.
     level: f32,
+    /// Voiced frames heard from this speaker.
+    known: usize,
     bands: Vec<f32>,
     register: f32,
     poise: f32,
@@ -101,12 +111,19 @@ impl Ear {
             period: 0.0,
             doubt: 0,
             climb: 0.0,
-            level: -30.0,
+            level: FAINT,
+            known: 0,
             bands: band_hz().collect(),
             register: register.log2(),
             poise: 0.0,
             rumble: (0.0, 0.0),
         }
+    }
+
+    /// Expect someone new, who may be louder or softer.
+    pub fn meet(&mut self) {
+        self.level = FAINT;
+        self.known = 0;
     }
 
     /// Listen to some samples at 24 kHz. `found` gets a shape for every
@@ -158,10 +175,21 @@ impl Ear {
         let strength = shape.spectrum[3..20].iter().sum::<f32>() / 17.0;
         if voiced {
             // Follow a louder voice in half a second and forget it in ten.
+            // From a stranger, the loudest vowel so far is the best guess at
+            // a strong one. The better the ear knows them, the more they can
+            // raise their voice before it changes its mind.
             let pull = if strength > self.level { 0.01 } else { 0.0005 };
             self.level += (strength - self.level).max(-30.0) * pull;
+            self.known += 1;
+            let room = SHOUT * (self.known as f32 / ACQUAINTED).clamp(0.4, 1.0);
+            self.level = self.level.max(strength - room);
             self.air(hz, &mut shape.air);
             shape.poise = self.poise;
+        } else {
+            // A sentence can start with an S. The strongest band of a hiss
+            // stays below the same line.
+            let peak = shape.spectrum.iter().copied().fold(FAINT, f32::max);
+            self.level = self.level.max(peak - SHOUT);
         }
         for level in &mut shape.spectrum {
             *level = (*level - self.level).max(-90.0);

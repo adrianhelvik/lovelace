@@ -532,6 +532,7 @@ impl Player {
             self.ease();
             self.keyed = false;
             self.heard = [Shape::default(); 2];
+            self.ear.meet();
             self.motion = Motion::Mirror;
         } else if !on && self.motion == Motion::Mirror {
             self.motion = Motion::Rest;
