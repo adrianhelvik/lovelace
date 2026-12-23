@@ -24,7 +24,7 @@ To write a file instead:
 cargo run --release -p lovelace-voice --example say -- ada hello.wav "Hello. I am made of measurements."
 ```
 
-In a score, choose `model: "ada"` or `model: "byron"`. Both render about 60
+In a score, choose `model: "ada"` or `model: "byron"`. Both render about 50
 times faster than real time.
 
 ## What happens when you press a key
@@ -35,8 +35,9 @@ times faster than real time.
    moved from sound to sound, 200 times a second. A shortest path picks
    movements that follow each other and suit their neighbours. Decision
    trees predict how long a sound takes, how the pitch moves and what the
-   mouth does in this context. A question climbs at the end unless it asks
-   “who” or “where”, and a short answer falls.
+   mouth does in this context. They know where a thought ends, and which kind
+   of T goes in “tea”, “stay” and “want to”. A question climbs at the end
+   unless it asks “who” or “where”, and a short answer falls.
 3. **A note slows the clock.** The mouth moves on through the vowel, ever more
    slowly, because nobody knows how long the note will be. A note is struck
    and eases off. Letting go sings the end of the syllable. If the next key
@@ -46,8 +47,9 @@ times faster than real time.
    part. Every control reaches the next cycle, about 11 ms later.
 
 There is no neural network and no recorded waveform in the program. The
-decision trees and the measurements were made beforehand, from
-[recordings of two people](voices/NOTICE.md).
+decision trees and the measurements were made beforehand. Ada and Byron
+aren't people: we measured [two synthetic speakers](voices/NOTICE.md) as they
+read 1,132 sentences aloud.
 
 ## One push moves everything
 
@@ -59,6 +61,10 @@ to 4 kHz by almost two. We measured that in 98 swells by 20 singers.
 The same number carries the attack of a note, the end of a breath, a high
 note, a high accent in speech and each cycle of vibrato. A harder key on a
 MIDI keyboard is a harder push, and `gain` in a score is one too.
+
+Nothing else changes the loudness. Tension, breath, jaw and the rest change the
+colour of a note and leave its level where it was. Only a full whisper is
+softer.
 
 ## Tell it how to say something
 
@@ -77,11 +83,11 @@ with the same program.
 | Against a plain reading | Pitch, semitones | Width of the melody | Climb over the sentence | Length |
 | --- | ---: | ---: | ---: | ---: |
 | Angry, people | +7.6 | −2.9 | +1.7 | ×0.81 |
-| Angry, ours | +6.1 | −1.8 | +1.8 | ×0.83 |
+| Angry, ours | +6.4 | −2.1 | +1.7 | ×0.83 |
 | Happy, people | +6.2 | +2.7 | +5.4 | ×0.90 |
-| Happy, ours | +5.4 | +0.6 | +4.5 | ×0.90 |
+| Happy, ours | +5.1 | +2.2 | +5.5 | ×0.89 |
 | Afraid, people | +6.9 | −2.8 | +3.1 | ×0.97 |
-| Afraid, ours | +5.9 | −2.7 | +2.8 | ×0.96 |
+| Afraid, ours | +6.3 | −3.0 | +2.1 | ×0.96 |
 
 Half of a louder mood stays out of the level you hear, as if the speaker took
 a step back from the microphone. The sound of the effort stays.
@@ -114,14 +120,12 @@ hand it over with `load`.
 
 ## How good is it?
 
-On 32 sentences that were kept out of the voice files, an independent
-speech recogniser misheard 5.6% of Ada's words and 6.0% of Byron's. It
-misheard 3.6% and 5.0% of the same speakers' own recordings, in the first 16
-of those sentences.
+We wrote 60 sentences that aren't in the voice files. An independent speech
+recogniser misheard 1.1% of Ada's words and 0.6% of Byron's. It misheard 0.4% and
+0.7% of the words when it heard the synthetic speakers we measured.
 
 You can still tell. An AI model that hears audio rates clips blind, out of
-7. Ada and Byron get 4.5 to 5 for speech, 5 to 5.5 for speech with
-directions and 4 to 5 for song. People and the best neural voice we tried get
-6.5. What gives the voice away most often is a long vowel that is too steady
-and consonants that run together.
+7. Ada and Byron get 5 to 5.5 for speech and for song. The speakers they were
+measured from get 7. What gives the voice away most often is a small word that
+goes by too quickly, such as the “you” in “if you dry them”.
 [The lab notebook](../../docs/voice-lab-notebook.md) has the tests.

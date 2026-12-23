@@ -110,6 +110,28 @@ fn a_long_note_keeps_its_level_and_stays_alive() {
 }
 
 
+/// Reported by ear as “a small detached scrape” after “slow”. The breath came
+/// from a spoken word, and was brighter than the note it followed.
+#[test]
+fn a_note_ends_clean() {
+    let treble = |audio: &[f32]| {
+        let turns: Vec<f32> = audio.windows(3).map(|w| w[0] - 2.0 * w[1] + w[2]).collect();
+        20.0 * rms(&turns).max(1e-7).log10()
+    };
+    for (voice, midi) in [("ada", 57.0), ("byron", 45.0)] {
+        for word in ["slˈoʊ", "ɹˈeɪn", "nˈoʊ", "mˈi"] {
+            let audio = sung_by(voice, Voice::default(), word, midi, 2.0);
+            let end = 2 * SAMPLE_RATE as usize;
+            let note = &audio[end - end / 6..end - end / 20];
+            let after = audio[end - end / 20..].chunks_exact(SAMPLE_RATE as usize / 100);
+            let faint = after.skip_while(|block| rms(block) > 0.03 * rms(note));
+            let most = faint.map(treble).fold(f32::MIN, f32::max);
+            let more = most - treble(note);
+            assert!(more < 2.0, "{voice} {word}: the breath is {more:.0} dB brighter");
+        }
+    }
+}
+
 #[test]
 fn a_rest_is_silent() {
     let word = |ipa: &str| {

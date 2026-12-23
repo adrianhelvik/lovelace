@@ -2,16 +2,26 @@
 
 ## Ada and Byron
 
-`ada.voice` and `byron.voice` hold measurements of two speakers from the
-[CMU ARCTIC databases](http://www.festvox.org/cmu_arctic/) by John Kominek
-and Alan W Black. Ada comes from the speaker called SLT and Byron from BDL.
-The names are ours. The speakers haven't taken part in this project or
-endorsed it.
+Neither of them is a person. `ada.voice` and `byron.voice` hold measurements
+of two synthetic speakers in
+[Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) by hexgrad, which is
+licensed under [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+Ada comes from the speaker called Heart and Byron from Michael. The names are
+ours, and hexgrad hasn't taken part in this project or endorsed it.
 
-These files are modified. We analysed the recordings and their larynx
-signals into spectra, turbulence, pitch and contact, kept the sounds that
-new sentences call for, grew decision trees on them and packed the result.
-They contain no waveform. The original licence follows.
+We had each of them read 1,132 sentences. We analysed the readings into
+spectra, turbulence, pitch and contact, kept the sounds that new sentences call
+for, grew decision trees on them and packed the result. For rhythm and melody
+the trees also learned from how the speakers would time 19,500 and 24,000
+sentences that [Tatoeba](https://tatoeba.org) contributors have placed in the
+public domain ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)). The
+files contain no waveform and no neural network.
+
+The 1,132 sentences and the sounds in them come from the
+[CMU ARCTIC databases](http://www.festvox.org/cmu_arctic/) by John Kominek
+and Alan W Black. Two of its speakers, SLT and BDL, also taught our tools where
+one sound ends and the next begins, and were the first Ada and Byron. The
+original licence follows.
 
 ```text
 

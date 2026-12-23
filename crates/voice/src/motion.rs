@@ -2,7 +2,7 @@
 //! its natural pace. A long note keeps the natural pace of the movements
 //! into and out of the vowel, and is one slow movement in between.
 
-use super::bank::{band_hz, Bank, Shape, Usual, AIR, BANDS, HOP_SECONDS};
+use super::bank::{band_hz, Bank, Shape, Usual, AIR, BANDS, HOP_SECONDS, MOMENTS, MOVES};
 use super::choose::Choice;
 use super::context::{self, Class};
 use super::ending::Ending;
@@ -22,8 +22,10 @@ const CLOSE: f32 = 8.0;
 /// A voice this far below its strongest is dying away, in dB.
 const DYING: f32 = 6.0;
 /// The loudness of a long note is the singer's. Its take may move it by up to
-/// this many dB.
+/// this many dB from how loud the speaker makes an accented vowel like it.
 const TAKES: f32 = 3.0;
+/// The level of a note comes from more than this many frames inside its edges.
+const EASE: usize = 8;
 /// Frames until a mouth that opens has reached the vowel of a long note. In
 /// 217 notes by ten singers the bands up to 4.5 kHz were within 3 dB of it
 /// after 40 ms and within 1 dB after 80. In speech it takes 30.
@@ -33,17 +35,9 @@ const OPEN: f32 = 16.0;
 const HURRIED: (f32, f32) = (8.0, 18.0);
 /// How much of the way a hurried one makes up for in a long note.
 const REACH: f32 = 0.8;
-/// Averaging takes and trees flattens the melody. This restores the range
-/// of the people who were recorded.
-const RANGE: f32 = 1.4;
-/// Those two people read calmly. In 220 sentences, 60 readers went as low as
-/// they do and much higher: the top tenth of their pitch was 4.3 semitones
-/// above the middle, and Ada's 2.7. An accent goes up by this much more, in
-/// octaves, once it is clearly above the middle.
-const LIFT: f32 = 2.2 / 12.0;
-const CLEAR: f32 = 1.3 / 12.0;
-/// The push behind the extra height, in dB per octave.
-const PUSH: f32 = 6.0;
+/// Trees guess the middle of what a reader might do, so their melody moves
+/// less than any reader's. This gives the rest back.
+const RANGE: f32 = 1.15;
 /// What a speaker adds to a word they lean on: octaves and dB. An accent of
 /// the top tenth of 60 readers is this far above an ordinary one.
 const LEAN: f32 = 3.0 / 12.0;
@@ -58,6 +52,11 @@ const LET_GO: (f32, f32, f32) = (0.35, 1.2 / 12.0, 2.0);
 const LUNGS: usize = 26;
 /// A syllable is never this far from the rest of its phrase, in dB.
 const CONTRAST: f32 = 6.0;
+/// The breath after a spoken word is this much louder than after a sung one, in
+/// dB. A singer's vowel has less air in it than a speaker's by as much.
+const SPILL: f32 = 14.0;
+/// How far a take moves toward the colour its new sentence asks for.
+const SETTLE: f32 = 0.5;
 
 /// The interval of one sound in samples.
 #[derive(Clone, Copy, Debug)]
@@ -131,6 +130,24 @@ pub fn trace(bank: &Bank, choice: &Choice, slots: &[Slot], samples: usize) -> Ve
             sighs.push(from..to);
         }
     }
+    for (at, from, to, stretch) in joins {
+        blend(&mut shapes, at, from, to, stretch);
+    }
+    let held: Vec<usize> = long.iter().map(|sound| sound.0).collect();
+    settle(bank, choice, slots, &held, &mut shapes);
+    for &(i, take, from, to, natural) in &long {
+        // The R in “hear” colours the vowel. The one in “the rain” waits.
+        let next = Some(choice.settings[i].next).filter(|_| !choice.settings[i].word_end);
+        let symbol = bank.takes[take].symbol;
+        let name = bank.names[usize::from(symbol)].as_str();
+        // A weak vowel has no shape of its own, however long it was.
+        let natural = if name == "ax" { 0.0 } else { natural };
+        let Some(usual) = bank.usually(symbol, next) else {
+            continue;
+        };
+        reach(usual, context::glides(name), natural, &mut shapes[from..to]);
+    }
+    support(bank, choice, slots, &mut shapes);
     for frames in sighs {
         sigh(&mut shapes, frames);
     }
@@ -141,30 +158,81 @@ pub fn trace(bank: &Bank, choice: &Choice, slots: &[Slot], samples: usize) -> Ve
             murmur(&mut shapes, frame(slots[i].start)..frame(slots[i].end));
         }
     }
-    for (at, from, to, stretch) in joins {
-        blend(&mut shapes, at, from, to, stretch);
-    }
-    for (i, take, from, to, natural) in long {
-        // The R in “hear” colours the vowel. The one in “the rain” waits.
-        let next = Some(choice.settings[i].next).filter(|_| !choice.settings[i].word_end);
-        let symbol = bank.takes[take].symbol;
-        let name = bank.names[usize::from(symbol)].as_str();
-        // A weak vowel has no shape of its own, however long it was.
-        let length = natural;
-        let natural = if name == "ax" { 0.0 } else { natural };
-        if let Some(usual) = bank.usually(symbol, next) {
-            reach(usual, context::glides(name), natural, &mut shapes[from..to]);
-        }
-        let stretch = (to - from) as f32 / length;
-        level(&mut shapes[from..to], life::smooth(stretch / ELASTIC - 1.0));
-    }
     for frames in hisses {
         hiss(&mut shapes[frames]);
     }
     for ending in choice.endings.iter().filter(|ending| ending.climbs) {
         wake(ending, choice, slots, &mut shapes);
     }
+    for i in 1..slots.len() {
+        let [before, now] = [i - 1, i].map(|i| choice.settings[i].class);
+        if now == Class::Pause && before.sonorant() && choice.sung[i - 1] {
+            let frames = slots[i - 1].start.div_ceil(HOP)..slots[i].end.div_ceil(HOP).min(total);
+            let middle = (slots[i].start + slots[i].end).div_ceil(2 * HOP);
+            release(&mut shapes, frames, middle);
+        }
+    }
     shapes
+}
+
+/// A sung note ends clean. Its last breath came with a spoken take, and stands
+/// out as a scrape behind the note.
+fn release(shapes: &mut [Shape], frames: std::ops::Range<usize>, middle: usize) {
+    let end = middle.min(frames.end);
+    let Some(last) = (frames.start..end).rev().find(|&i| shapes[i].voiced) else {
+        return;
+    };
+    for shape in &mut shapes[last + 1..end] {
+        for level in &mut shape.spectrum {
+            *level -= SPILL;
+        }
+    }
+}
+
+/// A take brings along the colour of the sentence it was cut from. Move every
+/// vowel and hum part of the way to what this sentence asks for, slowly, and
+/// leave its own quick movements alone. Then the two sides of a cut belong
+/// together.
+fn settle(bank: &Bank, choice: &Choice, slots: &[Slot], held: &[usize], shapes: &mut [Shape]) {
+    let mut knots: Vec<(f32, [f32; MOVES])> = Vec::new();
+    for (i, slot) in slots.iter().enumerate() {
+        let from = slot.start.div_ceil(HOP).min(shapes.len());
+        let to = slot.end.div_ceil(HOP).min(shapes.len());
+        if to <= from {
+            continue;
+        }
+        let size = (to - from) as f32;
+        // The silence of a stop has no colour, and a long note has its own.
+        let free = choice.settings[i].class.sonorant() && !held.contains(&i);
+        let Some(want) = choice.courses[i].as_ref().filter(|_| free) else {
+            knots.push((from as f32 + 0.5 * size, [0.0; MOVES]));
+            continue;
+        };
+        for (moment, want) in MOMENTS.iter().zip(want) {
+            let middle = from + (moment * size) as usize;
+            let reach = ((to - from) / 8).max(1);
+            let near = &shapes[middle.saturating_sub(reach).max(from)..(middle + reach).min(to)];
+            let mean = |band: usize| {
+                near.iter().map(|s| s.spectrum[band].max(-45.0)).sum::<f32>() / near.len() as f32
+            };
+            let have = bank.coarticulation.along(mean);
+            knots.push((middle as f32, std::array::from_fn(|m| SETTLE * (want[m] - have[m]))));
+        }
+    }
+    let mut next = 0;
+    for (frame, shape) in shapes.iter_mut().enumerate() {
+        let at = frame as f32;
+        while next < knots.len() && knots[next].0 <= at {
+            next += 1;
+        }
+        let (Some(b), Some(a)) = (knots.get(next).or(knots.last()), knots.get(next.max(1) - 1))
+        else {
+            return;
+        };
+        let amount = if b.0 > a.0 { ((at - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 0.0 };
+        let by = std::array::from_fn(|m| a.1[m] + amount * (b.1[m] - a.1[m]));
+        bank.coarticulation.shift(shape, &by);
+    }
 }
 
 /// Every take from the end of a sentence falls, and may creak or let go on the
@@ -439,20 +507,60 @@ fn dying(bank: &Bank, half: &Half) -> f32 {
     ((powers.len() - alive - 1) as f32).max(CLOSE)
 }
 
-/// A long note doesn't get softer because its take came from the end of a
-/// sentence.
-fn level(shapes: &mut [Shape], amount: f32) {
-    let last = shapes.len();
-    let powers: Vec<f32> = shapes.iter().map(Shape::power).collect();
-    let mut sorted = powers.clone();
-    sorted.sort_by(f32::total_cmp);
-    let usual = sorted[last / 2];
-    for (i, (shape, power)) in shapes.iter_mut().zip(powers).enumerate() {
-        let inside = ((i + 1).min(last - i) as f32 / (2.0 * CLOSE)).min(1.0);
-        let away = power - usual;
-        let change = amount * life::smooth(inside) * (TAKES * (away / TAKES).tanh() - away);
+/// A singer carries one voice through the whole note, from its first hum to its
+/// last. The takes come from all over the recordings, and one from the end of
+/// a sentence is 10 or 20 dB fainter. Bring each vowel and hum near to how
+/// loud the speaker usually makes it.
+fn support(bank: &Bank, choice: &Choice, slots: &[Slot], shapes: &mut [Shape]) {
+    let mut knots: Vec<(f32, f32)> = Vec::new();
+    for (i, slot) in slots.iter().enumerate() {
+        let from = slot.start.div_ceil(HOP).min(shapes.len());
+        let to = slot.end.div_ceil(HOP).min(shapes.len());
+        let symbol = choice.takes.get(i).map(|&take| bank.takes[take].symbol);
+        let (Some(symbol), true) = (symbol, to > from) else {
+            continue;
+        };
+        let class = choice.settings[i].class;
+        let long = to - from > 4 * EASE;
+        match bank.names[usize::from(symbol)].as_str() {
+            // The hum under an H belongs to the vowels around it, and a weak
+            // vowel leans on its neighbours.
+            "hh" => {}
+            "ax" if !long => {}
+            _ if choice.sung[i] && class.sonorant() => {
+                let Some(usual) = bank.usually(symbol, Some(choice.settings[i].next)) else {
+                    continue;
+                };
+                let change = |power: f32| {
+                    let away = power - usual.power;
+                    TAKES * (away / TAKES).tanh() - away
+                };
+                if long {
+                    let inside = from + EASE..to - EASE;
+                    knots.extend(inside.map(|k| (k as f32, change(shapes[k].power()))));
+                } else {
+                    // Its two halves may come from two takes.
+                    let takes = [choice.takes[i.max(1) - 1] + 1, choice.takes[i]];
+                    let power = takes.map(|take| bank.power(take)).iter().sum::<f32>() / 2.0;
+                    knots.push((0.5 * (from + to) as f32, change(power)));
+                }
+            }
+            _ => knots.extend([(from as f32, 0.0), (to as f32 - 1.0, 0.0)]),
+        }
+    }
+    let mut next = 0;
+    for (frame, shape) in shapes.iter_mut().enumerate() {
+        let at = frame as f32;
+        while next < knots.len() && knots[next].0 <= at {
+            next += 1;
+        }
+        let (Some(b), Some(a)) = (knots.get(next).or(knots.last()), knots.get(next.max(1) - 1))
+        else {
+            return;
+        };
+        let amount = if b.0 > a.0 { ((at - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 0.0 };
         for level in &mut shape.spectrum {
-            *level += change;
+            *level += a.1 + amount * (b.1 - a.1);
         }
     }
 }
@@ -578,15 +686,10 @@ fn blend(shapes: &mut [Shape], at: usize, from: usize, to: usize, stretch: f32) 
     }
 }
 
-fn lift(height: f32) -> f32 {
-    let height = height.max(0.0).powi(2);
-    LIFT * height / (height + CLEAR * CLEAR)
-}
-
 /// The natural pitch of the phrase in octaves, and the push behind it in dB.
-/// The takes give it detail and the trees keep the whole phrase on one line.
+/// The trees draw the melody. The takes were cut from other melodies, and give
+/// it only the small movements within a syllable.
 pub fn intonation(choice: &Choice, slots: &[Slot], shapes: &[Shape]) -> Vec<(f32, f32)> {
-    const MODEL: f32 = 0.3;
     let mut knots = Vec::new();
     for (i, slot) in slots.iter().enumerate() {
         if choice.settings[i].class.sonorant() {
@@ -600,38 +703,28 @@ pub fn intonation(choice: &Choice, slots: &[Slot], shapes: &[Shape]) -> Vec<(f32
     let line: Vec<f32> = (0..shapes.len())
         .map(|i| crate::interpolate(i as f32, &knots))
         .collect();
-    let line = smooth(&line, |_| 1.0, 8);
+    let melody = smooth(&line, |_| 1.0, 8);
     let raw: Vec<f32> = shapes.iter().map(|s| s.pitch).collect();
     let weight = |i: usize| if shapes[i].voiced { 1.0 } else { 0.001 };
     let slow = smooth(&raw, weight, 20);
     let fast = smooth(&raw, weight, 4);
-    let mixed: Vec<f32> = line
-        .iter()
-        .zip(&slow)
-        .map(|(line, slow)| MODEL * line + (1.0 - MODEL) * slow)
-        .collect();
     let voiced = || (0..shapes.len()).filter(|&i| shapes[i].voiced);
-    let middle = voiced().map(|i| mixed[i]).sum::<f32>() / voiced().count().max(1) as f32;
-    // Only an accent goes up. A weak syllable that is high already stays.
+    let middle = voiced().map(|i| melody[i]).sum::<f32>() / voiced().count().max(1) as f32;
     let accent = |what: fn(&super::choose::Accent) -> f32, reach| {
         track(slots, shapes.len(), choice.accents.iter().map(what), reach)
     };
     let mood = |what| linger(choice, slots, shapes.len(), what);
-    let strong = accent(|accent| accent.strong, 8);
     let lean = accent(|accent| accent.lean, 8);
     let press = accent(|accent| accent.lean, LUNGS);
     let after = accent(|accent| accent.after, 12);
     let (reach, height) = (mood(|mood| mood.reach), mood(|mood| mood.height / 12.0));
     let force = mood(|mood| mood.force);
-    let fall = falls(choice, slots, shapes, &mixed);
+    let fall = falls(choice, slots, shapes, &melody);
     let build = track(slots, shapes.len(), builds(choice, slots).into_iter(), LUNGS);
-    let lifts: Vec<f32> = (0..shapes.len())
-        .map(|i| strong[i] * lift(RANGE * (mixed[i] - middle)))
-        .collect();
     let mut course: Vec<f32> = (0..shapes.len())
         .map(|i| {
             let reach = reach[i] * (1.0 - LET_GO.0 * after[i]);
-            let moves = RANGE * (mixed[i] - middle - fall[i]) + lifts[i];
+            let moves = RANGE * (melody[i] - middle - fall[i]);
             middle + RANGE * fall[i] + reach * moves - LET_GO.1 * after[i] + build[i]
         })
         .collect();
@@ -653,8 +746,7 @@ pub fn intonation(choice: &Choice, slots: &[Slot], shapes: &[Shape]) -> Vec<(f32
     let contrast = contrast(slots, choice, shapes);
     (0..shapes.len())
         .map(|i| {
-            let push = PUSH * lifts[i] + LEAN_PUSH * press[i] - LET_GO.2 * after[i]
-                + choice.widen * contrast[i];
+            let push = LEAN_PUSH * press[i] - LET_GO.2 * after[i] + choice.widen * contrast[i];
             let lean = LEAN * lean[i] * free[i] * reach[i];
             let steady = 1.0 - 0.3 * (force[i] / 13.0).clamp(0.0, 1.0);
             (course[i] + steady * detail[i] + lean + height[i], push)

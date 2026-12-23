@@ -468,6 +468,12 @@ fn count(n: u64, out: &mut Vec<String>) {
 /// being told to, as in “the whole street” and “it took four hours”.
 const TELLING: &str = " never always even only all every everything everyone everybody nothing nobody nowhere none very really too still whole entire both same completely absolutely totally exactly two three four five six seven eight nine ten twenty fifty hundred thousand million ";
 
+/// Words that open a new clause. In 1,132 sentences read aloud, the reader
+/// paused before 55 in 100 of them where nobody had written a comma, if there
+/// were at least this many syllables on both sides.
+const CLAUSE: &str = " and but or when while because although though until before after since unless where who which whose if ";
+const BREATH: usize = 5;
+
 /// A piece of written text, in the order it is read.
 enum Piece {
     /// ARPABET sounds of one word, whether it is a little word and how hard
@@ -480,9 +486,42 @@ enum Piece {
     Direction(String),
 }
 
+impl Piece {
+    fn syllables(&self) -> usize {
+        let count = |sounds: &[String]| sounds.iter().filter(|name| stressed(name).1 >= 0).count();
+        match self {
+            Piece::Word(sounds, ..) => count(sounds),
+            Piece::Phonetic(written) => count(&phonetic(written)),
+            Piece::Mark(_) | Piece::Direction(_) => 0,
+        }
+    }
+
+    fn opens_with_consonant(&self) -> bool {
+        let consonant = |sounds: &[String]| sounds.first().is_some_and(|name| stressed(name).1 < 0);
+        match self {
+            Piece::Word(sounds, ..) => consonant(sounds),
+            Piece::Phonetic(written) => consonant(&phonetic(written)),
+            Piece::Mark(_) | Piece::Direction(_) => false,
+        }
+    }
+}
+
+/// A long sentence without a comma is read with one.
+fn breathe(pieces: &mut Vec<Piece>, clauses: &[usize]) {
+    for &at in clauses.iter().rev() {
+        let mark = |piece: &&Piece| !matches!(piece, Piece::Mark(_));
+        let before: usize = pieces[..at].iter().rev().take_while(mark).map(Piece::syllables).sum();
+        let after: usize = pieces[at..].iter().take_while(mark).map(Piece::syllables).sum();
+        if before >= BREATH && after >= BREATH {
+            pieces.insert(at, Piece::Mark(','));
+        }
+    }
+}
+
 fn pieces(text: &str) -> Vec<Piece> {
-    let mut pieces = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
     let mut leaning = false;
+    let (mut clauses, mut weak) = (Vec::new(), Vec::new());
     for (i, part) in text.split('/').enumerate() {
         if i % 2 == 1 {
             let mut rest = part;
@@ -538,6 +577,12 @@ fn pieces(text: &str) -> Vec<Piece> {
                             name.push('1');
                         }
                     }
+                    if is_in(CLAUSE) {
+                        clauses.push(pieces.len());
+                    }
+                    if written == "to" && !leaning {
+                        weak.push(pieces.len());
+                    }
                     pieces.push(Piece::Word(sounds, is_in(FUNCTION) && !leaning, lean));
                 }
             } else {
@@ -556,6 +601,15 @@ fn pieces(text: &str) -> Vec<Piece> {
             rest = &rest[end..];
         }
     }
+    // “To go” has the vowel of “the”, but “to eat” and “who to?” don't.
+    for at in weak {
+        if pieces.get(at + 1).is_some_and(Piece::opens_with_consonant) {
+            if let Piece::Word(sounds, ..) = &mut pieces[at] {
+                *sounds = vec!["t".into(), "ax0".into()];
+            }
+        }
+    }
+    breathe(&mut pieces, &clauses);
     pieces
 }
 
@@ -590,7 +644,8 @@ pub fn check(text: &str) -> Result<(), String> {
 }
 
 /// Write English text in the phonetic alphabet, as a dictionary would.
-/// Little words carry no stress mark. Punctuation and directions stay.
+/// Little words carry no stress mark. Punctuation and directions stay, and a
+/// long sentence gets a comma where a reader breathes.
 ///
 /// ```
 /// let written = lovelace_voice::transcribe("Did you hear the rain?");

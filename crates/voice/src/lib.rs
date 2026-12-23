@@ -1,8 +1,8 @@
-//! A voice made of measured movements and a glottal source. It learned how a
-//! person moves between sounds from recordings with a larynx signal, and it
-//! performs any words on any melody. Choosing movements uses decision trees
-//! and a shortest path. The sound is computed cycle by cycle. There is no
-//! neural network and no recorded waveform in the program.
+//! A voice made of measured movements and a glottal source. Each voice file
+//! describes how one speaker moves between sounds, measured while they read
+//! aloud, and performs any words on any melody. Choosing movements uses
+//! decision trees and a shortest path. The sound is computed cycle by cycle.
+//! There is no neural network and no recorded waveform in the program.
 //!
 //! [`Voice`] knows one person. [`Voice::perform`] turns sounds into a
 //! [`Performance`] whose timing can still change. [`Palette::mix`] turns a

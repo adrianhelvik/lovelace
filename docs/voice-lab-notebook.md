@@ -3171,3 +3171,106 @@ them down and gave them the melody. They score 5 out of 7. Our Ada also scores 5
 She was recorded in 2003, reading 1,132 sentences evenly in a studio. You can't get
 more life out of her than she put in. So the next step isn't another rule, but
 another reader.
+
+## Another reader
+
+Ada's recordings were the ceiling, so we went looking for someone else to
+read the same 1,132 sentences. We chose two speakers who don't exist:
+[Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), a neural voice, reads a
+sentence very well. Too large and too slow to play, but a speaker doesn't have
+to be. We measured its readings the way we measured the people, and grew new
+voice files from them. The program still has no neural network in it.
+
+The first try lost to Ada. This is what was in the way.
+
+**A copy tells you which half is broken.** We put the reader's own movements
+through our throat, frame by frame. The listener gave the copy 7 out of 7,
+three times, and the same sentences from our voice 5. So the throat is fine and
+the choosing isn't. Then we swapped one thing at a time:
+
+| The timing is | The melody is | The sounds are | Score |
+| --- | --- | --- | ---: |
+| The reader's | Ours | The reader's | 7, 7, 7 |
+| Ours | Ours | The reader's | 6, 6, 6 |
+| Ours | Ours | Ours | 5, 5, 5.5 |
+
+**What went into the file was wrong in places.** Creak was filed as whisper. The
+border between two words was off by 15 ms or more. And a fluent reader stops
+where nobody wrote a comma: 219 silences were hiding inside other sounds, waiting
+to be pasted into the middle of a sentence. Each silence now has its own place.
+
+**There are many kinds of T.** On 60 new sentences, T alone made up a third of our
+worst mistakes. The one in “tea” ends in a puff of air. The one in “stay”
+doesn't, and in “want to” there is hardly one at all. The voice files already
+knew what the surroundings ask of a consonant. We only listened for vowels and
+hums. “Standing” went from “s … anding”, at 2.5, to 5.5, and the new version won
+six out of six. A long sentence also gets a breath before “when” or “and”, and
+“to” is “tuh” before a consonant.
+
+**Rhythm needs more sentences than sounds do.** What did you *do* with the blue
+umbrella? The reader spends 325 ms on that “do”. We spent 70. Nothing in our 1,132
+sentences says that a thought can end without a pause, because “and” and “when”
+turn up fewer than 50 times each. The reader can plan a sentence without saying it,
+50 times faster, so we had it plan thousands and grew the rhythm and the melody
+from those. The trees also get to know the small words around a sound.
+
+| On 60 new sentences, against the reader | Before | After |
+| --- | ---: | ---: |
+| Length of a word, off by | 52 ms | 40 ms |
+| The worst 3% of the words, off by | 130 ms | 90 ms |
+| Melody, correlation | 0.56 | 0.80 |
+
+**That was the flat part.** Trees that learn from too little play it safe. The old
+melody moved by 2.5 semitones where the reader's moves by 3.5. We had hidden
+that by stretching it and adding height to every accent, which made each
+“never” in “he never said goodbye, and she never asked him why” the same. Both
+patches are gone. The trees now move by 3.6 on their own.
+
+**The reader mumbles too.** The listener couldn't hear the “I” in “I can't find
+it”. Neither could we, in the reading. It gave that word 15 ms of whisper, where Ada's
+first recordings have 95 ms of voice. It does the same to every sentence that
+starts with a vowel, unless something comes first. With one comma in front, the “I” is loud
+for 6 ms. With two and a space, for 60. We asked it to read 328 sentences again.
+
+What didn't help: tuning the costs of a path, which were as good as they get,
+and more recordings. Twice as many bring a mouth 0.1 dB closer to the reader's.
+
+### What the listener heard that the tests didn't
+
+With 3,031 tests passing, the listener still found a “small detached scrape”
+after “slow”, a “sharp tick” inside “suppose you” and a “rain” that “loses too
+much vocal weight”. Each came with a time, and each had a cause.
+
+**The tick was a pause with the wrong name.** We looked for silences 45 dB below
+the voice. The reader breathes in some of them, at 40. So a Z was 350 ms long,
+and most of it was somebody getting ready to say the next word. Looking
+from 36 dB down, we found 545 pauses in the two voices that nobody had written.
+The rhythm got better too, because those sounds no longer teach the trees that a
+Z is long. Ada's words are now 37 ms off instead of 40.
+
+**The scrape was a spoken breath after a sung note.** Singers have much less
+air in their vowels than speakers do, and we knew that. But the breath that
+follows the last vowel still came from speech, up to 13 dB brighter than the
+note. It's now 14 dB softer after a note.
+
+**The weight went missing in the last consonant.** We brought each long vowel to
+the speaker's usual level and left the N after it as faint as it was at the end
+of some sentence. Now every vowel and hum of a sung word is brought along. The
+end of “here” went from 25 dB below its note to 6.
+
+**One control, one change.** A test for clicks failed, and the culprit was
+loudness. Breath makes the pulse of the folds rounder, and a round pulse has a
+strong first harmonic. So a breathy note was 8 dB louder, a tense one 8 dB
+softer, and a whisper louder than the voice. Colours now leave the level alone.
+
+| Blind, out of 7 | Old Ada and Byron | New | The readers |
+| --- | ---: | ---: | ---: |
+| Six new sentences, human | 3.8 | 5.3 | 7 |
+| Five songs, human | 4.2 | 5.2 | |
+| Five songs, beauty | 4.1 | 5.4 | |
+
+The last two repairs went back to the listener, still blind. The new version won
+all four times that a difference could be heard. “Suppoh-ss-tick-you” became
+“suppose you”. What's left is a long last note in a man's voice, where the
+breath runs out too soon, and small words such as “we” in “we painted the fence”,
+which go by too quickly.

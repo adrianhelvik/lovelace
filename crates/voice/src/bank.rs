@@ -45,7 +45,7 @@ pub const MOUTH: std::ops::Range<usize> = 2..46;
 /// Directions in which a mouth mostly moves. Three moments of each sound
 /// are described by this many numbers.
 pub const MOVES: usize = 8;
-const MOMENTS: [f32; 3] = [0.2, 0.5, 0.8];
+pub const MOMENTS: [f32; 3] = [0.2, 0.5, 0.8];
 
 /// The slow spectrum early, midway and late in a sound.
 pub type Course = [[f32; MOVES]; 3];
@@ -79,6 +79,25 @@ impl Coarticulation {
             .map(|_| Forest::read(&mut || r.u8()))
             .collect::<Option<_>>()?;
         Some(Self { mean, moves, trees })
+    }
+
+    /// Where a slow spectrum lies along each move.
+    pub fn along(&self, level: impl Fn(usize) -> f32) -> [f32; MOVES] {
+        self.moves.map(|direction| {
+            let bands = direction.iter().zip(&self.mean).zip(MOUTH);
+            bands.map(|((a, mean), band)| a * (level(band).max(-45.0) - mean)).sum()
+        })
+    }
+
+    /// Move a mouth this far along each of the moves.
+    pub fn shift(&self, shape: &mut Shape, by: &[f32; MOVES]) {
+        for (direction, by) in self.moves.iter().zip(by) {
+            for (i, (band, a)) in MOUTH.zip(direction).enumerate() {
+                // The highest bands fade into the ones without a model.
+                let edge = ((direction.len() - i) as f32 / 8.0).min(1.0);
+                shape.spectrum[band] += edge * by * a;
+            }
+        }
     }
 
     pub fn expect(&self, features: &[f32]) -> Course {
@@ -129,6 +148,8 @@ enum Beside {
 #[derive(Clone, Debug)]
 pub struct Usual {
     path: Vec<Shape>,
+    /// How loud an accented one is, in dB.
+    pub power: f32,
 }
 
 impl Usual {
@@ -242,7 +263,7 @@ impl Bank {
 
     fn decode(bytes: &[u8]) -> Option<Self> {
         let mut r = Reader(bytes);
-        if r.take(8)? != b"LVOICE2\0" {
+        if r.take(8)? != b"LVOICE3\0" {
             return None;
         }
         let register = r.f32()?;
@@ -417,7 +438,18 @@ impl Bank {
                 sum
             })
             .collect();
-        Usual { path }
+        let mut powers: Vec<f32> = some.iter().map(|(take, _)| self.power(*take)).collect();
+        powers.sort_by(f32::total_cmp);
+        Usual {
+            path,
+            power: powers[powers.len() / 2],
+        }
+    }
+
+    /// How loud a take is where it can wait.
+    pub fn power(&self, index: usize) -> f32 {
+        let take = &self.takes[index];
+        self.at(self.steady(index) as f32, take.start, take.start + take.frames).power()
     }
 
     fn beside(&self, next: u8) -> Beside {

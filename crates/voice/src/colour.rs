@@ -61,6 +61,9 @@ const JAW: f32 = 0.022;
 /// The noise between the harmonics grows less than they do, by this much.
 const CLEARER: f32 = 0.55;
 
+/// A whisper is this much softer than the voice it replaces, in dB.
+const HUSH: f32 = 8.0;
+
 /// The live controls of the instrument. The default leaves a voice as it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Colour {
@@ -153,13 +156,18 @@ fn bump(hz: f32, center: f32, octaves: f32) -> f32 {
     (-0.5 * x * x).exp()
 }
 
-/// The power of a note with this spectrum, of which only the harmonics sound.
-fn whole(spectrum: &[f32; BANDS], hz: f32) -> f32 {
-    (1..)
-        .map(|k| k as f32 * hz)
-        .take_while(|&f| f <= hz.max(5000.0))
-        .map(|f| 10.0_f32.powf(read(spectrum, f) / 10.0))
-        .sum()
+/// The power of a vowel with this spectrum. Of a note only the harmonics sound,
+/// and a whisper fills everything between them.
+fn whole(spectrum: &[f32; BANDS], hz: f32, whisper: f32) -> f32 {
+    const STEP: f32 = 50.0;
+    let sum = |from: f32, step: f32| -> f32 {
+        let power = |f: f32| 10.0_f32.powf(read(spectrum, f) / 10.0);
+        let count = ((hz.max(5000.0) - from) / step) as usize;
+        (0..=count).map(|k| power(from + k as f32 * step)).sum::<f32>() * step
+    };
+    let sung = if whisper < 1.0 { (1.0 - whisper) * sum(hz, hz) } else { 0.0 };
+    let blown = if whisper > 0.0 { whisper * sum(100.0, STEP) } else { 0.0 };
+    sung + blown
 }
 
 impl Palette {
@@ -185,7 +193,6 @@ impl Palette {
         .clamp(PRESSED, BREATHY);
         // A hard push also sharpens the corner in the pulse.
         posture.rd = (rd * (-0.04 * force).exp()).clamp(PRESSED, BREATHY);
-        let mut easy = [0.0; BANDS];
         for (band, out) in posture.spectrum.iter_mut().enumerate() {
             let f = self.hz[band];
             // Pull the spectrum from where this resonance used to be.
@@ -205,7 +212,6 @@ impl Palette {
             value += ring * bump(f, 3050.0 * c.size.sqrt(), 0.32);
             value += 3.0 * c.metal * bump(f, 1300.0, 0.6) - 2.0 * c.metal * bump(f, 200.0, 0.8);
             value += 6.0 * (c.density - 0.5) * bump(f, 330.0, 1.0);
-            easy[band] = value + mouth(c.jaw);
             value += mouth(c.jaw + JAW * force);
             if voiced {
                 let harmonic = f / hz;
@@ -217,10 +223,12 @@ impl Palette {
         }
         // An actor's anger keeps more of its noise than a singer's crescendo.
         let tidy = 0.3 + 0.7 * song;
-        // `push` is the change of the whole, whatever the vowel and the note.
-        // The jaw moves the resonances on and off the harmonics, so count those.
+        // `push` is the change of the whole, whatever the vowel, the note and the
+        // colour. A round, breathy pulse has a strong first harmonic, and the jaw
+        // moves the resonances on and off the others, so count what sounds.
         let rest = if voiced {
-            10.0 * (whole(&easy, hz) / whole(&posture.spectrum, hz)).log10()
+            let (own, now) = (&shape.spectrum, &posture.spectrum);
+            10.0 * (whole(own, hz, 0.0) / whole(now, hz, whisper)).log10() - HUSH * whisper
         } else {
             0.0
         };

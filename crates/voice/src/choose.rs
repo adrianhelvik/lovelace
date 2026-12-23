@@ -22,6 +22,9 @@ const CROWD: usize = 400;
 /// Without it a vowel can be right on its own and wrong between its
 /// neighbours, which sounds like sand on the voice.
 const FIT: f32 = 0.3;
+/// The same for a consonant that isn't hummed. There are several kinds of T,
+/// and the one in “tea” breaks “it isn't” and “want to” apart.
+const FIT_HARD: f32 = 0.5;
 /// A sung vowel comes from a take with time to reach its shape.
 const SUNG_VOWEL_FRAMES: f32 = 44.0;
 
@@ -34,6 +37,8 @@ pub struct Choice {
     pub takes: Vec<usize>,
     /// Predicted length of each sound in frames.
     pub frames: Vec<f32>,
+    /// The colour that each sound's surroundings ask for.
+    pub courses: Vec<Option<Course>>,
     /// Predicted pitch early, midway and late in each sound, in octaves.
     pub pitch: Vec<[f32; 3]>,
     /// How questions and short answers end.
@@ -42,15 +47,15 @@ pub struct Choice {
     pub moods: Vec<Mood>,
     /// Each with the silence before it.
     pub sentences: Vec<Range<usize>>,
+    /// Which sounds have a note.
+    pub sung: Vec<bool>,
     /// Extra contrast between loud and soft syllables, for an even reader.
     pub widen: f32,
 }
 
-/// The weight of the syllable a sound belongs to.
+/// What somebody leaned on, for each sound.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Accent {
-    /// 1 in an accented syllable, 0 in a weak one.
-    pub strong: f32,
     /// See [`Sound::lean`].
     pub lean: f32,
     /// From 0 to 1 after a word somebody leaned on, until the phrase ends.
@@ -79,11 +84,6 @@ fn accents(sounds: &[Sound], settings: &[Setting]) -> Vec<Accent> {
                 (word, leaned) = (sounds[i].word, lean);
             }
             Accent {
-                strong: match sounds[k].stress {
-                    1 if !sounds[k].function => 1.0,
-                    2 => 0.4,
-                    _ => 0.0,
-                },
                 lean,
                 after: if sounds[i].word == word { 0.0 } else { leaned },
             }
@@ -172,10 +172,7 @@ pub fn choose(bank: &Bank, sounds: &[Sound]) -> Choice {
         frames.push(length);
         pitch.push(contour);
         courses.push(
-            setting
-                .class
-                .sonorant()
-                .then(|| bank.coarticulation.expect(&setting.features)),
+            (setting.class != Class::Pause).then(|| bank.coarticulation.expect(&setting.features)),
         );
     }
     // Ask for takes from the right part of the voice. The end of a long
@@ -215,7 +212,12 @@ pub fn choose(bank: &Bank, sounds: &[Sound]) -> Choice {
                         + alphabet.distance(bank.takes[take + 1].next, settings[i + 1].next));
                 for side in 0..2 {
                     if let Some(want) = &courses[i + side] {
-                        cost += FIT * misfit(&bank.courses[take + side], want, side);
+                        let weight = if settings[i + side].class.sonorant() {
+                            FIT
+                        } else {
+                            FIT_HARD
+                        };
+                        cost += weight * misfit(&bank.courses[take + side], want, side);
                     }
                     cost += suit(
                         bank,
@@ -240,11 +242,13 @@ pub fn choose(bank: &Bank, sounds: &[Sound]) -> Choice {
         takes: shortest(bank, sounds, &settings, &lanes),
         settings,
         frames,
+        courses,
         pitch,
         endings,
         accents,
         moods,
         sentences,
+        sung: sounds.iter().map(|sound| sound.note.is_some()).collect(),
         widen: (LIVELY / bank.evenness - 1.0).clamp(0.0, 0.8),
     }
 }
@@ -483,6 +487,12 @@ const CLOSED: f32 = 20.0;
 /// How much longer the vowel gets in a word that somebody leans on.
 const LINGER: f32 = 0.15;
 
+/// The rest of a length is the take's own. A take comes from another sentence,
+/// with another rhythm.
+const TRUST: f32 = 0.8;
+/// The trees learned the logarithm of a length, and its mean is a little low.
+const MEAN: f32 = 1.02;
+
 /// Natural length of a sound when its two halves come from these takes.
 pub fn natural_frames(bank: &Bank, choice: &Choice, i: usize) -> f32 {
     let mut frames = 0.0;
@@ -501,15 +511,10 @@ pub fn natural_frames(bank: &Bank, choice: &Choice, i: usize) -> f32 {
         frames *= 2.0;
     }
     let frames = frames.max(1.0);
-    let trust = if choice.settings[i].class.closure() {
-        0.2
-    } else {
-        0.25
-    };
     let alone = |ending: &&Ending| ending.alone && (ending.accent..ending.phrase.end).contains(&i);
     let setting = &choice.settings[i];
     let frames = frames * choice.endings.iter().find(alone).map_or(1.0, |_| linger(setting));
-    let frames = ((1.0 - trust) * frames.ln() + trust * (1.05 * choice.frames[i]).ln()).exp();
+    let frames = ((1.0 - TRUST) * frames.ln() + TRUST * (MEAN * choice.frames[i]).ln()).exp();
     let frames = if setting.class == Class::VoicedStop && frames > CLOSED {
         CLOSED + 0.3 * (frames - CLOSED)
     } else if setting.class.vowel() {

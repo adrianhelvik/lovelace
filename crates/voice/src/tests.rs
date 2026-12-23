@@ -621,7 +621,8 @@ fn a_mouth_turns_once_in_a_long_vowel_at_most() {
 }
 
 /// Reported by ear as “a bit flat”. Singers change the shape of a long vowel
-/// by 6 dB from start to end. Ours used to wait in the middle.
+/// by 6 dB from start to end, and four speakers move 8 to 10 dB in these words.
+/// Ours used to wait in the middle.
 #[test]
 fn a_long_vowel_never_stands_still() {
     for name in Voice::NAMES {
@@ -649,7 +650,7 @@ fn a_long_vowel_never_stands_still() {
         }
         moves.sort_by(f32::total_cmp);
         let usual = moves[moves.len() / 2];
-        assert!((3.5..9.0).contains(&usual), "{name}: {usual:.1} dB from start to end");
+        assert!((3.5..10.0).contains(&usual), "{name}: {usual:.1} dB from start to end");
     }
 }
 
@@ -709,6 +710,22 @@ fn a_long_note_does_not_fade_with_its_sentence() {
                 let (low, high) = places.fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(x), h.max(x)));
                 assert!(high - low < 7.0, "{name} {word}: {:.0} dB in {long} s", high - low);
             }
+        }
+    }
+}
+
+/// Reported by ear as “loses too much vocal weight”. The N of “rain” came from
+/// the end of a sentence, and was 20 dB fainter than the note before it.
+#[test]
+fn the_last_hum_of_a_word_is_sung_too() {
+    for name in Voice::NAMES {
+        let voice = Voice::named(name).expect("a voice");
+        for word in ["ɹˈeɪn", "hˈɪɹ", "spˈɛl", "sˈʌm", "sˈɔŋ", "fˈɔl"] {
+            let (shapes, vowel) = held(voice, word, 1.6);
+            let most = |frames: &[Shape]| frames.iter().map(Shape::power).fold(f32::MIN, f32::max);
+            let note = most(&shapes[vowel.end - 60..vowel.end - 30]);
+            let hum = most(&shapes[vowel.end + 6..vowel.end + 10]);
+            assert!(note - hum < 13.0, "{name} {word} ends {:.0} dB below its note", note - hum);
         }
     }
 }
@@ -896,10 +913,17 @@ fn a_direction_changes_the_whole_speaker() {
 /// neither fell away like a plain reading.
 #[test]
 fn joy_is_wide_and_fear_is_narrow() {
+    let texts = [
+        "Maybe tomorrow it will be cold.",
+        "I think I have a doctor's appointment.",
+        "The airplane is almost full.",
+        "It's eleven o'clock.",
+        "I wonder what this is about.",
+    ];
     for name in Voice::NAMES {
         let voice = Voice::named(name).expect("a voice");
-        let text = "Maybe tomorrow it will be cold.";
-        let melody = |direction: &str| {
+        // Width and climb in semitones.
+        let melody = |direction: &str, text: &str| {
             let text = format!("[{direction}] {text}");
             let shapes = read_aloud(voice, &text).2;
             let voiced = shapes.iter().filter(|s| s.voiced);
@@ -907,7 +931,7 @@ fn joy_is_wide_and_fear_is_narrow() {
             let mut sorted = pitch.clone();
             sorted.sort_by(f32::total_cmp);
             let at = |share: f32| sorted[(share * (sorted.len() - 1) as f32) as usize];
-            // Semitones along the straight line through all but the last fall.
+            // Along the straight line through all but the last fall.
             let body = &pitch[..pitch.len() * 7 / 8];
             let center = 0.5 * (body.len() - 1) as f32;
             let mean = body.iter().sum::<f32>() / body.len() as f32;
@@ -916,7 +940,14 @@ fn joy_is_wide_and_fear_is_narrow() {
             let spread: f32 = (0..body.len()).map(|i| away(i).powi(2)).sum();
             (at(0.9) - at(0.1), tilt / spread * body.len() as f32)
         };
-        let (plain, happy, afraid) = (melody("plainly"), melody("happy"), melody("afraid"));
+        let usual = |direction: &str| {
+            let (wide, climb) = texts
+                .iter()
+                .map(|text| melody(direction, text))
+                .fold((0.0, 0.0), |sum, one| (sum.0 + one.0, sum.1 + one.1));
+            (wide / texts.len() as f32, climb / texts.len() as f32)
+        };
+        let (plain, happy, afraid) = (usual("plainly"), usual("happy"), usual("afraid"));
         assert!(happy.0 > 1.5 * afraid.0, "{name}: {:.1} and {:.1}", happy.0, afraid.0);
         for (feeling, climb) in [("happy", happy.1), ("afraid", afraid.1)] {
             assert!(climb > plain.1 + 1.5, "{name}, {feeling}: {climb:.1}, plain {:.1}", plain.1);
@@ -956,6 +987,27 @@ fn a_direction_lasts_until_the_next_one() {
     // A written pronunciation keeps it.
     let written = crate::transcribe("[a little sad] Come in.");
     assert_eq!(written, "[a little sad] kˈʌm ɪn.");
+}
+
+/// A reader said “to” in 30 ms where we took 90. We said “too”.
+#[test]
+fn to_is_weak_before_a_consonant() {
+    let written = crate::transcribe("I want to go to a place to eat, and who to?");
+    assert_eq!(written, "aɪ wˈɑnt tə ɡˈoʊ tu ə plˈeɪs tu ˈit, ənd hu tu?");
+}
+
+/// A listener on “the kettle was already singing when we came downstairs”: the
+/// clause is rushed, and gives “when” little room.
+#[test]
+fn a_long_sentence_has_room_for_a_breath() {
+    let breathes = |text: &str| crate::transcribe(text).contains(',');
+    assert!(breathes("The kettle was already singing when we came downstairs."));
+    assert!(breathes("She folded the letter twice and put it back in the drawer."));
+    assert!(!breathes("Bread and butter."));
+    assert!(!breathes("I know when you are lying."));
+    assert!(!breathes("Tell me the truth about when."));
+    let written = crate::transcribe("The kettle was already singing, when we came downstairs.");
+    assert_eq!(written.matches(',').count(), 1, "one breath is enough");
 }
 
 /// Leaning on a word used to give it a peak of its own. The words after it
@@ -1042,5 +1094,125 @@ fn a_voiced_stop_keeps_humming_between_vowels() {
         assert!(quarter > 0.9, "{name}: a quarter of them hums for {quarter:.2} or less");
         let long = lengths[lengths.len() * 9 / 10];
         assert!(long <= 110.0, "{name}: one in ten lasts {long} ms or more");
+    }
+}
+
+/// Reported by ear: “standing” came out as “s … anding”. English has several
+/// kinds of T, and the one after an S has no puff of air. In the recordings of
+/// four speakers it has 4 to 15 dB less than one that starts a stressed word. Ten
+/// words of each are a small sample, so ask for half of the smallest.
+#[test]
+fn a_t_after_an_s_has_no_puff() {
+    let level = |shape: &Shape| {
+        let bands = &shape.spectrum[2..60];
+        let power: f32 = bands.iter().map(|level| 10f32.powf(level / 10.0)).sum();
+        10.0 * (power / bands.len() as f32).log10()
+    };
+    // All the air between the closure and the voice, next to the vowel, in dB.
+    let puff = |voice: &Voice, word: &str| {
+        let text = format!("I think they saw the {word} again.");
+        let (sounds, slots, shapes) = read_aloud(voice, &text);
+        let t = voice.sound("t");
+        let at = sounds.iter().position(|s| Some(s.symbol) == t).expect("a T");
+        let vowel = (slots[at + 1].start + slots[at + 1].end) / 2 / HOP;
+        let from = slots[at].start / HOP;
+        let last = (from..vowel).rev().find(|&k| !shapes[k].voiced).unwrap_or(from);
+        let closed = (from..=last)
+            .min_by(|&a, &b| level(&shapes[a]).total_cmp(&level(&shapes[b])))
+            .unwrap_or(from);
+        let air = |shape: &Shape| 10f32.powf((level(shape) - level(&shapes[vowel])) / 10.0);
+        10.0 * shapes[closed..=last].iter().map(air).sum::<f32>().log10()
+    };
+    for name in Voice::NAMES {
+        let voice = Voice::named(name).expect("a voice");
+        let mean = |words: [&str; 10]| words.iter().map(|word| puff(voice, word)).sum::<f32>() / 10.0;
+        let after_s = mean([
+            "store", "stall", "steam", "stick", "stool", "stone", "steak", "star", "stamp", "stand",
+        ]);
+        let first = mean([
+            "tore", "tall", "team", "tick", "tool", "tone", "take", "tar", "tan", "town",
+        ]);
+        assert!(first - after_s > 2.0, "{name}: {after_s:.1} dB after S, {first:.1} dB without");
+    }
+}
+
+/// Reported by ear: “crowded syllables, with ‘do’ arriving too quickly”. A
+/// speaker slows down where a thought ends, even if nobody pauses.
+#[test]
+fn a_thought_ends_slowly() {
+    for name in Voice::NAMES {
+        let voice = Voice::named(name).expect("a voice");
+        let vowel = |text: &str, word: usize| {
+            let (sounds, slots, _) = read_aloud(voice, text);
+            let inside = |s: &Sound| s.word == word && s.stress >= 0;
+            let at = sounds.iter().position(inside).expect("a vowel");
+            (slots[at].end - slots[at].start) as f32
+        };
+        // The same word where a thought ends, and where it goes on.
+        let ends = vowel("She sat down and cried.", 3)
+            + vowel("We went home when it rained.", 3)
+            + vowel("I will go if you want.", 3)
+            + vowel("What did you do with the key?", 4);
+        let goes_on = vowel("She put down the book.", 3)
+            + vowel("We have home cooking there.", 3)
+            + vowel("I will go back there.", 3)
+            + vowel("What did you do that for?", 4);
+        let slower = ends / goes_on;
+        assert!(slower > 1.12, "{name} takes {slower:.2} times as long");
+    }
+}
+
+/// Reported by ear: “can't find the other half”. The speaker that the voice
+/// learned from had swallowed the “I” in front of it.
+#[test]
+fn the_first_word_is_said() {
+    for name in Voice::NAMES {
+        let voice = Voice::named(name).expect("a voice");
+        let texts = [
+            "I can't find the other half of this puzzle.",
+            "I think we should ask someone who knows.",
+            "I forgot my keys again.",
+            "It got so quiet that I could hear the snow.",
+            "I had faith in them.",
+        ];
+        for text in texts {
+            let (_, slots, shapes) = read_aloud(voice, text);
+            let level = |shape: &Shape| shape.spectrum[3..40].iter().sum::<f32>() / 37.0;
+            let mut voiced: Vec<f32> = shapes.iter().filter(|s| s.voiced).map(level).collect();
+            voiced.sort_by(f32::total_cmp);
+            let strong = voiced[voiced.len() * 4 / 5];
+            let word = &shapes[slots[1].start / HOP..slots[1].end / HOP];
+            let said = word.iter().filter(|s| s.voiced && level(s) > strong - 12.0).count();
+            assert!(said >= 6, "{name} “{text}”: {} ms", 5 * said);
+        }
+    }
+}
+
+/// Reported by ear as “a sharp tick” inside “suppose you”. The reader had
+/// stopped after the Z, and the silence was filed as a part of it. Only a stop
+/// can wait behind closed lips.
+#[test]
+fn no_sound_hides_a_pause() {
+    for name in Voice::NAMES {
+        let bank = &Voice::named(name).expect("a voice").0;
+        let power = |frame: usize, take: &bank::Take| {
+            bank.at(frame as f32, take.start, take.start + take.frames).power()
+        };
+        let mut levels: Vec<f32> = bank.takes.iter().map(|take| power(take.anchor, take)).collect();
+        levels.sort_by(f32::total_cmp);
+        let loud = levels[levels.len() * 9 / 10];
+        for take in &bank.takes {
+            let sound = bank.names[usize::from(take.symbol)].as_str();
+            if matches!(sound, "pau" | "p" | "t" | "k" | "b" | "d" | "g" | "ch" | "jh") {
+                continue;
+            }
+            let quiet = (take.start..take.start + take.frames).map(|k| power(k, take) < loud - 36.0);
+            let longest = quiet.fold((0, 0), |(run, most), quiet| {
+                let run = if quiet { run + 1 } else { 0 };
+                (run, most.max(run))
+            });
+            let ms = 5 * longest.1;
+            assert!(ms < 170, "{name}: silent for {ms} ms inside “{sound}”");
+        }
     }
 }

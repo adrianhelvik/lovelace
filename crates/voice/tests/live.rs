@@ -198,18 +198,18 @@ fn an_open_mouth_and_a_closed_one_differ() {
     assert!(openness(&player) > closed + 20.0);
 }
 
-/// The largest jump between samples, against the usual one. A click shows
-/// up as a jump far beyond the ones each cycle makes.
+/// The largest jump between samples, against the usual one before and after.
+/// A click shows up as a jump far beyond the ones each cycle makes.
 #[test]
 fn hands_can_jump_without_a_click() {
     let mut player = player("Leave the window open");
     player.touch().vibrato = 0.0;
     player.note_on(220.0);
-    let steady = run(&mut player, 1.5);
+    run(&mut player, 1.0);
     let jump = |audio: &[f32]| {
         audio.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
     };
-    let usual = jump(&steady[RATE / 2..]);
+    let mut before = jump(&run(&mut player, 0.5));
     for change in [
         (|p: &mut Player| p.touch().colour.jaw = 1.0) as fn(&mut Player),
         |p| p.touch().colour.breath = 0.6,
@@ -220,7 +220,46 @@ fn hands_can_jump_without_a_click() {
     ] {
         change(&mut player);
         let moved = jump(&run(&mut player, 0.3));
-        assert!(moved < 2.5 * usual, "{moved} against {usual}");
+        run(&mut player, 0.2);
+        let after = jump(&run(&mut player, 0.5));
+        let usual = before.max(after);
+        assert!(moved < 2.0 * usual, "{moved} against {usual}");
+        before = after;
+    }
+}
+
+/// One control, one change. A colour once also moved the loudness: a breathy
+/// note was 8 dB louder, a tense one 8 dB softer, and a whisper was louder
+/// than the voice.
+#[test]
+fn a_colour_is_not_a_loudness() {
+    for (name, hz) in [("ada", 262.0), ("byron", 131.0)] {
+        let voice = Voice::named(name).unwrap();
+        let line = Line::new(voice, &voice.read_text("/nˈoʊ/"));
+        let level = |change: fn(&mut Player)| {
+            let mut player = Player::new(voice);
+            player.load(line.clone());
+            player.touch().vibrato = 0.0;
+            player.note_on(hz);
+            change(&mut player);
+            run(&mut player, 1.0);
+            20.0 * rms(&run(&mut player, 0.5)).log10()
+        };
+        let plain = level(|_| ());
+        for change in [
+            (|p: &mut Player| p.touch().colour.jaw = 1.0) as fn(&mut Player),
+            |p| p.touch().colour.lips = 1.0,
+            |p| p.touch().colour.breath = 0.6,
+            |p| p.touch().colour.tension = 1.0,
+            |p| p.touch().colour.metal = 1.0,
+            |p| p.touch().colour.density = 1.0,
+            |p| p.touch().colour.twang = 1.0,
+        ] {
+            let moved = level(change) - plain;
+            assert!(moved.abs() < 1.0, "{name} is {moved:.1} dB louder");
+        }
+        let whisper = level(|p| p.touch().colour.breath = 1.0) - plain;
+        assert!((-12.0..-1.5).contains(&whisper), "{name} whispers {whisper:.1} dB louder");
     }
 }
 
@@ -387,10 +426,12 @@ fn a_held_note_never_stands_still() {
 /// of the syllable takes no longer than it does in speech.
 #[test]
 fn a_note_ends_soon_after_the_hand_lets_go() {
-    for word in ["ɹˈeɪn", "nɑ", "hˈɪɹ", "lˈaɪt", "spˈɛl"] {
+    for word in ["ɹˈeɪn", "nɑ", "hˈɪɹ", "lˈaɪt", "spˈɛl", "ˈɪf"] {
         let line = Line::new(ada(), &ada().read_text(&format!("/{word}/")));
         let beat = line.spoken.beats[0];
         let spoken = (beat.end - beat.start) as f32 / RATE as f32;
+        // However long it lasts, a held note waits here.
+        let waits = (beat.hold - beat.start) as f32 / RATE as f32;
         for held in [0.05, 0.15, 0.3, 2.0] {
             let mut player = Player::new(ada());
             player.load(line.clone());
@@ -402,7 +443,7 @@ fn a_note_ends_soon_after_the_hand_lets_go() {
                 run(&mut player, 0.01);
                 left += 0.01;
             }
-            let most = spoken - held.min(0.15) + 0.05;
+            let most = spoken - held.min(waits) + 0.05;
             assert!(left < most, "{word}: {left:.2} s after {held} s, {spoken:.2} s in speech");
         }
     }
@@ -472,5 +513,45 @@ fn every_consonant_is_sung_however_the_notes_are_played() {
                 }
             }
         }
+    }
+}
+
+/// Reported by ear as “loses substance”. “No” was 9 dB softer than “ah”: a long
+/// note kept the level of the take it came from, however faintly that was said.
+#[test]
+fn a_melody_does_not_lose_a_word() {
+    for (name, notes) in [("ada", [220.0, 330.0, 440.0]), ("byron", [110.0, 165.0, 220.0])] {
+        let voice = Voice::named(name).unwrap();
+        for hz in notes {
+            let level = |word: &str| {
+                let mut player = Player::new(voice);
+                player.load(Line::new(voice, &voice.read_text(&format!("/{word}/"))));
+                player.touch().vibrato = 0.0;
+                player.note_on(hz);
+                run(&mut player, 0.5);
+                20.0 * rms(&run(&mut player, 1.0)).log10()
+            };
+            let ah = level("nɑ");
+            for word in ["ɹˈeɪn", "lˈiv", "nˈoʊ", "lˈɛt", "ɹˈʌn", "mˈun"] {
+                let less = ah - level(word);
+                assert!(less < 8.0, "{name}: “{word}” at {hz} Hz is {less:.1} dB below “ah”");
+            }
+        }
+    }
+}
+
+/// “Nothing” went to 1.5 times full scale, and a speaker stops at one.
+#[test]
+fn a_shout_fits_in_the_speaker() {
+    let voice = Voice::named("byron").unwrap();
+    let line = Line::new(voice, &voice.read_text("Nothing grows here except grass and stone."));
+    for force in [0.0, 12.0] {
+        let mut player = Player::new(voice);
+        player.load(line.clone());
+        player.touch().colour.force = force;
+        player.speak(false);
+        let audio = run(&mut player, 1.0);
+        let peak = audio.iter().fold(0.0_f32, |most, x| most.max(x.abs()));
+        assert!((0.7..1.0).contains(&peak), "{peak} at {force} dB");
     }
 }

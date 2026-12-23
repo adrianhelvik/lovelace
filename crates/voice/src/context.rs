@@ -48,10 +48,6 @@ impl Class {
         )
     }
 
-    pub fn closure(self) -> bool {
-        matches!(self, Self::Stop | Self::VoicedStop | Self::Affricate)
-    }
-
     pub fn sonorant(self) -> bool {
         self.vowel() || matches!(self, Self::Nasal | Self::Liquid | Self::Glide)
     }
@@ -135,7 +131,37 @@ pub fn sigh(bank: &Bank, symbol: u8, setting: &Setting) -> bool {
         && class(name(setting.next)).sonorant()
 }
 
-pub const FEATURES: usize = 37;
+/// Features that describe a sound's place, for the shape of its movement.
+const PLACES: usize = 37;
+/// And the small words around it, which only rhythm and melody listen to.
+pub const FEATURES: usize = PLACES + 5;
+
+/// Small words in the order that the trees know them. A speaker slows down in
+/// front of “and” and hurries over “of the”.
+const SMALL: [&str; 72] = [
+    "dh ax", "ax", "t ax", "ah v", "ih z", "ay", "ax n d", "ih n", "y uw", "aa r",
+    "f ao r", "dh ae t", "ih t", "w aa z", "w ih dh", "aa n", "hh ae v", "dh ey", "hh iy",
+    "b iy", "n aa t", "w iy", "dh ih s", "dh eh r", "m ay", "d uw", "hh ih z", "y ao r",
+    "w ah t", "ae n", "t uw", "k ae n", "f r ah m", "ae z", "hh ae z", "ae t", "b ay",
+    "m iy", "sh iy", "b ah t", "n ow", "hh er", "ih f", "hh uw", "b ih n", "hh ae d",
+    "w er", "dh ae n", "w uh d", "ao r", "w eh n", "w ih l", "s ow", "aw er", "k uh d",
+    "d ih d", "dh eh m", "hh ih m", "d ah z", "ih t s", "sh uh d", "w eh r", "ah s",
+    "dh iy z", "dh ow z", "m ey", "w ih ch", "dh eh n", "m ah s t", "m ay t", "ae m",
+    "hh uw m",
+];
+
+/// Which small word this is. 0 is silence and 1 is any other word.
+fn small(bank: &Bank, word: &[Sound]) -> f32 {
+    let name = |sound: &Sound| bank.names[usize::from(sound.symbol)].as_str();
+    match word {
+        [only] if name(only) == "pau" => 0.0,
+        [first, ..] if first.function => {
+            let known = |small: &&str| small.split(' ').eq(word.iter().map(name));
+            SMALL.iter().position(|small| known(&small)).map_or(1.0, |i| i as f32 + 2.0)
+        }
+        _ => 1.0,
+    }
+}
 
 #[derive(Clone, Default)]
 struct Seat {
@@ -193,6 +219,19 @@ pub fn settings(bank: &Bank, sounds: &[Sound]) -> Vec<Setting> {
         start = end + 1;
     }
     let same = |a: usize, b: usize| sounds[a].word == sounds[b].word;
+    let mut words = Vec::new();
+    let mut inside = Vec::with_capacity(n);
+    for i in 0..n {
+        if i == 0 || pause(i) || pause(i - 1) || !same(i - 1, i) {
+            let end = (i + 1..n).find(|&k| pause(k) || !same(k, i)).unwrap_or(n);
+            words.push(small(bank, &sounds[i..if pause(i) { i + 1 } else { end }]));
+        }
+        inside.push(words.len() - 1);
+    }
+    let around = |i: usize, by: isize| {
+        let word = inside[i].checked_add_signed(by);
+        word.and_then(|word| words.get(word)).copied().unwrap_or(0.0)
+    };
     let category = |i: Option<usize>| i.filter(|&i| i < n).map_or(Class::Pause, |i| classes[i]);
     let closes = |i: Option<usize>| {
         i.filter(|&i| i < n)
@@ -281,6 +320,11 @@ pub fn settings(bank: &Bank, sounds: &[Sound]) -> Vec<Setting> {
                     flag(last + 1 < n && sounds[last + 1].function),
                     flag(first > 0 && sounds[first - 1].function),
                     i as f32 / n as f32,
+                    around(i, 0),
+                    around(i, -1),
+                    around(i, 1),
+                    around(i, -2),
+                    around(i, 2),
                 ],
             }
         })

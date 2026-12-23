@@ -13,6 +13,9 @@ use crate::{
 const RATE: f32 = SAMPLE_RATE as f32;
 /// Strong vowels sit a little below full scale.
 const LEVEL: f32 = -14.0;
+/// A shout goes past full scale. Peaks above this are rounded off, and
+/// everything below it passes untouched.
+const ROOM: f32 = 0.7;
 /// Notes aren't known in advance. Prefer takes a little above the middle of
 /// the register, in octaves.
 const SUNG_NOTE: f32 = 0.25;
@@ -46,6 +49,14 @@ pub struct Beat {
     /// Its sounds, counted from the start of the line.
     pub first: usize,
     pub last: usize,
+}
+
+impl Beat {
+    /// The vowel takes this many samples. A quarter of a short one is an edge.
+    fn vowel(&self) -> f32 {
+        let middle = self.close - self.hold;
+        (middle + middle.min(2 * EDGE)) as f32
+    }
 }
 
 /// One way of moving through the words.
@@ -690,6 +701,10 @@ impl Player {
         let rest = (output.len() - done) as f32;
         self.advance(rest);
         self.throat = Some(throat);
+        for sample in output.iter_mut().filter(|x| x.abs() > ROOM) {
+            let over = (sample.abs() - ROOM) / (1.0 - ROOM);
+            *sample = (ROOM + (1.0 - ROOM) * over / (1.0 + over)).copysign(*sample);
+        }
     }
 
     fn advance(&mut self, samples: f32) {
@@ -742,12 +757,19 @@ impl Player {
             }
             Motion::Leave { beat } => {
                 let Beat { hold, close, end, .. } = self.line.sung.beats[beat];
-                let (hold, close) = (hold as f32, close as f32);
+                let (hold, close, edge) = (hold as f32, close as f32, EDGE as f32);
+                // The vowel is over as quickly as in speech. Its middle hardly
+                // moves, so that passes first. A short one hurries at its edges.
+                let spoken = self.line.spoken.beats[beat].vowel();
+                let linger = (self.line.sung.beats[beat].vowel() - spoken).max(0.0);
+                let slow = linger.min(0.97 * (close - hold));
                 if (hold..close).contains(&self.playhead) {
-                    // Through what is left of the vowel as quickly as in speech.
-                    let slow = (LINGER as f32 * RATE).min(0.9 * (close - hold));
                     let speed = (close - hold) / (close - hold - slow);
                     self.playhead = (self.playhead + samples * speed).min(close);
+                } else if (hold - edge..close + edge).contains(&self.playhead) {
+                    let left = (2.0 * edge - (linger - slow)).max(0.5 * edge);
+                    let end = if self.playhead < hold { hold } else { close + edge };
+                    self.playhead = (self.playhead + samples * 2.0 * edge / left).min(end);
                 } else {
                     self.playhead += samples * self.pace(beat);
                 }
@@ -900,16 +922,9 @@ impl Vowels {
             .iter()
             .filter_map(|&(name, x, y, nominal)| {
                 let symbol = bank.symbol(name)?;
-                let mut shape = bank.usually(symbol, None)?.at(0.0);
-                // As loud as the speaker's vowels of this kind usually are.
-                let mut powers: Vec<f32> = bank
-                    .takes
-                    .iter()
-                    .filter(|t| t.symbol == symbol && t.stress == 1 && t.voiced)
-                    .map(|t| bank.at(t.anchor as f32, t.start, t.start + t.frames).power())
-                    .collect();
-                powers.sort_by(f32::total_cmp);
-                let gap = powers.get(powers.len() / 2)? - shape.power();
+                let usual = bank.usually(symbol, None)?;
+                let mut shape = usual.at(0.0);
+                let gap = usual.power - shape.power();
                 for level in &mut shape.spectrum {
                     *level += gap;
                 }
