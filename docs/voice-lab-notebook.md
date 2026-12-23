@@ -2999,3 +2999,68 @@ sample. Now each change lands up to 45 ms from the beat, a different way for
 each singer, and one note gets what the next one gives. The voices are 8 to
 40 ms apart on average and still finish together. We took the size from what
 is usual between singers and haven't measured it.
+
+## A vowel is a movement
+
+After all that the user still heard “a bit flat”. So we asked a simpler
+question. Where between a real recording and our voice does the life go?
+
+Both voices have sentences on file, spoken in one go. We turned those
+recordings into song, one step at a time, and the listener scored each step
+without knowing which was which.
+
+| | Ada, “why” | Ada, “spell” | Byron, “why” |
+| --- | ---: | ---: | ---: |
+| The recording, slowed down and given our melody | 5 | 5 | 5 |
+| The same words from our voice | 4 | 3 | 4 |
+| A well-known neural voice | 6 | 6.5 | 6 |
+
+Nothing was wrong with the takes we choose or how we join them. A line sung
+from one unbroken take scored no better than one built from pieces. The
+melody was innocent too. We borrowed the pitch of the neural voice, then drew
+a calmer one, and nobody could tell. Neither the silence between words nor
+the rounding in the voice files made a difference.
+
+What remained was the vowel. Ours “holds a fixed sound, then changes abruptly
+into the closing consonant”. The good ones “move continuously”. In numbers:
+
+| From the start of a long note to its end | The mouth travels | It ends up away from the start by |
+| --- | ---: | ---: |
+| The neural voice | 28.7 dB | 6.0 dB |
+| Ours, waiting on the usual vowel | 18.7 dB | 4.0 dB |
+| Ours, now | 18.1 dB | 4.8 dB |
+
+Half of our old way was trembling on the spot. That part is gone, and the
+rest now leads somewhere.
+
+We had built that wait on purpose. One frozen moment had sounded like a
+machine, so a long note settled on the average of 24 takes. An average is
+smooth, and it stands just as still.
+
+**A slow vowel is a slow movement.** Now nothing waits. A long note passes
+through its whole take, from the first frame to the last, as slowly as it has
+to. That alone won three pairs of three, clearly. Then it needed manners:
+
+- Stretch everything and the mouth opens like a yawn. It took 105 to 170 ms
+  to leave a consonant. The first and last frames now pass at the speed they
+  were spoken. The slow part comes in between.
+- A tremble is an accident of speech. Ten times slower it is a wobble, so the
+  slow frames are averaged with their neighbours.
+- A quick vowel never gets where it was going. Held for a second, “the” became
+  “thee” and “to” became “too”. The shorter the take, the more it leans
+  towards the vowel the speaker usually means.
+- A take from the end of a sentence dies away. Slowed down, Byron's “nah”
+  faded by 24 dB in the middle of the note. A test caught that one. The dying
+  keeps its own speed, and the loudness of a note belongs to the singer.
+
+In the last blind round the new version won every set.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Byron alone | 3.5 | 4.5 |
+| Ada alone | 4 | 5 |
+| Ada in “I hear the rain” | 4.5 | 5 |
+| The whole song | 4.5 | 5 |
+
+The slowed recordings scored 5 in their own round. So the singing seems to be
+about as human as the recordings it's made of, when they are sung this way.

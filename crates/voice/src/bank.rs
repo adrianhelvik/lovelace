@@ -139,11 +139,6 @@ impl Usual {
         let i = (place as usize).min(last);
         self.path[i].toward(&self.path[(i + 1).min(last)], place - i as f32)
     }
-
-    /// The next sound colours this one all the way.
-    pub fn moves(&self) -> bool {
-        self.path.len() > 1
-    }
 }
 
 /// Points on the way to a sound that colours a whole vowel.

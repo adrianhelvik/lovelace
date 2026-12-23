@@ -494,6 +494,24 @@ fn the_ear_tells_breath_from_voice() {
 /// How far forward the tongue is, in dB, at every frame of a word that is
 /// sung with its vowel `long` seconds long. Starts with the vowel.
 fn front(voice: &Voice, ipa: &str, long: f64) -> Vec<f32> {
+    let (shapes, vowel) = held(voice, ipa, long);
+    let scale = if voice.register() > 150.0 { 1.0 } else { 0.86 };
+    let level = |shape: &Shape, low: f32, high: f32| {
+        let bands = shape.spectrum.iter().zip(band_hz());
+        let inside: Vec<f32> = bands
+            .filter(|(_, hz)| (low * scale..high * scale).contains(hz))
+            .map(|(level, _)| *level)
+            .collect();
+        inside.iter().sum::<f32>() / inside.len() as f32
+    };
+    shapes[vowel]
+        .iter()
+        .map(|s| level(s, 1900.0, 2600.0) - level(s, 1000.0, 1700.0))
+        .collect()
+}
+
+/// A word sung with its vowel `long` seconds long, and where the vowel is.
+fn held(voice: &Voice, ipa: &str, long: f64) -> (Vec<Shape>, std::ops::Range<usize>) {
     let pause = voice.sound("pau").expect("silence");
     let quiet = voice.read_text("a").remove(0);
     let quiet = Sound {
@@ -522,41 +540,66 @@ fn front(voice: &Voice, ipa: &str, long: f64) -> Vec<f32> {
         start = end;
     }
     let shapes = performance.trace(&slots, start);
-    let scale = if voice.register() > 150.0 { 1.0 } else { 0.86 };
-    let level = |shape: &Shape, low: f32, high: f32| {
-        let bands = shape.spectrum.iter().zip(band_hz());
-        let inside: Vec<f32> = bands
-            .filter(|(_, hz)| (low * scale..high * scale).contains(hz))
-            .map(|(level, _)| *level)
-            .collect();
-        inside.iter().sum::<f32>() / inside.len() as f32
-    };
-    shapes[slots[vowel].start / HOP..slots[vowel].end / HOP]
-        .iter()
-        .map(|s| level(s, 1900.0, 2600.0) - level(s, 1000.0, 1700.0))
-        .collect()
+    (shapes, slots[vowel].start / HOP..slots[vowel].end / HOP)
 }
 
 const WORDS: [&str; 9] = [
     "hˈɪɹ", "jˈɔɹ", "ˈɪɹ", "nˈɪɹ", "kˈɑɹ", "ju", "jˈɛs", "wˈɛn", "fˈɔɹ",
 ];
 
-/// Reported by ear as “close-i-your-a-eyes” and “mor-neh-ing”.
+/// Reported by ear as “close-i-your-a-eyes” and “mor-neh-ing”. A mouth that
+/// turns back and forth adds a syllable.
 #[test]
-fn a_mouth_reaches_a_long_vowel_soon_and_then_holds_it() {
+fn a_mouth_turns_once_in_a_long_vowel_at_most() {
     for name in Voice::NAMES {
         let voice = Voice::named(name).expect("a voice");
-        for word in WORDS {
+        for word in WORDS.iter().chain(&["dɑd", "hɛd", "tʌt", "nˈoʊ", "dˈeɪ"]) {
             let front = front(voice, word, 1.2);
-            let held = front[front.len() * 2 / 5];
-            for (frame, now) in front.iter().enumerate().take(front.len() / 2).skip(36) {
-                assert!(
-                    (now - held).abs() < 3.5,
-                    "{name} {word}: {now:.0} dB after {} ms, then {held:.0}",
-                    frame * 5
-                );
+            let mut turns = 0;
+            let (mut low, mut high, mut way) = (front[24], front[24], 0);
+            for &now in &front[24..front.len() - 12] {
+                (low, high) = (low.min(now), high.max(now));
+                if way <= 0 && now - low > 5.0 || way >= 0 && high - now > 5.0 {
+                    turns += i32::from(way != 0);
+                    way = if now - low > 5.0 { 1 } else { -1 };
+                    (low, high) = (now, now);
+                }
             }
+            assert!(turns < 2, "{name} {word} turns {turns} times: {front:.0?}");
         }
+    }
+}
+
+/// Reported by ear as “a bit flat”. Singers change the shape of a long vowel
+/// by 6 dB from start to end. Ours used to wait in the middle.
+#[test]
+fn a_long_vowel_never_stands_still() {
+    for name in Voice::NAMES {
+        let voice = Voice::named(name).expect("a voice");
+        let mut moves = Vec::new();
+        for word in WORDS.iter().chain(&["dɑd", "hɛd", "tʌt", "nˈoʊ", "dˈeɪ"]) {
+            let (shapes, vowel) = held(voice, word, 1.2);
+            let mouth = |at: f32| {
+                let frame = vowel.start + (at * vowel.len() as f32) as usize;
+                let shape = shapes[frame].spectrum;
+                let mean = shape[4..44].iter().sum::<f32>() / 40.0;
+                shape.map(|level| level - mean)
+            };
+            let apart = |a: f32, b: f32| {
+                let (a, b) = (mouth(a), mouth(b));
+                let square: f32 = (4..44).map(|i| (a[i] - b[i]).powi(2)).sum();
+                (square / 40.0).sqrt()
+            };
+            // A quarter of a second in the middle, wherever it is.
+            for at in [0.25, 0.4, 0.55] {
+                let moved = apart(at, at + 0.2);
+                assert!(moved > 0.4, "{name} {word} waits at {at}: {moved:.1} dB");
+            }
+            moves.push(apart(0.1, 0.9));
+        }
+        moves.sort_by(f32::total_cmp);
+        let usual = moves[moves.len() / 2];
+        assert!((3.5..9.0).contains(&usual), "{name}: {usual:.1} dB from start to end");
     }
 }
 
@@ -581,20 +624,40 @@ fn a_mouth_opens_and_closes_at_its_own_pace() {
     for name in Voice::NAMES {
         let voice = Voice::named(name).expect("a voice");
         for word in ["dɑd", "ðɛs", "hɛd", "sɔs", "tʌt"] {
-            let front = front(voice, word, 1.2);
-            let held = front[front.len() / 2];
-            let away: Vec<f32> = front.iter().map(|now| (now - held).abs()).collect();
-            // It lets go at once. Easing in had made “the” into “thya”.
-            assert!(away[9] < 4.0, "{name} {word}: {:.1} dB away after 45 ms", away[9]);
-            let (open, close) = (18, front.len() - 24);
-            for frame in open..close {
-                assert!(
-                    away[frame] < 2.0,
-                    "{name} {word}: {:.0} dB away at {} of {} ms",
-                    away[frame],
-                    frame * 5,
-                    front.len() * 5
-                );
+            for long in [0.8, 1.6, 3.2] {
+                let front = front(voice, word, long);
+                let last = front.len() - 1;
+                for (edge, near, middle) in [
+                    (0, 18, last * 2 / 5),
+                    (last, last - 18, last * 4 / 5),
+                ] {
+                    let whole = front[middle] - front[edge];
+                    let share = (front[near] - front[edge]) / whole;
+                    assert!(
+                        whole.abs() < 6.0 || share > 0.4,
+                        "{name} {word}: {share:.1} of {whole:.0} dB in 90 of {} ms",
+                        front.len() * 5
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The takes in “nah” come from the end of a sentence, where the voice dies
+/// away. Slowed down, that took a second and 24 dB.
+#[test]
+fn a_long_note_does_not_fade_with_its_sentence() {
+    for name in Voice::NAMES {
+        let voice = Voice::named(name).expect("a voice");
+        for word in ["nɑ", "si", "stˈeɪ", "ɡɔn", "hɪɹ", "lˈaɪt", "ɹˈeɪn"] {
+            for long in [1.6, 3.2] {
+                let (shapes, vowel) = held(voice, word, long);
+                let vowel = &shapes[vowel];
+                let power = |place: f32| vowel[(vowel.len() as f32 * place) as usize].power();
+                let places = (4..=18).map(|i| power(i as f32 / 20.0));
+                let (low, high) = places.fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(x), h.max(x)));
+                assert!(high - low < 7.0, "{name} {word}: {:.0} dB in {long} s", high - low);
             }
         }
     }
@@ -630,7 +693,7 @@ fn a_held_the_opens_like_a_cup() {
         };
         let (the, cup, sit) = (front("ðˈə"), front("kˈʌp"), front("sˈɪt"));
         assert!(
-            the < cup + 0.3 * (sit - cup),
+            the < 0.5 * (cup + sit),
             "{name}: “the” at {the:.0} dB, “cup” {cup:.0}, “sit” {sit:.0}"
         );
     }

@@ -1,6 +1,6 @@
 //! Lay the chosen movements on the clock of a performance. Speech keeps
 //! its natural pace. A long note keeps the natural pace of the movements
-//! into and out of the vowel, and stays near its center in between.
+//! into and out of the vowel, and is one slow movement in between.
 
 use super::bank::{band_hz, Bank, Shape, Usual, AIR, BANDS, HOP_SECONDS};
 use super::choose::Choice;
@@ -10,14 +10,29 @@ use crate::life;
 use crate::SAMPLE_RATE;
 
 pub const HOP: usize = (SAMPLE_RATE as f32 * HOP_SECONDS) as usize;
-/// Beyond this stretch a sound gets a hold in its middle instead.
+/// Beyond this stretch a consonant waits in its middle instead of slowing
+/// down, and a vowel needs its folds kept together.
 const ELASTIC: f32 = 1.25;
-/// Leaving a Y, W, R or L is a sound in itself, and takes longer in a long
-/// note. After any other consonant the mouth just opens.
-const ENTRY: f32 = 2.0;
-/// The same goes for the way out, and it's longest before an R.
-const EXIT: f32 = 2.6;
-const EXIT_TO_R: f32 = 12.0;
+/// The recordings were measured every 5 ms, and the numbers tremble. In a note
+/// that lasts ten times longer the trembling would become a wobble. Average it
+/// away over this many frames either way, faster than any mouth moves.
+const TREMBLE: f32 = 3.0;
+/// Frames that a mouth needs to close behind a long vowel.
+const CLOSE: f32 = 8.0;
+/// A voice this far below its strongest is dying away, in dB.
+const DYING: f32 = 6.0;
+/// The loudness of a long note is the singer's. Its take may move it by up to
+/// this many dB.
+const TAKES: f32 = 3.0;
+/// Frames until a mouth that opens has reached the vowel of a long note. In
+/// 217 notes by ten singers the bands up to 4.5 kHz were within 3 dB of it
+/// after 40 ms and within 1 dB after 80. In speech it takes 30.
+const OPEN: f32 = 16.0;
+/// A recorded vowel of the first length never got to its shape, and one of the
+/// second did, in frames. The middle one in long notes has 19.
+const HURRIED: (f32, f32) = (8.0, 18.0);
+/// How much of the way a hurried one makes up for in a long note.
+const REACH: f32 = 0.8;
 /// Averaging takes and trees flattens the melody. This restores the range
 /// of the people who were recorded.
 const RANGE: f32 = 1.4;
@@ -44,16 +59,6 @@ const LUNGS: usize = 26;
 /// A syllable is never this far from the rest of its phrase, in dB.
 const CONTRAST: f32 = 6.0;
 
-/// Frames until a mouth that opens has reached the vowel of a long note, and
-/// for closing again. In 217 notes by ten singers the bands up to 4.5 kHz
-/// were within 3 dB of the vowel after 40 ms and within 1 dB after 80. In
-/// speech it takes 30.
-const OPEN: f32 = 16.0;
-/// After a glide the singer heads for the vowel this many frames into the
-/// note, and gets there after another `SETTLE`.
-const PROMPT: usize = 8;
-const SETTLE: f32 = 22.0;
-
 /// The interval of one sound in samples.
 #[derive(Clone, Copy, Debug)]
 pub struct Slot {
@@ -71,24 +76,20 @@ struct Half {
     /// Frames on the performance clock.
     from: usize,
     to: usize,
-    /// A hold waits this many frames at `rest`, then goes on to the end.
+    /// Frames to wait at the end.
     held: usize,
-    rest: usize,
+    /// The outer edge of the sound, if it has a pace of its own.
+    edge: Option<Edge>,
     lead: bool,
-    /// It starts by leaving a Y, W, R or L, which has its own pace.
-    glide: bool,
 }
 
-impl Half {
-    /// Frames before the hold, on the performance clock.
-    fn entry(&self) -> usize {
-        let moving = self.to - self.from - self.held;
-        if self.held == 0 {
-            return moving;
-        }
-        let share = (self.rest - self.first) as f32 / (self.end - self.first) as f32;
-        (share * moving as f32).round() as usize
-    }
+/// Where a mouth is busy with a consonant and won't slow down for a note.
+#[derive(Clone, Copy)]
+struct Edge {
+    /// One is natural.
+    speed: f32,
+    /// How many frames of the take pass before it slows down.
+    frames: f32,
 }
 
 /// Shapes at [`HOP`] intervals. Pitch holds the natural speech contour.
@@ -113,36 +114,21 @@ pub fn trace(bank: &Bank, choice: &Choice, slots: &[Slot], samples: usize) -> Ve
             hisses.push(from..to);
         }
         if let [a, b] = &halves[..] {
+            let natural = (a.end - a.first + b.end - b.first) as f32;
+            let stretch = (to - from) as f32 / natural;
+            if stretch > ELASTIC && choice.settings[i].class.sonorant() {
+                mend(&mut shapes[from..to]);
+                if choice.settings[i].class.vowel() {
+                    long.push((i, a.take, from, to, natural));
+                }
+            }
             if a.take != b.take && b.from > from && b.from < to {
-                joins.push((b.from, from, to));
+                joins.push((b.from, from, to, stretch));
             }
         }
         let symbol = halves.first().map(|half| bank.takes[half.take].symbol);
         if symbol.is_some_and(|symbol| context::sigh(bank, symbol, &choice.settings[i])) {
             sighs.push(from..to);
-        }
-        let setting = &choice.settings[i];
-        let [first, second] = &halves[..] else {
-            continue;
-        };
-        let natural = first.end - first.first + second.end - second.first;
-        let stretched = (to - from) as f32 > ELASTIC * natural as f32;
-        if (first.held > 0 || stretched) && setting.class.sonorant() {
-            // The R in “hear” colours the vowel. The one in “the rain” waits.
-            let next = Some(setting.next).filter(|_| !setting.word_end);
-            if let Some(usual) = bank.usually(bank.takes[first.take].symbol, next) {
-                let arrive = first.from + first.entry();
-                let name = |symbol: u8| bank.names[usize::from(symbol)].as_str();
-                let glides = context::glides(name(bank.takes[first.take].symbol))
-                    || next.is_some_and(|next| matches!(name(next), "y" | "w" | "r" | "l"));
-                // A vowel that goes nowhere stays open until the mouth closes.
-                let leave = if glides || !setting.class.vowel() {
-                    arrive + first.held
-                } else {
-                    to
-                };
-                long.push((usual, *first, arrive, leave, to));
-            }
         }
     }
     for frames in sighs {
@@ -155,11 +141,22 @@ pub fn trace(bank: &Bank, choice: &Choice, slots: &[Slot], samples: usize) -> Ve
             murmur(&mut shapes, frame(slots[i].start)..frame(slots[i].end));
         }
     }
-    for (at, from, to) in joins {
-        blend(&mut shapes, at, from, to);
+    for (at, from, to, stretch) in joins {
+        blend(&mut shapes, at, from, to, stretch);
     }
-    for (usual, first, arrive, leave, to) in long {
-        settle(bank, usual, &first, arrive, leave, to, &mut shapes);
+    for (i, take, from, to, natural) in long {
+        // The R in “hear” colours the vowel. The one in “the rain” waits.
+        let next = Some(choice.settings[i].next).filter(|_| !choice.settings[i].word_end);
+        let symbol = bank.takes[take].symbol;
+        let name = bank.names[usize::from(symbol)].as_str();
+        // A weak vowel has no shape of its own, however long it was.
+        let length = natural;
+        let natural = if name == "ax" { 0.0 } else { natural };
+        if let Some(usual) = bank.usually(symbol, next) {
+            reach(usual, context::glides(name), natural, &mut shapes[from..to]);
+        }
+        let stretch = (to - from) as f32 / length;
+        level(&mut shapes[from..to], life::smooth(stretch / ELASTIC - 1.0));
     }
     for frames in hisses {
         hiss(&mut shapes[frames]);
@@ -294,41 +291,36 @@ fn hiss(shapes: &mut [Shape]) {
     }
 }
 
-/// Bring a long sound to the way this speaker usually makes it. A single take
-/// has its accidents, and a long note would hold them up to the ear.
-fn settle(
-    bank: &Bank,
-    usual: &Usual,
-    first: &Half,
-    arrive: usize,
-    leave: usize,
-    to: usize,
-    shapes: &mut [Shape],
-) {
-    let take = &bank.takes[first.take];
-    // The breath behind a held note is steadier than the mouth.
-    let still = bank.at(first.rest as f32 - 1.0, take.start, take.start + take.frames);
-    let (prompt, rise) = if first.glide { (PROMPT, SETTLE) } else { (0, OPEN) };
-    let start = arrive.min(first.from + prompt);
-    // An R or an L colours the way there too, and the usual take has it.
-    let end = if usual.moves() { to } else { leave };
-    let fall = if leave == to { OPEN } else { SETTLE };
-    for frame in start..end {
-        let own = shapes[frame];
-        let loud = if (arrive..leave).contains(&frame) {
-            &still
-        } else {
-            &own
-        };
-        let done = frame.saturating_sub(leave) as f32 / (to - leave).max(1) as f32;
-        let mut goal = usual.at(done).like(loud);
-        goal.pitch = own.pitch;
-        let near = (frame - start) as f32 / rise;
-        // A jaw lets go at once and then settles. Easing in would drag every
-        // “the” through a Y.
-        let near = if first.glide { life::smooth(near) } else { 1.0 - (1.0 - near.min(1.0)).powi(3) };
+/// The folds may let go for a moment at the end of a take, or creak. Slowed
+/// down, that moment is a hole in the note.
+fn mend(shapes: &mut [Shape]) {
+    let edge = (shapes.len() / 4).min(10);
+    let inside = edge..shapes.len() - edge;
+    for shape in &mut shapes[inside] {
+        shape.voiced = true;
+        for air in &mut shape.air {
+            *air = air.min(-7.0);
+        }
+    }
+}
+
+/// A quick vowel is over before the mouth gets there. With more time it comes
+/// closer to the vowel this speaker means.
+fn reach(usual: &Usual, turns: bool, natural: f32, shapes: &mut [Shape]) {
+    let hurry = life::smooth((HURRIED.1 - natural) / (HURRIED.1 - HURRIED.0));
+    if hurry == 0.0 {
+        return;
+    }
+    // A diphthong passes the vowel in its first half and goes on.
+    let end = if turns { shapes.len() * 6 / 10 } else { shapes.len() };
+    let fall = if turns { 0.4 * end as f32 } else { OPEN };
+    for (frame, shape) in shapes.iter_mut().enumerate().take(end) {
+        let goal = usual.at(frame as f32 / end as f32).like(shape);
+        let near = 1.0 - (1.0 - ((frame + 1) as f32 / OPEN).min(1.0)).powi(3);
         let near = near.min(life::smooth((end - frame) as f32 / fall));
-        shapes[frame] = own.toward(&goal, near);
+        let own = *shape;
+        *shape = own.toward(&goal, REACH * hurry * near);
+        shape.pitch = own.pitch;
     }
 }
 
@@ -351,9 +343,8 @@ fn halves(
             from,
             to,
             held: 0,
-            rest: take.anchor.max(take.start + 1),
+            edge: None,
             lead: true,
-            glide: false,
         });
     }
     if let Some(&index) = choice.takes.get(i) {
@@ -365,9 +356,8 @@ fn halves(
             from,
             to,
             held: 0,
-            rest: take.start + take.frames,
+            edge: None,
             lead: false,
-            glide: false,
         });
     }
     if halves.len() < 2 {
@@ -379,63 +369,136 @@ fn halves(
         (halves[1].end - halves[1].first) as f32,
     ];
     let natural = sizes[0] + sizes[1];
-    let setting = &choice.settings[i];
+    let class = choice.settings[i].class;
+    let name = |symbol: u8| bank.names[usize::from(symbol)].as_str();
     let turn = slot.turn.map(|t| t.div_ceil(HOP).clamp(from, to));
     let stretch = length / natural;
-    let name = |symbol: u8| bank.names[usize::from(symbol)].as_str();
-    let before_r = setting.class.vowel() && name(setting.next) == "r" && !setting.word_end;
-    let gliding = matches!(name(setting.previous), "y" | "w" | "r" | "l");
-    // The colour of an R spreads over the whole vowel, unless the mouth is
-    // still busy leaving a glide.
-    let spread = before_r && !gliding;
-    let (split, held) = if setting.class == Class::Pause {
+    let (split, held) = if class == Class::Pause {
         // Let the last sound die away, and prepare the next one just in time.
         let tail = sizes[1].min(0.5 * length);
         let head = sizes[0].min(length - tail);
         (from + head as usize, (length - head - tail) as usize)
-    } else if stretch <= ELASTIC && turn.is_none() {
-        (from + (sizes[0] * stretch).round() as usize, 0)
+    } else if class.sonorant() || stretch <= ELASTIC {
+        // A slow vowel is a slow movement. Singers change the sound of a long
+        // one by 6 dB from start to end, and wait nowhere on the way.
+        (turn.unwrap_or(from + (sizes[0] * stretch).round() as usize), 0)
     } else {
-        let (entry, exit) = if setting.class.vowel() {
-            // Before a silence the vowel fades. Slowed down, a note would
-            // start to die long before its end.
-            let slowest = match name(setting.next) {
-                "r" if before_r => EXIT_TO_R,
-                "pau" => 1.12,
-                "y" | "w" | "l" | "r" if !setting.word_end => EXIT,
-                _ if context::glides(name(bank.takes[halves[0].take].symbol)) => 1.5,
-                _ => 1.12,
-            };
-            let arrival = if gliding { ENTRY } else { 1.12 };
-            (stretch.clamp(1.12, arrival), stretch.clamp(1.12, slowest))
-        } else if setting.class.sonorant() {
-            (stretch.clamp(1.0, EXIT), stretch.clamp(1.0, EXIT))
-        } else {
-            (1.0, 1.0)
-        };
-        let tail = turn
-            .map_or(sizes[1] * exit, |turn| (to - turn) as f32)
-            .min(0.7 * length);
-        let head = (sizes[0] * entry).min(length - tail);
-        (from + head as usize, (length - head - tail) as usize)
+        let head = sizes[0].min(length - sizes[1]);
+        (from + head as usize, (length - natural) as usize)
     };
     let split = split.clamp(from, to);
-    // Hold in whichever half owns the steadier moment. The first half
-    // reaches the target, so a diphthong waits there before turning.
     halves[0].to = split + held;
     halves[0].held = held;
-    if spread || context::glides(name(bank.takes[halves[0].take].symbol)) {
-        let take = &bank.takes[halves[0].take];
-        let open = take.start + (0.32 * take.frames as f32) as usize;
-        halves[0].rest = open.clamp(halves[0].first + 1, halves[0].end);
-    }
     halves[1].from = split + held;
-    halves[0].glide = gliding;
+    if class.vowel() {
+        // The mouth leaves a consonant and reaches the next one at its own
+        // pace, however long the note. It takes twice the time to leave a Y,
+        // W, R or L, and is on its way to an R or L all along.
+        let glide = |symbol: u8| matches!(name(symbol), "y" | "w" | "r" | "l");
+        let vowel = |symbol: u8| context::class(name(symbol)).vowel();
+        let (previous, next) = (choice.settings[i].previous, choice.settings[i].next);
+        halves[0].edge = (!vowel(previous)).then(|| Edge {
+            speed: if glide(previous) { 0.5 } else { 1.0 },
+            frames: busy(bank, &halves[0]),
+        });
+        halves[1].edge = (!vowel(next) && !glide(next)).then_some(Edge {
+            speed: 1.0,
+            frames: dying(bank, &halves[1]),
+        });
+    }
     halves
 }
 
-/// Two takes of a held vowel are never still. Move slowly back and forth
-/// through the real frames around the anchor.
+/// Frames until a mouth is halfway from the start of a sound to its middle.
+fn busy(bank: &Bank, half: &Half) -> f32 {
+    let take = &bank.takes[half.take];
+    let mouth = |frame: usize| {
+        let shape = bank.at(frame as f32, take.start, take.start + take.frames);
+        let power = shape.power();
+        shape.spectrum.map(|level| level.max(power - 40.0) - power)
+    };
+    let goal = mouth(half.end);
+    let away = |frame: usize| -> f32 {
+        let square = |(a, b): (&f32, &f32)| (a - b) * (a - b);
+        mouth(frame)[4..44].iter().zip(&goal[4..44]).map(square).sum::<f32>().sqrt()
+    };
+    let start = away(half.first);
+    let arrived = (half.first..half.end).rposition(|frame| away(frame) > 0.5 * start);
+    arrived.map_or(CLOSE, |frame| (frame + 1) as f32).max(CLOSE)
+}
+
+/// Frames at the end of a sound where the voice closes or dies away. A vowel
+/// from the end of a sentence does that for a tenth of a second or more, and
+/// slowed down it is no longer a vowel.
+fn dying(bank: &Bank, half: &Half) -> f32 {
+    let take = &bank.takes[half.take];
+    let power = |frame: usize| bank.at(frame as f32, take.start, take.start + take.frames).power();
+    let powers: Vec<f32> = (half.first..half.end).map(power).collect();
+    let top = powers.iter().copied().fold(f32::MIN, f32::max);
+    let alive = powers.iter().rposition(|power| *power > top - DYING).unwrap_or(0);
+    ((powers.len() - alive - 1) as f32).max(CLOSE)
+}
+
+/// A long note doesn't get softer because its take came from the end of a
+/// sentence.
+fn level(shapes: &mut [Shape], amount: f32) {
+    let last = shapes.len();
+    let powers: Vec<f32> = shapes.iter().map(Shape::power).collect();
+    let mut sorted = powers.clone();
+    sorted.sort_by(f32::total_cmp);
+    let usual = sorted[last / 2];
+    for (i, (shape, power)) in shapes.iter_mut().zip(powers).enumerate() {
+        let inside = ((i + 1).min(last - i) as f32 / (2.0 * CLOSE)).min(1.0);
+        let away = power - usual;
+        let change = amount * life::smooth(inside) * (TAKES * (away / TAKES).tanh() - away);
+        for level in &mut shape.spectrum {
+            *level += change;
+        }
+    }
+}
+
+/// Frames of the take that have passed after `time` frames of `total`, when
+/// `size` of them have to pass.
+fn passed(time: f32, total: f32, size: f32, edge: Option<Edge>) -> f32 {
+    let Some(Edge { speed, frames }) = edge.filter(|edge| size < edge.speed * total) else {
+        return time * size / total;
+    };
+    // Half of these frames pass at full speed, and half while it slows down.
+    let fade = 0.5 * frames.min(0.6 * size) / speed;
+    let extra = |time: f32| {
+        let late = (time - fade).max(0.0);
+        time.min(fade) + fade * (1.0 - (-late / fade).exp())
+    };
+    let slow = (size - speed * extra(total)) / (total - extra(total));
+    slow * time + (speed - slow) * extra(time)
+}
+
+/// The mouth at a place in a take, averaged over `reach` frames either way.
+fn calm(bank: &Bank, position: f32, reach: f32, low: usize, high: usize) -> Shape {
+    let own = bank.at(position, low, high);
+    if reach < 0.5 {
+        return own;
+    }
+    let mut out = own;
+    let mut sum = 1.0;
+    for step in 1..=reach.ceil() as usize {
+        let weight = 1.0 - step as f32 / (reach + 1.0);
+        for side in [-1.0, 1.0] {
+            let there = position + side * step as f32;
+            // The next sound begins behind the edge of this one.
+            if weight <= 0.0 || there < low as f32 || there > (high - 1) as f32 {
+                continue;
+            }
+            sum += weight;
+            out = out.toward(&bank.at(there, low, high), weight / sum);
+        }
+    }
+    out.voiced = own.voiced;
+    out
+}
+
+/// A held consonant is never still. Move slowly back and forth through the
+/// real frames around the anchor.
 fn sway(frame: usize, seed: usize) -> f32 {
     let t = frame as f32 * HOP_SECONDS;
     let phase = seed as f32 * 2.399;
@@ -446,34 +509,34 @@ fn sway(frame: usize, seed: usize) -> f32 {
 fn fill(bank: &Bank, class: Class, half: &Half, shapes: &mut [Shape]) {
     let moving = half.to - half.from - half.held;
     let size = (half.end - half.first) as f32;
-    let entry = half.entry();
     let take = &bank.takes[half.take];
     let (low, high) = (take.start, take.start + take.frames);
+    let along = |time: f32| {
+        let total = moving as f32;
+        if half.lead {
+            half.first as f32 + passed(time, total, size, half.edge) - 0.5
+        } else {
+            half.end as f32 - passed(total - time, total, size, half.edge) - 0.5
+        }
+    };
     for (offset, shape) in shapes[half.from..half.to].iter_mut().enumerate() {
         let frame = half.from + offset;
-        let holding = offset >= entry && offset < entry + half.held;
-        let position = if holding {
-            // A steady stretch of roughly 60 ms of the original vowel.
-            let since = (offset - entry) as f32;
-            let until = (half.held - (offset - entry)) as f32;
+        let position = if offset >= moving {
+            let since = (offset - moving) as f32;
+            let until = (half.to - frame) as f32;
             let ease = (since / 24.0).min(until / 12.0).min(1.0);
             // A short take has less room before its neighbours are heard.
-            let reach = if class.vowel() { 6.0_f32 } else { 3.0 };
-            let reach = reach.min(0.1 * take.frames as f32);
-            half.rest as f32 - 1.0 + ease * reach * sway(frame, half.take)
+            let reach = 3.0_f32.min(0.1 * take.frames as f32);
+            half.end as f32 - 1.0 + ease * reach * sway(frame, half.take)
         } else {
-            let done = if offset < entry { offset } else { offset - half.held };
-            half.first as f32 + (done as f32 + 0.5) * size / moving.max(1) as f32 - 0.5
+            along(offset as f32 + 0.5)
         };
-        *shape = bank.at(position, low, high);
-        // A creak or a tired voice may let go in the middle of a vowel. A
-        // hold repeats that moment, so keep the folds together there.
-        if holding && class.sonorant() {
-            shape.voiced = true;
-            for air in &mut shape.air {
-                *air = air.min(-7.0);
-            }
-        }
+        let speed = if offset < moving {
+            along(offset as f32 + 1.0) - along(offset as f32)
+        } else {
+            1.0
+        };
+        *shape = calm(bank, position, TREMBLE * (1.0 - speed), low, high);
         if class == Class::Pause {
             // Room tone belongs to the recording, so fade it out.
             let away = if half.lead {
@@ -489,10 +552,12 @@ fn fill(bank: &Bank, class: Class, half: &Half, shapes: &mut [Shape]) {
     }
 }
 
-/// Share the jump at a join between both sides, over up to 50 ms.
-fn blend(shapes: &mut [Shape], at: usize, from: usize, to: usize) {
-    let before = (at - from + 4).min(10).min(at);
-    let after = (to - at + 4).min(10).min(shapes.len() - at);
+/// Share the jump at a join between both sides, over up to 50 ms of each take.
+/// Two takes of a long vowel become one movement.
+fn blend(shapes: &mut [Shape], at: usize, from: usize, to: usize, stretch: f32) {
+    let reach = (10.0 * stretch.max(1.0)) as usize;
+    let before = (at - from + 4).min(reach).min(at);
+    let after = (to - at + 4).min(reach).min(shapes.len() - at);
     let (a, b) = (shapes[at - 1], shapes[at]);
     let share = |shape: &mut Shape, amount: f32| {
         for i in 0..BANDS {
