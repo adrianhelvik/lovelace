@@ -1529,7 +1529,7 @@ impl VM {
         name: &str,
         args: &[Value],
     ) -> Result<lovelace_vocal::synthesis::Score, RuntimeError> {
-        let [performance @ .., tempo, meter] = args else {
+        let [performance @ .., tempo, meter, text] = args else {
             return Err(RuntimeError::new(format!("{name}() needs a phrase.")));
         };
         let mut clock = HashMap::new();
@@ -1556,7 +1556,7 @@ impl VM {
         }
         let depth = self.context_stack.len();
         self.context_stack.push(clock);
-        let result = super::speech_args::score_from_args(self, name, performance);
+        let result = super::speech_args::score_from_args(self, name, performance, text);
         self.context_stack.truncate(depth);
         result
     }
@@ -5321,9 +5321,9 @@ impl VM {
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
 
-        self.define_native_variadic("speak", 1, 8, |vm, args| vm.speech_sample("speak", args));
-        self.define_native_variadic("sing", 1, 8, |vm, args| vm.speech_sample("sing", args));
-        self.define_native_variadic("voice_plan", 1, 8, |vm, args| {
+        self.define_native_variadic("speak", 1, 9, |vm, args| vm.speech_sample("speak", args));
+        self.define_native_variadic("sing", 1, 9, |vm, args| vm.speech_sample("sing", args));
+        self.define_native_variadic("voice_plan", 1, 9, |vm, args| {
             let score = vm.speech_score("voice_plan", args)?;
             super::voice_plan::inspect(&vm.heap, &score)
         });

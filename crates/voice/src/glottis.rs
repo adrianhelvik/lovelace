@@ -105,6 +105,16 @@ fn cycle(rd: f64) -> Vec<f64> {
     out
 }
 
+/// The high harmonics of a sharp closure all meet one turn after the start.
+/// When the folds barely touch, the model hands them over to the moment of
+/// opening and their phase winds up without end. A voice keeps one closure.
+fn settle(phase: f32, index: usize) -> f32 {
+    let turn = std::f32::consts::TAU;
+    let high = crate::life::smooth((index as f32 / RESOLUTION as f32 - 3.0) / 5.0);
+    let away = phase - turn;
+    turn + away + high * (away.clamp(-0.5, 0.5) - away)
+}
+
 fn analyse(cycle: &[f64]) -> ([f32; POINTS], [f32; POINTS]) {
     let size = CYCLE * RESOLUTION;
     let mut planner = FftPlanner::new();
@@ -141,7 +151,7 @@ fn analyse(cycle: &[f64]) -> ([f32; POINTS], [f32; POINTS]) {
         let mut value = excess;
         value -= turn * ((value - previous) / turn).round();
         previous = value;
-        phase[i] = if i == 0 { 0.0 } else { value };
+        phase[i] = if i == 0 { 0.0 } else { settle(value, i) };
         level[i] = 20.0 * spectrum[i].norm().max(1e-9).log10();
     }
     let middle = level[5 * RESOLUTION];

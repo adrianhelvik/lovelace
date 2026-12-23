@@ -91,11 +91,22 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## Sung colour
+## Singing
 
-Two curves in `src/colour.rs` describe how sung vowels differ from spoken
-ones. They are medians of our own measurements over 20 singers in
-[VocalSet](https://zenodo.org/records/1193957) by Julia Wilkins, Prem
-Seetharaman, Alison Wahl and Bryan Pardo, which is licensed under
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). No recording or
-singer from it is included.
+How a sung note differs from a spoken vowel comes from our own measurements
+of recordings in [VocalSet](https://zenodo.org/records/1193957) by Julia
+Wilkins, Prem Seetharaman, Alison Wahl and Bryan Pardo, which is licensed
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The code
+holds medians over 10 to 20 singers: the breath noise of a held vowel, small
+drifts of pitch, vibrato, the timing of a step between notes, the opening of
+the mouth and the loudness of high notes. No recording or singer from it is
+included.
+
+## Questions and short answers
+
+How a question climbs, how a short answer falls and how long a word on its
+own lasts come from our measurements of 642 sentences in
+[LibriTTS](https://www.openslr.org/60/) by Heiga Zen and others, which is
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It
+is made from [LibriVox](https://librivox.org) audiobooks. The code holds a
+few medians. No recording or reader from it is included.

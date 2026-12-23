@@ -121,6 +121,15 @@ pub struct Setting {
     pub features: [f32; FEATURES],
 }
 
+/// An H between two voiced sounds. It is only breath, and in nine of ten
+/// recordings the voice goes on below it.
+pub fn sigh(bank: &Bank, symbol: u8, setting: &Setting) -> bool {
+    let name = |symbol: u8| bank.names[usize::from(symbol)].as_str();
+    name(symbol) == "hh"
+        && class(name(setting.previous)).sonorant()
+        && class(name(setting.next)).sonorant()
+}
+
 pub const FEATURES: usize = 37;
 
 #[derive(Clone, Default)]

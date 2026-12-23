@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use super::context;
 use super::forest::Forest;
 
 /// Spectral levels on a warped frequency axis, from 0 to 12 kHz.
@@ -100,6 +101,8 @@ pub struct Bank {
     /// The course that each take really followed.
     pub courses: Vec<Course>,
     pub pairs: HashMap<(u8, u8), Vec<u32>>,
+    /// The usual course of each sound that can be held.
+    usual: HashMap<(u8, Beside), Usual>,
     /// Weighted spectrum at each anchor, for judging joins.
     pub joins: Vec<[f32; BANDS]>,
     step: f32,
@@ -108,6 +111,42 @@ pub struct Bank {
     pitch: Vec<i16>,
     voiced: Vec<bool>,
 }
+
+/// What follows a sound and colours all of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Beside {
+    R,
+    L,
+    Other,
+}
+
+/// How a speaker usually makes a sound, from its steady moment to its end.
+/// Every take has its accidents. They cancel out over many takes of one
+/// person, whose mouth reaches nearly the same shape each time.
+#[derive(Clone, Debug)]
+pub struct Usual {
+    path: Vec<Shape>,
+}
+
+impl Usual {
+    /// `done` runs from 0 at the steady moment to 1 at the end.
+    pub fn at(&self, done: f32) -> Shape {
+        let last = self.path.len() - 1;
+        let place = done.clamp(0.0, 1.0) * last as f32;
+        let i = (place as usize).min(last);
+        self.path[i].toward(&self.path[(i + 1).min(last)], place - i as f32)
+    }
+
+    /// The next sound colours this one all the way.
+    pub fn moves(&self) -> bool {
+        self.path.len() > 1
+    }
+}
+
+/// Points on the way to a sound that colours a whole vowel.
+const STEPS: usize = 8;
+/// Average over this many of the most typical takes.
+const USUAL: usize = 24;
 
 struct Reader<'a>(&'a [u8]);
 
@@ -270,6 +309,7 @@ impl Bank {
         let melody = Forest::read(&mut || trees.u8())?;
         let coarticulation = Coarticulation::read(&mut trees)?;
         let length = r.u32()? as usize;
+        let payload = r.take(length)?;
         let mut bank = Self {
             register,
             names,
@@ -278,6 +318,7 @@ impl Bank {
             coarticulation,
             courses: Vec::with_capacity(count),
             pairs: HashMap::new(),
+            usual: HashMap::new(),
             joins: Vec::with_capacity(count),
             step,
             spectrum: Vec::with_capacity(frames * BANDS),
@@ -286,9 +327,121 @@ impl Bank {
             voiced,
             takes,
         };
-        bank.frames(&codes, r.take(length)?)?;
+        bank.frames(&codes, payload)?;
         bank.index();
+        bank.usual = bank.learn_usual();
         Some(bank)
+    }
+
+    fn learn_usual(&self) -> HashMap<(u8, Beside), Usual> {
+        let mut candidates: HashMap<_, Vec<usize>> = HashMap::new();
+        for (index, take) in self.takes.iter().enumerate() {
+            let class = context::class(&self.names[usize::from(take.symbol)]);
+            if class.sonorant() && take.voiced && take.frames >= 12 {
+                let key = (take.symbol, self.beside(take.next));
+                candidates.entry(key).or_default().push(index);
+            }
+        }
+        candidates
+            .into_iter()
+            .map(|(key, mut all)| {
+                // An accent brings the mouth all the way.
+                let accented = |&take: &usize| self.takes[take].stress == 1;
+                if all.iter().filter(|t| accented(t)).count() >= 12 {
+                    all.retain(accented);
+                }
+                let every = all.len().div_ceil(128);
+                let some: Vec<_> = all
+                    .into_iter()
+                    .step_by(every)
+                    .map(|take| (take, self.mouth(self.steady(take))))
+                    .collect();
+                let steps = if key.1 == Beside::Other { 1 } else { STEPS };
+                (key, self.usual_of(&some, steps))
+            })
+            .collect()
+    }
+
+    /// Average the takes around the one that is least far from all others.
+    fn usual_of(&self, some: &[(usize, Vec<f32>)], steps: usize) -> Usual {
+        let far = |a: &[f32], b: &[f32]| {
+            let sum: f32 = a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum();
+            sum.sqrt()
+        };
+        let apart = |mouth: &[f32]| some.iter().map(|(_, m)| far(mouth, m)).sum::<f32>();
+        let middle = some
+            .iter()
+            .map(|(_, mouth)| (apart(mouth), mouth))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(&[][..], |(_, mouth)| mouth);
+        let mut near: Vec<_> = some.iter().map(|(t, m)| (far(m, middle), *t)).collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        near.truncate(USUAL.min(some.len().div_ceil(2)));
+        let share = 1.0 / near.len() as f32;
+        let path = (0..steps)
+            .map(|step| {
+                let mut sum = Shape {
+                    spectrum: [0.0; BANDS],
+                    voiced: true,
+                    ..Shape::default()
+                };
+                for &(_, index) in &near {
+                    let take = &self.takes[index];
+                    let from = self.steady(index) as f32;
+                    let left = (take.start + take.frames - 1) as f32 - from;
+                    let at = from + left * step as f32 / (steps - 1).max(1) as f32;
+                    let one = self.at(at, take.start, take.start + take.frames);
+                    let power = one.power();
+                    for (sum, level) in sum.spectrum.iter_mut().zip(one.spectrum) {
+                        *sum += share * (level - power);
+                    }
+                    for (sum, level) in sum.air.iter_mut().zip(one.air) {
+                        *sum += share * level.min(-7.0);
+                    }
+                }
+                sum
+            })
+            .collect();
+        Usual { path }
+    }
+
+    fn beside(&self, next: u8) -> Beside {
+        match self.names[usize::from(next)].as_str() {
+            "r" => Beside::R,
+            "l" => Beside::L,
+            _ => Beside::Other,
+        }
+    }
+
+    /// How this speaker usually holds a sound, before another sound of the same
+    /// word or with nothing to colour it. A weak vowel
+    /// has no shape of its own to hold: it's one thing in “roses” and another
+    /// in “the”. Singers open it to the vowel of “cup”.
+    pub fn usually(&self, symbol: u8, next: Option<u8>) -> Option<&Usual> {
+        let symbol = match self.names[usize::from(symbol)].as_str() {
+            "ax" => self.symbol("ah")?,
+            _ => symbol,
+        };
+        let of = |beside| self.usual.get(&(symbol, beside));
+        next.and_then(|next| of(self.beside(next)))
+            .or_else(|| of(Beside::Other))
+    }
+
+    /// Where a take can wait. A gliding vowel opens first and turns late.
+    fn steady(&self, index: usize) -> usize {
+        let take = &self.takes[index];
+        if context::glides(&self.names[usize::from(take.symbol)]) {
+            take.start + (0.32 * take.frames as f32) as usize
+        } else {
+            take.anchor
+        }
+    }
+
+    /// The bands that tell mouths apart, without the loudness.
+    fn mouth(&self, frame: usize) -> Vec<f32> {
+        let row = &self.spectrum[frame * BANDS..][MOUTH];
+        let mean = row.iter().map(|&x| f32::from(x)).sum::<f32>() / row.len() as f32;
+        row.iter().map(|&x| (f32::from(x) - mean) * self.step).collect()
     }
 
     /// Levels change little from one frame or band to the next. The file
@@ -397,10 +550,7 @@ impl Bank {
     }
 
     pub fn symbol(&self, name: &str) -> Option<u8> {
-        self.names
-            .iter()
-            .position(|n| n == name)
-            .map(|i| i as u8)
+        self.names.iter().position(|n| n == name).map(|i| i as u8)
     }
 
     /// Read between two frames of one take.
@@ -437,9 +587,30 @@ pub struct Shape {
     /// Octaves above the speaker's register.
     pub pitch: f32,
     pub voiced: bool,
+    /// How exactly the folds repeat, from 0 for a talker to 1 for a singer.
+    pub poise: f32,
 }
 
 impl Shape {
+    /// The same mouth and larynx, as loud and as high as `other`.
+    pub fn like(mut self, other: &Self) -> Self {
+        let gap = other.power() - self.power();
+        for level in &mut self.spectrum {
+            *level += gap;
+        }
+        self.pitch = other.pitch;
+        self
+    }
+
+    /// Total level of the bands that carry a vowel, in dB.
+    pub fn power(&self) -> f32 {
+        let sum: f32 = self.spectrum[4..32]
+            .iter()
+            .map(|level| 10.0_f32.powf(level / 10.0))
+            .sum();
+        10.0 * sum.max(1e-12).log10()
+    }
+
     /// Part of the way from this shape to another. Contact doesn't blend.
     pub fn toward(&self, other: &Self, amount: f32) -> Self {
         let mut out = *self;
@@ -450,6 +621,7 @@ impl Shape {
             *x += amount * (y - *x);
         }
         out.pitch += amount * (other.pitch - out.pitch);
+        out.poise += amount * (other.poise - out.poise);
         if amount >= 0.5 {
             out.voiced = other.voiced;
         }
@@ -464,6 +636,7 @@ impl Default for Shape {
             air: [0.0; AIR],
             pitch: 0.0,
             voiced: false,
+            poise: 0.0,
         }
     }
 }

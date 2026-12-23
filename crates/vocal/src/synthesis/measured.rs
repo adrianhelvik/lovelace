@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod tests;
+mod tune;
 
 use lovelace_voice::{
     between, Colour, Effort, Life, Moment, Palette, Performance, Slot, Sound, Throat, Voice, HOP,
@@ -14,6 +15,7 @@ use super::notation::Control;
 use super::performance::Controls;
 use super::timing::Timing;
 use super::{Plan, Score, Segment};
+use tune::Tune;
 
 const _: () = assert!(SAMPLE_RATE == super::SAMPLE_RATE);
 
@@ -21,6 +23,11 @@ const _: () = assert!(SAMPLE_RATE == super::SAMPLE_RATE);
 const LEVEL: f32 = -14.0;
 /// The score's usual `support` gives a note its full shape.
 const FULL_SUPPORT: f32 = 0.7;
+
+/// Seconds for the last sound to die away after the end of the score. A
+/// recorded sentence is down by 35 dB after 50 to 90 ms, and the breath
+/// behind it takes a little longer.
+const TAIL: f32 = 0.18;
 
 pub(super) fn supports(model: &str) -> bool {
     Voice::NAMES.contains(&model)
@@ -178,6 +185,16 @@ fn cast(voice: &Voice, score: &Score, phones: &[Phone]) -> Cast {
 /// A stop spends most of its length closed. The rest is the release.
 const RELEASE: f64 = 0.45;
 
+/// The takes know the pace of speech, where an R after a vowel is over in
+/// 80 ms. In a long note the mouth takes its time to close.
+fn give(symbol: char) -> f64 {
+    match symbol {
+        'ɹ' | 'l' => 2.6,
+        'm' | 'n' | 'ŋ' => 1.8,
+        _ => 1.0,
+    }
+}
+
 fn prepare(score: &Score, phones: &[Phone]) -> Result<(Plan, Cast, Performance<'static>), String> {
     let voice = Voice::named(&score.voice.model)?;
     let cast = cast(voice, score, phones);
@@ -187,6 +204,7 @@ fn prepare(score: &Score, phones: &[Phone]) -> Result<(Plan, Cast, Performance<'
         Timing {
             seconds: 0.0,
             register,
+            give: 1.0,
         };
         phones.len()
     ];
@@ -194,6 +212,7 @@ fn prepare(score: &Score, phones: &[Phone]) -> Result<(Plan, Cast, Performance<'
         if range.is_empty() || phones[range.start].pause() {
             continue;
         }
+        timing[range.start].give = give(phones[range.start].symbol);
         let seconds = performance.seconds(i);
         if range.len() == 2 {
             timing[range.start].seconds = seconds * (1.0 - RELEASE);
@@ -202,9 +221,16 @@ fn prepare(score: &Score, phones: &[Phone]) -> Result<(Plan, Cast, Performance<'
             timing[range.start].seconds = seconds;
         }
     }
-    // This voice has its own way to spend a breath. See `breaths`.
+    // This voice has its own way to spend a breath and to change notes. See
+    // `breaths` and `Tune`.
     let mut bare = score.clone();
     bare.voice.support = 0.0;
+    bare.voice.glide = 0.0;
+    for segment in &mut bare.segments {
+        if let Segment::Syllable(syllable) = segment {
+            syllable.glide = None;
+        }
+    }
     let plan = Plan::new(&bare, phones, Some(&timing))?;
     Ok((plan, cast, performance))
 }
@@ -222,9 +248,11 @@ struct Breath {
     air: bool,
     colour: bool,
     vibrato: bool,
+    /// See [`Moment::habit`].
+    habit: f32,
 }
 
-fn breaths(score: &Score, phones: &[Phone], plan: &Plan) -> Vec<Breath> {
+fn breaths(score: &Score, phones: &[Phone], plan: &Plan, singer: f32) -> Vec<Breath> {
     let sung = |i: usize| match score.segments.get(i) {
         Some(Segment::Syllable(s)) => score.singing || !s.pitch.is_empty(),
         _ => false,
@@ -260,13 +288,40 @@ fn breaths(score: &Score, phones: &[Phone], plan: &Plan) -> Vec<Breath> {
                 && v.tension.0.len() <= 1
                 && !written(Control::Tension),
             vibrato: s.vibrato.is_none() && !written(Control::Vibrato),
+            habit: {
+                let pitches = s.pitch.iter().map(|midi| u64::from(midi.to_bits()));
+                let note = s.ipa.bytes().map(u64::from).chain(pitches);
+                2.0 * chance(note.chain([u64::from(singer.to_bits())])) - 1.0
+            },
         });
     }
     breaths
 }
 
-/// Effort at a sample. Between syllables it moves from one to the next.
-fn effort(breaths: &[Breath], sample: usize) -> Effort {
+/// Nobody wavers in step with somebody else. In a duet the same small
+/// movements in both voices sound like one organ. The seed comes from the
+/// singer and the first note, so later edits leave the rest of a take alone.
+fn singer(score: &Score) -> f32 {
+    let first = score.segments.iter().find_map(|segment| match segment {
+        Segment::Syllable(syllable) => syllable.pitch.first(),
+        _ => None,
+    });
+    let voice = score.voice.model.bytes().map(u64::from);
+    let sound = [score.voice.formant, first.copied().unwrap_or(0.0)];
+    40.0 * chance(voice.chain(sound.map(|x| u64::from(x.to_bits()))))
+}
+
+/// A number from 0 to 1 that is always the same for the same key.
+fn chance(key: impl Iterator<Item = u64>) -> f32 {
+    let hash = key.fold(0xcbf2_9ce4_8422_2325, |hash: u64, x| {
+        (hash ^ x).wrapping_mul(0x0100_0000_01b3)
+    });
+    ((hash ^ (hash >> 29)) >> 40) as f32 / (1 << 24) as f32
+}
+
+/// Effort at a sample, for a note this far above the speaking register.
+/// Between syllables it moves from one to the next.
+fn effort(breaths: &[Breath], sample: usize, semitones: f32) -> Effort {
     let seconds = |samples: usize| samples as f32 / SAMPLE_RATE as f32;
     let i = breaths.partition_point(|b| b.end <= sample);
     let Some(breath) = breaths.get(i) else {
@@ -280,10 +335,12 @@ fn effort(breaths: &[Breath], sample: usize) -> Effort {
         left: Some(seconds(breath.end - sample.min(breath.end))),
         fresh: breath.fresh,
         last: breath.last,
-    });
+        habit: breath.habit,
+    })
+    .climb(semitones);
     if breath.weak {
-        effort.level -= 2.5;
-        effort.tension -= 0.12;
+        effort.level -= 1.2;
+        effort.tension -= 0.06;
     }
     if !breath.level {
         effort.level = 0.0;
@@ -300,15 +357,18 @@ fn effort(breaths: &[Breath], sample: usize) -> Effort {
     effort
 }
 
-/// The written melody without its vibrato, in octaves above 1 Hz, at every
-/// [`HOP`]. A singer rounds the corners between notes.
-fn melody(plan: &Plan, controls: &[Controls], glide: f64) -> Vec<f32> {
+/// The sung melody without its vibrato, in octaves above 1 Hz, at every
+/// [`HOP`]. The last corners are rounded, such as those into speech.
+fn melody(plan: &Plan, controls: &[Controls], tune: &Tune, glide: f64) -> Vec<f32> {
     let line: Vec<f32> = controls
         .iter()
-        .map(|c| c.hz.max(1.0).log2() - c.vibrato_offset / 12.0)
+        .enumerate()
+        .map(|(i, c)| {
+            let tune = tune.at((i * HOP) as f32 / SAMPLE_RATE as f32);
+            c.hz.max(1.0).log2() + (c.song * tune - c.vibrato_offset) / 12.0
+        })
         .collect();
-    // Half of the time that the score's own glide takes, on either side.
-    let reach = ((glide * 0.7 * f64::from(SAMPLE_RATE)) as usize / HOP).min(12);
+    let reach = ((glide * 0.3 * f64::from(SAMPLE_RATE)) as usize / HOP).min(12);
     debug_assert!(controls.len() * HOP >= plan.samples);
     (0..line.len())
         .map(|i| {
@@ -339,10 +399,11 @@ pub(super) fn plan(score: &Score, phones: &[Phone]) -> Result<Plan, String> {
 }
 
 pub(super) fn render(score: &Score, phones: &[Phone]) -> Result<Vec<f32>, String> {
-    let register = Voice::named(&score.voice.model)?.register().log2();
+    let voice = Voice::named(&score.voice.model)?;
+    let register = voice.register().log2();
     let (plan, cast, performance) = prepare(score, phones)?;
     let mut cursor = 0;
-    let slots: Vec<Slot> = cast
+    let mut slots: Vec<Slot> = cast
         .phones
         .iter()
         .map(|range| {
@@ -361,29 +422,50 @@ pub(super) fn render(score: &Score, phones: &[Phone]) -> Result<Vec<f32>, String
             }
         })
         .collect();
-    let shapes = performance.trace(&slots, plan.samples);
+    // The silence that ends every line lies after the score. A written rest
+    // already has room for the last sound.
+    let tail = slots.last_mut().filter(|slot| slot.start == slot.end);
+    let samples = tail.map_or(plan.samples, |silence| {
+        silence.end += (TAIL * SAMPLE_RATE as f32) as usize;
+        silence.end
+    });
+    let shapes = performance.trace(&slots, samples);
     let controls: Vec<Controls> = (0..=plan.samples / HOP)
         .map(|i| plan.controls((i * HOP).min(plan.samples - 1)))
         .collect();
-    let melody = melody(&plan, &controls, score.voice.glide);
-    let breaths = breaths(score, phones, &plan);
+    let tune = Tune::new(score, phones, &plan);
+    let melody = melody(&plan, &controls, &tune, score.voice.glide);
+    let singer = singer(score);
+    let breaths = breaths(score, phones, &plan, singer);
     let support = (score.voice.support / FULL_SUPPORT).min(1.5);
     let palette = Palette::default();
     let size = (score.voice.formant / 12.0).exp2();
     let mut throat = Throat::new();
-    let mut audio = vec![0.0; plan.samples + LATENCY];
-    let (mut before, mut phase) = (0, 0.0_f32);
+    let mut audio = vec![0.0; samples + LATENCY];
+    let (mut before, mut phase) = (0, singer % 1.0);
     throat.render(&mut audio, |sample| {
+        let shape = between(&shapes, sample.min(samples - 1));
         let sample = sample.min(plan.samples - 1);
-        let shape = between(&shapes, sample);
         let c = plan.controls(sample);
         let natural = shape.pitch + register;
         let life = Life::at(
             sample as f32 / SAMPLE_RATE as f32,
-            1.0,
+            singer,
             c.song * score.voice.drift.min(1.0),
         );
-        let effort = effort(&breaths, sample).scale(c.song * support);
+        // The written line here, in octaves above 1 Hz.
+        let line = (c.hz > 0.0 && c.reference > 0.0).then(|| {
+            let i = sample / HOP;
+            let amount = (sample % HOP) as f32 / HOP as f32;
+            let next = (i + 1).min(melody.len() - 1);
+            if controls[next].hz > 0.0 {
+                melody[i] + amount * (melody[next] - melody[i])
+            } else {
+                melody[i]
+            }
+        });
+        let height = line.map_or(0.0, |line| 12.0 * (line - register));
+        let effort = effort(&breaths, sample, height).scale(c.song * support);
         let step = (sample - before) as f32 / SAMPLE_RATE as f32;
         before = sample;
         phase = (phase + step * c.vibrato_rate * life.rate) % 1.0;
@@ -392,26 +474,15 @@ pub(super) fn render(score: &Score, phones: &[Phone]) -> Result<Vec<f32>, String
             * effort.vibrato
             * life.vibrato
             * (std::f32::consts::TAU * phase).sin();
-        let hz = if c.hz > 0.0 && c.reference > 0.0 {
+        let life = life.sway(vibrato);
+        let hz = line.map_or(0.0, |line| {
             let speech = (natural - c.reference.log2()) * c.inflection;
-            let i = sample / HOP;
-            let amount = (sample % HOP) as f32 / HOP as f32;
-            let next = melody[(i + 1).min(melody.len() - 1)];
-            let line = if controls[(i + 1).min(controls.len() - 1)].hz > 0.0 {
-                melody[i] + amount * (next - melody[i])
-            } else {
-                melody[i]
-            };
-            let song = vibrato + life.pitch + effort.pitch;
-            (line + speech + song / 12.0).exp2()
-        } else {
-            0.0
-        };
+            (line + speech + (life.pitch + effort.pitch) / 12.0).exp2()
+        });
         let colour = Colour {
             size,
             // The plan stiffens the folds and lifts the level with its own
-            // vibrato. Here the harmonics already swell by themselves as
-            // they cross a resonance.
+            // vibrato. [`Life::sway`] does both here, by measurement.
             tension: c.tension - 0.12 * c.vibrato_offset,
             breath: c.breath,
             metal: c.metal,

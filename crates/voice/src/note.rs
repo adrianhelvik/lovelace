@@ -10,6 +10,14 @@ use crate::Colour;
 const STRAIGHT: f32 = 0.28;
 const GROWTH: f32 = 0.75;
 
+/// A higher note takes more breath and firmer folds. Ten singers grew 0.8 dB
+/// for each semitone of “Row, row, row your boat” (VocalSet). That explains
+/// the level of every syllable within about 1 dB. Stress added only 0.3 dB.
+const CLIMB: f32 = 0.78;
+const FIRMER: f32 = 0.02;
+/// The easy middle of a singing voice, in semitones above its speech.
+const EASY: f32 = 7.0;
+
 /// A place in a note, in seconds.
 #[derive(Clone, Copy, Debug)]
 pub struct Moment {
@@ -20,6 +28,9 @@ pub struct Moment {
     pub fresh: bool,
     /// A silence follows, so the breath can run out.
     pub last: bool,
+    /// How this singer takes this note, from -1 for early to 1 for late. Two
+    /// singers who swell together to the millisecond sound like an organ.
+    pub habit: f32,
 }
 
 /// What the body adds at that moment.
@@ -43,6 +54,7 @@ impl Effort {
             left,
             fresh,
             last,
+            habit,
         } = moment;
         let since = since.max(0.0);
         // A player who doesn't know the end leans in and stays there.
@@ -50,8 +62,9 @@ impl Effort {
             Some(left) => {
                 let length = since + left.max(0.0);
                 let u = since / length.max(0.001);
+                let rise = 0.45 + 0.12 * habit;
                 (
-                    smooth(u / 0.45) * smooth((1.0 - u) / 0.6),
+                    smooth(u / rise) * smooth((1.0 - u) / (1.05 - rise)),
                     smooth((length - 0.35) / 0.9),
                 )
             }
@@ -59,10 +72,10 @@ impl Effort {
         };
         let mut effort = Self {
             level: long * (4.2 * swell - 1.8),
-            tension: long * (0.34 * swell - 0.14),
+            tension: long * (0.34 * swell - 0.30),
             breath: long * 0.05 * (1.0 - swell),
             jaw: long * 0.14 * (swell - 0.3),
-            vibrato: smooth((since - STRAIGHT) / GROWTH),
+            vibrato: smooth((since - STRAIGHT * (1.0 + 0.4 * habit)) / GROWTH),
             pitch: 0.0,
         };
         if fresh {
@@ -86,6 +99,16 @@ impl Effort {
             }
         }
         effort
+    }
+
+    /// Sing a note this many semitones above the speaking register.
+    pub fn climb(self, semitones: f32) -> Self {
+        let above = (semitones - EASY).clamp(-12.0, 14.0);
+        Self {
+            level: self.level + CLIMB * above,
+            tension: self.tension + FIRMER * above,
+            ..self
+        }
     }
 
     pub fn scale(self, amount: f32) -> Self {

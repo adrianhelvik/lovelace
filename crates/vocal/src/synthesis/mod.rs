@@ -369,6 +369,8 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
+/// Ordinary English in the phonetic alphabet, ready for [`Syllable::ipa`].
+pub use lovelace_voice::transcribe;
 pub use landmarks::{Landmarks, Performance, RowTimes};
 pub use motion::{
     articulation_guide, articulation_samples, physical_score_guide,

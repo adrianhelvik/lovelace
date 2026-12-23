@@ -2668,8 +2668,8 @@ and intonation come from decision trees. The movements were measured from
 [CMU ARCTIC](../crates/voice/voices/NOTICE.md), whose larynx channel gives
 the pitch and the contact of the folds without guessing.
 
-A listener with trained ears rated blind, loudness-matched clips. The
-listener is an AI model that hears audio. It didn't know which clip was
+The listener who rated these blind, loudness-matched clips is an AI model
+that hears audio. It didn't know which clip was
 which, or what had changed.
 
 **The source and the filter were never the problem.** Real frames sent
@@ -2687,8 +2687,9 @@ two sentences by Ada and one by Byron:
 
 Ten of the twelve scores say that the rasp follows the assembled movements.
 The two in bold say the opposite, so this test alone settles nothing. In the
-next one, on “scents” only, the speaker's own movements scored 2 again, also
-when their pitch moved by three semitones, and assembled ones scored 6.
+next one, on “scents” only, the speaker's own movements scored 2, then 2 and
+3 with their pitch moved three semitones down and up, and assembled ones
+scored 6.
 
 So pitch and time could be changed freely, and something in the assembly was
 wrong. It wasn't the joins: removing the blend at each join left the rasp at
@@ -2713,8 +2714,8 @@ A predictor of listener ratings, UTMOS, gave old and new the same score. It
 is useful for finding broken audio. It didn't hear this fault.
 
 While looking for a wrong vowel in Byron's “scents” we found 26 of his
-sentences with labels up to 140 ms away from their sounds. Each sentence is
-now checked against the average spectrum of its sounds before use.
+sentences with labels up to 140 ms away from their sounds. We moved those
+labels to where the average spectrum of each sound fits best.
 
 Intelligibility was tested with Whisper small.en, on sentences that aren't
 in the voice files. It was used only to measure.
@@ -2731,3 +2732,153 @@ test that counts allocations found 227,200 of them in 800 blocks, because
 the player built a new Fourier transform for every block. A test in a real
 browser found that a view of the engine's memory went stale when the memory
 grew.
+
+## 23 December · Ten ways to row a boat
+
+The voice could speak. Its singing was “reedy”, “electric” and
+“auto-tuned”. The same listener rated a well-known neural voice 6.5 out of 7
+and Ada 3.5.
+
+We swapped one ingredient at a time between the two. Ada's pitch and
+movements did no harm. Give the neural voice her steady vowels and it fell
+from 6.5 to 4. So we looked for what is wrong with a vowel that stands still.
+
+**One moment, held up to the ear.** A long note had frozen a random 5 ms of
+one recorded vowel for more than a second. Any accident in that moment, such
+as a stray peak at 3 kHz, became the sound of the whole note. A long note now
+settles on the speaker's usual vowel, the average of the 24 takes closest to
+the most typical one.
+
+**A click in every pulse.** Each cycle of the folds is written into a window
+of 1,024 samples. The phase of the glottal pulse pushed its tail past the
+edge, and the cut was a tiny click. With a steady pitch the clicks fall on
+the harmonics and hide. With vibrato they became noise, 22 dB below the
+voice at 1.7 kHz where a clean pulse gives 53. The edges now fade.
+
+**Vibrato the wrong way round.** Our voice got 1.6 dB quieter for each
+semitone up in the vibrato. In 281 real notes it gets about half a dB louder,
+and 2 dB louder between 1 and 2 kHz.
+
+**A table we threw away.** We averaged the spectra of 20 singers and pulled
+Ada towards them. It matched the numbers and sounded dark and hollow.
+Everybody's resonances sit in different places, so their average has none.
+
+Then the listener pointed somewhere else. The middle of the notes was
+fine. The trouble was how the voice got in and out of them: “hear the rain”
+came out as “hee-er-thya-ray”.
+
+[VocalSet](https://zenodo.org/records/1193957) has singers performing
+“Row, row, row your boat”. We measured ten of them and let Ada sing the same
+song.
+
+| | Ten singers | Ada, before | Ada, now |
+| --- | ---: | ---: | ---: |
+| Middle of a step up, after the vowel starts | 5 ms | −48 ms | 8 ms |
+| Middle of a step down | −42 ms | −49 ms | −38 ms |
+| Time to open a vowel to within 3 dB | 40 ms | 100 ms | 20 ms |
+| Starts to close, before the end of the note | 50 ms | 105 ms | 80 ms |
+| Louder for each semitone up | 0.8 dB | 0 dB | 0.6 dB |
+| How far a note lands from its pitch, in semitones | 0.13 | 0.05 | 0.07 |
+
+Five rules came out of it, and none of them needs a neural network:
+
+- A long note has a longer vowel. The mouth still opens and closes at its
+  own pace, in about 80 ms. Only Y, W, R and L stretch, because the movement
+  is the sound.
+- A step up lands with the vowel. A step down is over before it. The
+  consonant hides the way.
+- A repeated note is never flat. The pitch gives way by half a semitone in
+  the consonant and springs back a little too far.
+- A higher note is louder. That one number explains the level of every
+  syllable in the song within about 1 dB. We had expected stressed words to
+  stand out. They added 0.3 dB.
+- Nobody hits a note exactly. Each singer misses by a little, and Ada now
+  does too, by half as much. A note misses the same way every time, so an
+  edit somewhere else in the score doesn't move it.
+
+“Here” had its own fault. A score may write it with the vowel of “see”, and
+the recordings use the vowel of “sit”. The voice had one take of the first
+kind and used it every time.
+
+V, TH and Z also had a tenth of the breath of the recordings, because our
+analysis misses noise in short sounds. They have it now.
+
+**What did the ear say?** Mostly nothing. In two blind rounds all this won
+two pairs, lost four and tied six. It's closer to people by every
+measurement above, and it wasn't what gave the voice away.
+
+Then one more line changed, and the same comparison went five pairs to one.
+
+**“Hee-er-thya-ray” was a wrong vowel.** Ask what the weak vowel of English
+is like, and the recordings answer with the average of “the”, “roses” and
+“button”. Most of them are the one in “roses”, close to “sit”. Hold that for
+half a second and “the” becomes “thih”. A held “the” now opens like “cup”.
+
+A trace of the Y was left. A jaw lets go at once and then settles. Ours
+eased in, and a slow opening *is* a Y. The H in “I hear” had a fault of its
+own. The voice stopped for 80 ms, because every recorded “hear” follows a
+silence or a voiceless sound. Between two vowels the folds keep going in
+nine of ten recordings, so the hum now carries on under the breath. These
+two fixes gave one small win and three ties.
+
+## 23 December · Nobody asked a question
+
+“Is it still raining?” fell at the end. We had been drawing the rise by hand
+in the score. “Yes” was flat, and it was drawn by hand too.
+
+The two speakers read 1,132 sentences each. We counted the question marks.
+There are none. There are no one-word answers either, so the decision trees
+had never met them.
+
+[LibriTTS](https://www.openslr.org/60/) has people reading novels, and
+characters in novels ask things. We lined up 342 questions and 277 short
+statements by about 60 readers with Ada reading the same words.
+
+| Semitones from the middle of the phrase | Accent | End |
+| --- | ---: | ---: |
+| “Is it raining?”, readers who climb | −1.6 | +5.1 |
+| “Where is it raining?”, readers | −0.3 | −5.2 |
+| “Nothing happened.”, readers | +1.0 | −3.7 |
+| “Nothing happened.”, Ada before | +0.8 | −2.2 |
+| “Nothing happened.”, Ada now | +1.7 | −4.8 |
+
+- A yes or no question waits low on its last accented word and climbs in the
+  last 290 ms. So does an echo, such as “A hundred dollars?”. About half of
+  the readers did it. The others fell, and we chose the climb.
+- A question that starts with “who”, “what” or “why” falls like a statement.
+- From the top of the accent, a short statement falls by 7 to 10 semitones.
+  Ada managed 4 to 6.
+- “Yes” on its own lasts 0.31 s. Ada took 0.21 and Byron 0.17.
+
+Now they are rules, and the search asks for takes from the right part of the
+voice, so a question doesn't end on a creak. In a blind test the new endings
+won all six pairs, and the average went from 3.7 to 4.7 out of 7. “Flat,
+almost a statement” became “clear, convincing question”.
+
+Someone had also reported that spoken lines stop dead. They did. A score
+rendered exactly up to the last sound and cut off the breath behind it. The
+live voice never had the fault, which is why measuring it found nothing.
+
+**A song without the pencil.** The last test was a whole piece, spoken and
+sung. The old engine had a score full of drawn pitch, tuned consonants and
+small changes of level. The new one sang the same score, and then a copy
+with nothing left but words and notes. Both new versions beat the old one
+clearly, 5 against 4.5 for the speech and 4.5 against 3.5 for the song.
+The listener couldn't tell the two new ones apart. The drawing had been
+there to hide what the voice couldn't do.
+
+**One singer in two throats.** The duet still sounded like “an electronic
+choir patch”. We had both voices hold one long note and compared their
+pitch, and the correlation was 1.00. Ada and Byron drew their small,
+irregular movements from the same seed, so they had the same vibrato, cycle
+for cycle, and the same swell on every note. Each singer now has their own.
+On the three notes they hold together in the song, the correlation fell from
+0.75–0.96 to 0.12–0.66.
+
+The listener didn't hear that as an improvement. In a blind pair it
+slightly preferred the old duet, with low confidence, and gave the new one
+the higher score for sounding like a patch. We kept the separate seeds,
+because two people don't share a vibrato, but this wasn't what makes the
+duet sound like a machine. The two voices still start, change and end every
+sound at the same instant, and their levels still move together. That is the
+next thing to try.

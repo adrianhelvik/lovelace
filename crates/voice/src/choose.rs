@@ -3,7 +3,8 @@
 //! closed. The best takes suit their surroundings and meet without a jump.
 
 use super::bank::{Bank, Course, HOP_SECONDS, MOVES};
-use super::context::{class, place, settings, Class, Setting, Sound};
+use super::context::{class, place, settings, sigh, Class, Setting, Sound};
+use super::ending::{endings, Ending, ALONE};
 
 /// Consider this many takes for every movement.
 const CANDIDATES: usize = 100;
@@ -16,6 +17,9 @@ const FIT: f32 = 0.3;
 /// A sung vowel comes from a take with time to reach its shape.
 const SUNG_VOWEL_FRAMES: f32 = 44.0;
 
+/// Cost of a voice that stops for an H in the middle of a phrase.
+const SIGH: f32 = 3.0;
+
 pub struct Choice {
     pub settings: Vec<Setting>,
     /// Take `takes[i]` holds sound i, and the take after it sound i + 1.
@@ -24,6 +28,8 @@ pub struct Choice {
     pub frames: Vec<f32>,
     /// Predicted pitch early, midway and late in each sound, in octaves.
     pub pitch: Vec<[f32; 3]>,
+    /// How questions and short answers end.
+    pub endings: Vec<Ending>,
 }
 
 struct Alphabet {
@@ -82,6 +88,27 @@ pub fn choose(bank: &Bank, sounds: &[Sound]) -> Choice {
                 .then(|| bank.coarticulation.expect(&setting.features)),
         );
     }
+    // Ask for takes from the right part of the voice. The end of a long
+    // statement creaks, and a question ends high.
+    let endings = endings(bank, sounds);
+    for ending in &endings {
+        let end = ending.phrase.end;
+        if ending.alone {
+            for i in ending.accent..end {
+                frames[i] *= linger(&settings[i]);
+            }
+        }
+        let spoken = || ending.phrase.clone().filter(|&i| settings[i].class.sonorant());
+        let middle = spoken().map(|i| pitch[i][1]).sum::<f32>() / spoken().count().max(1) as f32;
+        let length = |from: usize| seconds(frames[from..end].iter().sum()) as f32;
+        for i in ending.accent..end {
+            for (third, value) in pitch[i].iter_mut().enumerate() {
+                let gone = (third as f32 + 0.5) / 3.0 * seconds(frames[i]) as f32;
+                let goal = middle + ending.pitch(length(i) - gone, length(ending.accent));
+                *value += ending.weight * (goal - *value);
+            }
+        }
+    }
     let mut lanes = Vec::with_capacity(sounds.len().saturating_sub(1));
     for i in 0..sounds.len().saturating_sub(1) {
         let takes = bank
@@ -117,10 +144,20 @@ pub fn choose(bank: &Bank, sounds: &[Sound]) -> Choice {
     }
     shortlist(&mut lanes);
     Choice {
-        takes: shortest(bank, &settings, &lanes),
+        takes: shortest(bank, sounds, &settings, &lanes),
         settings,
         frames,
         pitch,
+        endings,
+    }
+}
+
+/// A word on its own stretches where the voice can.
+fn linger(setting: &Setting) -> f32 {
+    if setting.class.sonorant() {
+        ALONE
+    } else {
+        1.0
     }
 }
 
@@ -234,17 +271,37 @@ fn suit(bank: &Bank, take: usize, sound: &Sound, want: &Setting, frames: f32, pi
             ratio
         };
         cost += if vowel { 1.2 } else { 0.8 } * ratio.abs();
+        if !take.voiced && sigh(bank, sound.symbol, want) {
+            cost += SIGH;
+        }
         if take.voiced && (want.class.sonorant() || !sung) {
             cost += 2.0 * (take.pitch - pitch).abs().min(0.8);
         }
-        if sung && vowel && !take.voiced {
-            cost += 3.0;
+        if sung && vowel {
+            if !take.voiced {
+                cost += 3.0;
+            }
+            // A mouth that never arrived has no vowel to hold. An R colours
+            // the vowel before it from the start, so there the right
+            // neighbour matters more than length.
+            let r = |symbol: u8| bank.names[usize::from(symbol)] == "r";
+            let coloured = r(want.next);
+            if coloured && !r(take.next) {
+                cost += 4.0;
+            }
+            let enough = if coloured { 16.0 } else { 24.0 };
+            cost += 8.0 * (enough / take.frames as f32).ln().max(0.0);
         }
     }
     cost
 }
 
-fn shortest(bank: &Bank, settings: &[Setting], lanes: &[Vec<(f32, usize)>]) -> Vec<usize> {
+fn shortest(
+    bank: &Bank,
+    sounds: &[Sound],
+    settings: &[Setting],
+    lanes: &[Vec<(f32, usize)>],
+) -> Vec<usize> {
     let Some(first) = lanes.first() else {
         return Vec::new();
     };
@@ -258,6 +315,9 @@ fn shortest(bank: &Bank, settings: &[Setting], lanes: &[Vec<(f32, usize)>]) -> V
             Class::Pause => 0.06,
             Class::Nasal => 1.0,
             class if class.sonorant() => 1.6,
+            // In song the voice carries on through /v/ and /ð/. In speech
+            // they pass too quickly to be worth a poorer take.
+            Class::VoicedFricative if sounds[i + 1].note.is_some() => 3.0,
             _ => 0.6,
         };
         let mut costs = Vec::with_capacity(pair[1].len());
@@ -338,6 +398,9 @@ pub fn natural_frames(bank: &Bank, choice: &Choice, i: usize) -> f32 {
     } else {
         0.25
     };
+    let alone = |ending: &&Ending| ending.alone && (ending.accent..ending.phrase.end).contains(&i);
+    let setting = &choice.settings[i];
+    let frames = frames * choice.endings.iter().find(alone).map_or(1.0, |_| linger(setting));
     ((1.0 - trust) * frames.ln() + trust * (1.05 * choice.frames[i]).ln()).exp()
 }
 

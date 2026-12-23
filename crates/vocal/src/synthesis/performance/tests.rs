@@ -70,10 +70,12 @@ fn a_neural_plan_uses_the_measured_register_with_authored_pitch_and_gain() {
         Timing {
             seconds: 0.12,
             register: 58.0,
+            give: 1.0,
         },
         Timing {
             seconds: 0.22,
             register: 61.0,
+            give: 1.0,
         },
     ];
     let take = |ipa| {

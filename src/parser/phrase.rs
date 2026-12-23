@@ -132,30 +132,39 @@ impl Parser<'_> {
         if let Some(label) = label {
             fields.push(field("label", as_string(label)));
         }
-        if let TokenKind::String(_) = self.peek().kind {
+        let captioned = matches!(self.peek().kind, TokenKind::String(_));
+        if captioned {
             fields.push(field("caption", self.parse_prefix()?));
         }
-        let token = self.peek().clone();
-        self.vocal_same_line(start, "a vocal row header must fit on one line")?;
-        let TokenKind::Ipa(ipa) = token.kind else {
-            let message = match token.kind {
-                TokenKind::Error(LexError::UnterminatedIpa) => {
-                    "close the IPA pronunciation with / on the same line"
-                }
-                _ => "a lyric needs an IPA pronunciation such as /mi/",
-            };
-            return Err(ParseError::custom(message, token.span));
-        };
-        self.advance();
-        if ipa.trim().is_empty() {
-            return Err(ParseError::custom(
-                "an IPA pronunciation cannot be empty",
-                token.span,
-            ));
-        }
-        fields.push(field("ipa", string(ipa, token.span)));
-
         let line = start.start.line;
+        let token = self.peek().clone();
+        match token.kind {
+            TokenKind::Ipa(ipa) if self.on_line(line) => {
+                self.advance();
+                if ipa.trim().is_empty() {
+                    return Err(ParseError::custom(
+                        "an IPA pronunciation cannot be empty",
+                        token.span,
+                    ));
+                }
+                fields.push(field("ipa", string(ipa, token.span)));
+            }
+            TokenKind::Error(LexError::UnterminatedIpa) if self.on_line(line) => {
+                return Err(ParseError::custom(
+                    "close the IPA pronunciation with / on the same line",
+                    token.span,
+                ));
+            }
+            // A caption on its own is read as English.
+            _ if captioned => {}
+            _ => {
+                return Err(ParseError::custom(
+                    "write a lyric such as \"me\" or its sounds such as /mi/",
+                    token.span,
+                ));
+            }
+        }
+
         if self.on_line(line) && self.check(&TokenKind::Colon) {
             self.advance();
             fields.push(field("length", self.vocal_duration(false)?));
@@ -814,14 +823,6 @@ impl Parser<'_> {
 
     fn on_line(&self, line: u32) -> bool {
         self.peek().span.start.line == line
-    }
-
-    fn vocal_same_line(&self, start: Span, message: &str) -> Result<()> {
-        if self.on_line(start.start.line) {
-            Ok(())
-        } else {
-            Err(ParseError::custom(message, self.peek().span))
-        }
     }
 
     fn finished_row_header(&self, start: Span) -> Result<()> {

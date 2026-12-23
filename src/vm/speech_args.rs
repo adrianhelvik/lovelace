@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use lovelace_vocal::synthesis::{
-    Anatomy, Larynx, Length, Lungs, PhoneEdit, PhysicalProfile, Score, Segment, Syllable, Voice,
-    Vowel,
+    transcribe, Anatomy, Larynx, Length, Lungs, PhoneEdit, PhysicalProfile, Score, Segment,
+    Syllable, Voice, Vowel,
 };
 use lovelace_vocal::Curve;
 
@@ -16,6 +16,7 @@ pub(super) fn score_from_args(
     vm: &mut VM,
     name: &str,
     args: &[Value],
+    text: &Value,
 ) -> Result<Score, RuntimeError> {
     let [phrase, voice, rate, bend, gain, sung] = args else {
         return Err(RuntimeError::new(format!(
@@ -29,9 +30,22 @@ pub(super) fn score_from_args(
         singing,
         ..Score::default()
     };
-    if !notated {
-        score.segments = segments(vm, &subject, phrase, singing)?;
-    }
+    score.segments = match (phrase, text) {
+        (Value::None, Value::String(words)) if singing => {
+            return Err(RuntimeError::new(format!(
+                "{subject} needs a note for each lyric, such as [{{ text: {words:?}, pitch: C4 }}]."
+            )))
+        }
+        (Value::None, Value::String(words)) => vec![spoken(read_words(&subject, words)?)],
+        (_, Value::None) if notated => Vec::new(),
+        (_, Value::None) => segments(vm, &subject, phrase, singing)?,
+        (Value::None, _) => return Err(wrong_type(&format!("{subject} text"), "a string", text)),
+        _ => {
+            return Err(RuntimeError::new(format!(
+                "{subject} takes either a phrase or \"text\", not both."
+            )))
+        }
+    };
     if !matches!(voice, Value::None) {
         score.voice = read_voice(vm, &format!("{subject} voice"), voice)?;
     }
@@ -61,7 +75,7 @@ fn segments(
 ) -> Result<Vec<Segment>, RuntimeError> {
     if let Value::String(ipa) = phrase {
         if !singing {
-            return Ok(vec![spoken(ipa)]);
+            return Ok(vec![spoken(&**ipa)]);
         }
     }
     let Value::Array(entries) = phrase else {
@@ -79,7 +93,7 @@ fn segments(
             let subject = format!("{subject} segment {}", index + 1);
             if let Value::String(ipa) = entry {
                 if !singing {
-                    return Ok(spoken(ipa));
+                    return Ok(spoken(&**ipa));
                 }
             }
             read_segment(vm, &subject, entry)
@@ -87,17 +101,29 @@ fn segments(
         .collect()
 }
 
-fn spoken(ipa: &str) -> Segment {
+fn spoken(ipa: impl Into<String>) -> Segment {
     Syllable {
-        ipa: ipa.to_owned(),
+        ipa: ipa.into(),
         ..Syllable::default()
     }
     .into()
 }
 
+/// Ordinary English as IPA. The dictionary decides how it is said.
+fn read_words(subject: &str, words: &str) -> Result<String, RuntimeError> {
+    let ipa = transcribe(words);
+    if ipa.is_empty() {
+        return Err(RuntimeError::new(format!(
+            "{subject} cannot read {words:?} as English. Write its sounds as IPA."
+        )));
+    }
+    Ok(ipa)
+}
+
 fn read_segment(vm: &VM, subject: &str, entry: &Value) -> Result<Segment, RuntimeError> {
     const FIELDS: &[&str] = &[
         "ipa",
+        "text",
         "length",
         "pitch",
         "emphasis",
@@ -135,7 +161,16 @@ fn read_segment(vm: &VM, subject: &str, entry: &Value) -> Result<Segment, Runtim
 
     let read_curve = |value: &Value, subject: &str| curve(vm, value, subject);
     let mut syllable = Syllable {
-        ipa: fields.required("ipa", string)?,
+        ipa: match (fields.optional("ipa", string)?, fields.optional("text", string)?) {
+            (None, Some(words)) => read_words(subject, &words)?,
+            (Some(_), Some(_)) => {
+                return Err(RuntimeError::new(format!(
+                    "{subject} takes either \"text\" or \"ipa\", not both."
+                )))
+            }
+            (Some(ipa), None) => ipa,
+            (None, None) => fields.required("ipa", string)?,
+        },
         length: fields.optional("length", |value, subject| length(vm, value, subject))?,
         breath: fields.optional("breath", read_curve)?,
         roughness: fields.optional("roughness", read_curve)?,

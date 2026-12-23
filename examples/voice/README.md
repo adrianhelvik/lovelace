@@ -244,7 +244,24 @@ For a longer comparison, open [All night](all-night.lace). Set
 `gesture_amount` back to one. Listen for a second swell on the same
 pitch as the first, with a wider vibrato.
 
-## Start with pronunciation
+## Start with words
+
+```lovelace
+const Ada = { model: "ada" }
+sample hello = speak(text: "Did you hear the rain?", voice: Ada)
+phrase answer {
+  "I" A3:0.5beats
+  "hear" C4:1beat
+  "the" D4:0.5beats
+  "rain" E4:3beats
+}
+```
+
+A pronouncing dictionary turns each word into sounds. Write the sounds
+yourself when it picks the wrong ones, or when you want a word to lean
+another way: `"hear" /hˈiɹ/ C4:1beat`. The next section has the alphabet.
+
+## Choose the pronunciation
 
 ```lovelace
 const Mira = { model: "af_heart", glide: 90ms, vibrato: 0.28 }

@@ -9,7 +9,7 @@ use rustfft::{num_complex::Complex32, Fft, FftPlanner};
 
 use super::bank::{band_hz, AIR, AIR_HZ, BANDS};
 use super::glottis::Glottis;
-use crate::SAMPLE_RATE;
+use crate::{life, SAMPLE_RATE};
 
 const SIZE: usize = 1024;
 const HALF: usize = SIZE / 2;
@@ -19,6 +19,10 @@ const RATE: f32 = SAMPLE_RATE as f32;
 /// Unvoiced sound is renewed at this interval.
 const PUFF: f32 = 0.004;
 const RING: usize = 4 * SIZE;
+/// Every cycle fades in and out over this many samples. A phase shift spreads
+/// a cycle past both ends of its window. Cut off there, it leaves a click
+/// that turns to noise as soon as the pitch moves.
+const FADE: usize = 96;
 
 /// What the throat needs to know at one instant.
 #[derive(Clone, Copy, Debug)]
@@ -186,7 +190,7 @@ impl Throat {
             // the high harmonics. Rough folds also alternate between a
             // strong and a weak cycle.
             let rough = posture.roughness.clamp(0.0, 1.0);
-            let slip = 0.0025 - 0.0018 * posture.poise.clamp(0.0, 1.0);
+            let slip = 0.0025 - 0.0020 * posture.poise.clamp(0.0, 1.0);
             self.wander = 0.3 * self.wander + self.noise.normal() * (slip + 0.045 * rough);
             self.beat = !self.beat;
             let turn = if self.beat { 1.0 } else { -1.0 };
@@ -222,7 +226,7 @@ impl Throat {
         let at = self.next.floor();
         let fraction = (self.next - at) as f32;
         let pulse = strength * period.sqrt();
-        let slack = 1.0 - 0.75 * posture.poise.clamp(0.0, 1.0);
+        let slack = 1.0 - 0.95 * posture.poise.clamp(0.0, 1.0);
         let mut drift = 0.0;
         let mut target = 0.0;
         let turn = -std::f32::consts::TAU * (LATENCY as f32 + fraction) / SIZE as f32;
@@ -238,11 +242,13 @@ impl Throat {
                     target = std::f32::consts::PI * self.noise.uniform();
                 }
                 let loose = drift + (target - drift) * (bin % KNOT) as f32 / KNOT as f32;
-                let phase =
-                    self.glottis.phase(posture.rd, hz * period / RATE) + loose * slack * looseness(hz);
-                source +=
-                    Complex32::from_polar(pulse * (1.0 - air * air).max(0.0).sqrt(), phase);
+                let phase = self.glottis.phase(posture.rd, hz * period / RATE)
+                    + loose * slack * looseness(hz);
+                source += Complex32::from_polar(pulse * (1.0 - air * air).max(0.0).sqrt(), phase);
             }
+            // Each cycle would leave a step of pressure behind. It can't be
+            // heard, but it moves the whole wave when the level changes.
+            source *= (hz / 60.0).min(1.0).powi(2);
             // Noise and pulse start together, after the same delay.
             self.puff[bin] =
                 source * self.tract[bin] * Complex32::from_polar(1.0, turn * bin as f32);
@@ -256,7 +262,9 @@ impl Throat {
             .process_with_scratch(&mut self.puff, &mut self.scratch);
         let start = at.max(0.0) as usize;
         for (i, value) in self.puff.iter().enumerate() {
-            self.ring[(start + i) % RING] += value.re / SIZE as f32;
+            let edge = (i.min(SIZE - 1 - i) as f32 + 0.5) / FADE as f32;
+            let fade = life::smooth(edge) / SIZE as f32;
+            self.ring[(start + i) % RING] += value.re * fade;
         }
         self.next += f64::from(period);
     }

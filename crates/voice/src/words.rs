@@ -92,11 +92,18 @@ impl Dictionary {
 /// Sounds of a word in ARPABET, with a stress digit on each vowel.
 fn pronounce(word: &str) -> Vec<String> {
     let dictionary = Dictionary::get();
-    dictionary
+    let mut sounds = dictionary
         .look(word)
         .or_else(|| ending(dictionary, word))
         .or_else(|| compound(dictionary, word))
-        .unwrap_or_else(|| spell(word))
+        .unwrap_or_else(|| spell(word));
+    // The dictionary has “here” and “near” with two vowels. They rhyme.
+    for i in 1..sounds.len() {
+        if sounds[i] == "r" && sounds[i - 1].starts_with("iy") {
+            sounds[i - 1].replace_range(..2, "ih");
+        }
+    }
+    sounds
 }
 
 fn owned(sounds: &[&str]) -> Vec<String> {
@@ -457,96 +464,172 @@ fn count(n: u64, out: &mut Vec<String>) {
     }
 }
 
+/// A piece of written text, in the order it is read.
+enum Piece {
+    /// ARPABET sounds of one word, and whether it is a little word.
+    Word(Vec<String>, bool),
+    /// A word that was already given as IPA.
+    Phonetic(String),
+    Mark(char),
+}
+
+fn pieces(text: &str) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    for (i, part) in text.split('/').enumerate() {
+        if i % 2 == 1 {
+            pieces.extend(part.split_whitespace().map(|w| Piece::Phonetic(w.to_owned())));
+            continue;
+        }
+        let part = part.to_lowercase().replace('’', "'");
+        let mut rest = part.as_str();
+        while let Some(c) = rest.chars().next() {
+            let run =
+                |test: &dyn Fn(char) -> bool| rest.find(|c: char| !test(c)).unwrap_or(rest.len());
+            let mut end = c.len_utf8();
+            if c.is_ascii_digit() {
+                end = run(&|c| c.is_ascii_digit() || c == ',');
+                let digits: String = rest[..end].chars().filter(char::is_ascii_digit).collect();
+                let mut names = Vec::new();
+                match digits.parse::<u64>() {
+                    Ok(n) if n < 1_000_000_000_000 => count(n, &mut names),
+                    _ => names
+                        .extend(digits.bytes().map(|d| ONES[usize::from(d - b'0')].to_owned())),
+                }
+                pieces.extend(names.iter().map(|name| Piece::Word(pronounce(name), false)));
+                // A comma after a number is punctuation.
+                if rest[..end].ends_with(',') {
+                    pieces.push(Piece::Mark(','));
+                }
+            } else if c.is_alphabetic() || c == '\'' {
+                end = run(&|c| c.is_alphabetic() || c == '\'');
+                let full = &rest[..end];
+                let bare = full.trim_matches('\'');
+                let written = if Dictionary::get().look(full).is_some() { full } else { bare };
+                if !written.is_empty() {
+                    let little = FUNCTION.contains(&format!(" {written} "));
+                    pieces.push(Piece::Word(pronounce(written), little));
+                }
+            } else {
+                match c {
+                    '.' | '…' | '\n' => pieces.push(Piece::Mark('.')),
+                    ',' | ';' | ':' | '—' | '–' | '(' | ')' => pieces.push(Piece::Mark(',')),
+                    '?' | '!' => pieces.push(Piece::Mark(c)),
+                    _ => {}
+                }
+            }
+            rest = &rest[end..];
+        }
+    }
+    pieces
+}
+
+/// An ARPABET name and its stress digit, or -1 for a consonant.
+fn stressed(name: &str) -> (&str, i8) {
+    match name.strip_suffix(['0', '1', '2']) {
+        Some(base) => (base, name.as_bytes()[name.len() - 1] as i8 - b'0' as i8),
+        None => (name, -1),
+    }
+}
+
+fn letters(name: &str) -> &'static str {
+    match name {
+        "aa" => "ɑ",
+        "er" => "ɚ",
+        "ax" => "ə",
+        "g" => "ɡ",
+        "r" => "ɹ",
+        _ => IPA.iter().find(|(_, to)| *to == name).map_or("", |(from, _)| from),
+    }
+}
+
+/// Write English text in the phonetic alphabet, as a dictionary would.
+/// Little words carry no stress mark. Punctuation stays.
+///
+/// ```
+/// let written = lovelace_voice::transcribe("Did you hear the rain?");
+/// assert_eq!(written, "dɪd ju hˈɪɹ ðə ɹˈeɪn?");
+/// ```
+pub fn transcribe(text: &str) -> String {
+    let mut out = String::new();
+    for piece in pieces(text) {
+        let gap = if out.is_empty() { "" } else { " " };
+        match piece {
+            Piece::Word(sounds, little) => {
+                out += gap;
+                let mut before = "";
+                for sound in &sounds {
+                    let (name, stress) = stressed(sound);
+                    // `ɔ.ɪ` in “drawing” is two sounds, and so is `t.ʃ`.
+                    if (vowel(before) && vowel(name))
+                        || (matches!(before, "t" | "d") && matches!(name, "sh" | "zh"))
+                    {
+                        out.push('.');
+                    }
+                    match stress {
+                        1 if !little => out.push('ˈ'),
+                        2 if !little => out.push('ˌ'),
+                        _ => {}
+                    }
+                    out += letters(name);
+                    before = name;
+                }
+            }
+            Piece::Phonetic(word) => {
+                out += gap;
+                out += &word;
+            }
+            Piece::Mark(mark) => {
+                if out.ends_with(|c: char| !matches!(c, '.' | ',' | '?' | '!')) {
+                    out.push(mark);
+                }
+            }
+        }
+    }
+    out
+}
+
 impl Voice {
     /// The sounds of some English text. Pauses follow the punctuation. A
     /// part between slashes is IPA, as in `my name is /ˈeɪdʌ/`.
     pub fn read_text(&self, text: &str) -> Vec<Sound> {
+        let silence = self.sound("pau").unwrap_or(0);
         let mut sounds: Vec<Sound> = Vec::new();
         let mut word = 0;
-        let mut say = |spoken: Vec<String>, function: bool, sounds: &mut Vec<Sound>| {
+        for piece in pieces(text) {
+            let (spoken, function) = match piece {
+                Piece::Word(spoken, little) => (spoken, little),
+                Piece::Phonetic(written) => (phonetic(&written), false),
+                Piece::Mark(mark) => {
+                    if let Some(last) = sounds.last_mut().filter(|s| s.symbol != silence) {
+                        last.punctuation = Some(mark);
+                        let word = last.word;
+                        sounds.push(Sound {
+                            symbol: silence,
+                            word,
+                            stress: -1,
+                            function: false,
+                            punctuation: None,
+                            note: None,
+                        });
+                    }
+                    continue;
+                }
+            };
             word += 1;
-            for name in spoken {
-                let (name, stress) = match name.strip_suffix(['0', '1', '2']) {
-                    Some(base) => (base, name.as_bytes()[name.len() - 1] as i8 - b'0' as i8),
-                    None => (name.as_str(), -1),
-                };
-                if let Some(symbol) = self.sound(name) {
-                    sounds.push(Sound {
-                        symbol,
-                        word,
-                        stress,
-                        function,
-                        punctuation: None,
-                        note: None,
-                    });
-                }
-            }
-        };
-        for (i, part) in text.split('/').enumerate() {
-            if i % 2 == 1 {
-                for word in part.split_whitespace() {
-                    say(phonetic(word), false, &mut sounds);
-                }
-                continue;
-            }
-            let part = part.to_lowercase().replace('’', "'");
-            let mut rest = part.as_str();
-            while let Some(c) = rest.chars().next() {
-                let run = |test: &dyn Fn(char) -> bool| {
-                    rest.find(|c: char| !test(c)).unwrap_or(rest.len())
-                };
-                if c.is_ascii_digit() {
-                    let end = run(&|c| c.is_ascii_digit() || c == ',');
-                    let digits: String = rest[..end].chars().filter(char::is_ascii_digit).collect();
-                    let mut names = Vec::new();
-                    match digits.parse::<u64>() {
-                        Ok(n) if n < 1_000_000_000_000 => count(n, &mut names),
-                        _ => names.extend(
-                            digits.bytes().map(|d| ONES[usize::from(d - b'0')].to_owned()),
-                        ),
-                    }
-                    for name in names {
-                        say(pronounce(&name), false, &mut sounds);
-                    }
-                    rest = &rest[end..];
-                } else if c.is_alphabetic() || c == '\'' {
-                    let end = run(&|c| c.is_alphabetic() || c == '\'');
-                    let full = &rest[..end];
-                    let bare = full.trim_matches('\'');
-                    let written = if Dictionary::get().look(full).is_some() { full } else { bare };
-                    if !written.is_empty() {
-                        let function = FUNCTION.contains(&format!(" {written} "));
-                        say(pronounce(written), function, &mut sounds);
-                    }
-                    rest = &rest[end..];
-                } else {
-                    let mark = match c {
-                        '.' | '…' => Some('.'),
-                        ',' | ';' | ':' | '—' | '–' | '(' | ')' => Some(','),
-                        '?' | '!' => Some(c),
-                        '\n' => Some('.'),
-                        _ => None,
-                    };
-                    if let (Some(mark), Some(last)) = (mark, sounds.last_mut()) {
-                        if Some(last.symbol) != self.sound("pau") {
-                            last.punctuation = Some(mark);
-                            let word = last.word;
-                            sounds.push(Sound {
-                                symbol: self.sound("pau").unwrap_or(0),
-                                word,
-                                stress: -1,
-                                function: false,
-                                punctuation: None,
-                                note: None,
-                            });
-                        }
-                    }
-                    rest = &rest[c.len_utf8()..];
-                }
-            }
+            sounds.extend(spoken.iter().filter_map(|name| {
+                let (name, stress) = stressed(name);
+                Some(Sound {
+                    symbol: self.sound(name)?,
+                    word,
+                    stress,
+                    function,
+                    punctuation: None,
+                    note: None,
+                })
+            }));
         }
         // The line ends in silence anyway.
-        if sounds.last().is_some_and(|s| Some(s.symbol) == self.sound("pau")) {
+        if sounds.last().is_some_and(|s| s.symbol == silence) {
             sounds.pop();
         }
         sounds
@@ -558,16 +641,7 @@ impl Voice {
         if sounds.iter().any(|s| s.stress == 1) {
             out.push('ˈ');
         }
-        for name in self.names(sounds) {
-            out += match name {
-                "aa" => "ɑ",
-                "er" => "ɚ",
-                "ax" => "ə",
-                "g" => "ɡ",
-                "r" => "ɹ",
-                _ => IPA.iter().find(|(_, to)| *to == name).map_or("", |(from, _)| from),
-            };
-        }
+        out.extend(self.names(sounds).map(letters));
         out
     }
 

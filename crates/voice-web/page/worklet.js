@@ -35,9 +35,10 @@ class VoicePlayer extends AudioWorkletProcessor {
     else x["player_" + what](this.player, ...args);
   }
 
-  process(_, [output]) {
+  process([input], [output]) {
     const { x, player } = this;
     if (!player) return true;
+    if (input[0]) x.player_hear(player, this.floats(input[0]));
     const from = x.player_render(player, output[0].length);
     const audio = new Float32Array(x.memory.buffer, from, output[0].length);
     for (const channel of output) channel.set(audio);

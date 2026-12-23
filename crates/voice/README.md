@@ -10,7 +10,15 @@ open target/voice/index.html
 ```
 
 The page runs in a browser, from disk, with no server. Play it with the
-mouse, the keyboard or a MIDI keyboard. To write a file instead:
+mouse, the keyboard or a MIDI keyboard.
+
+Press **Mirror my voice** to speak or sing into a microphone and hear
+yourself through the instrument a moment later. **Copy a recording** does
+the same with a file. The ear listens for pitch, loudness, breath and the
+resonances of the mouth, and the voice computes the sound again from those,
+so every control still works on it.
+
+To write a file instead:
 
 ```sh
 cargo run --release -p lovelace-voice --example say -- ada hello.wav "Hello. I am made of measurements."
@@ -27,7 +35,8 @@ times faster than real time.
    moved from sound to sound, 200 times a second. A shortest path picks
    movements that follow each other and suit their neighbours. Decision
    trees predict how long a sound takes, how the pitch moves and what the
-   mouth does in this context.
+   mouth does in this context. A question climbs at the end unless it asks
+   “who” or “where”, and a short answer falls.
 3. **A note stops the clock.** The mouth waits in the vowel and wavers a
    little. Effort rises and drains over the note, and loudness, closure,
    breath, jaw and vibrato follow it. Letting go sings the end of the
@@ -64,10 +73,12 @@ hand it over with `load`.
 ## How good is it?
 
 On 32 sentences that were kept out of the voice files, an independent
-speech recogniser misheard 5.4% of Ada's words and 6.1% of Byron's. It
+speech recogniser misheard 5.3% of Ada's words and 5.6% of Byron's. It
 misheard 3.6% and 5.0% of the same speakers' own recordings, in the first 16
 of those sentences.
 
-A blind listener with trained ears still tells them from people, at about
-3.5 out of 5 for speech against 4.5 for a recording, and lower for song.
+You can still tell. An AI model that hears audio rates clips blind, out of
+7. Ada and Byron get 4.5 to 5 for speech and 4 to 5 for song. People and the
+best neural voice we tried get 6.5. What gives the voice away most often is
+a long vowel that is too steady and consonants that run together.
 [The lab notebook](../../docs/voice-lab-notebook.md) has the tests.

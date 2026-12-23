@@ -96,7 +96,7 @@ To hear the effect, set `speed` on `bloom` to `4.4hz`, then to `6.2hz`.
 
 ## Place the sounds
 
-Use the [IPA guide](README.md#start-with-pronunciation) to choose sounds.
+Use the [IPA guide](README.md#choose-the-pronunciation) to choose sounds.
 Inside a word, a leading hyphen joins the next syllable, as in `/ɹɪ/`
 followed by `/-vɚ/`. A rest or an `inhale` breaks the join.
 

@@ -199,6 +199,24 @@ pub unsafe extern "C" fn player_scrub(player: *mut Player, place: f32) {
     (*player).scrub(place);
 }
 
+/// Follow what [`player_hear`] gets, or stop doing so.
+///
+/// # Safety
+/// `player` must come from [`player_new`].
+#[no_mangle]
+pub unsafe extern "C" fn player_mirror(player: *mut Player, on: bool) {
+    (*player).mirror(on);
+}
+
+/// Sound from a microphone at 24 kHz, in the input.
+///
+/// # Safety
+/// `player` must come from [`player_new`].
+#[no_mangle]
+pub unsafe extern "C" fn player_hear(player: *mut Player, length: usize) {
+    floats(length, |input| (*player).hear(input));
+}
+
 /// Move one control. The numbers follow the order below.
 ///
 /// # Safety

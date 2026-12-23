@@ -125,15 +125,63 @@ fn the_score_renders_native_units_keeps_note_labels_and_instantiates_a_later_ges
 }
 
 #[test]
+fn a_lyric_without_ipa_is_read_as_english() {
+    let take = |rows: &str| {
+        let source = format!(
+            "ctx tempo = 120\nphrase lyric {{\n{rows}\n}}\n\
+             gesture sway(depth = 0.3) {{ vibrato: depth }}\n\
+             sample result = sing(lyric, voice: {{ model: \"ada\" }})"
+        );
+        let vm = run(&source).unwrap_or_else(|e| panic!("{rows}: {e:?}"));
+        let Some(Value::Sample(sample)) = vm.get_global("result") else {
+            panic!("expected sample")
+        };
+        sample.data.buffer.to_vec()
+    };
+    assert_eq!(
+        take("\"Hear\" C4:2 [sway(0.5)]\n\"the\" D4:4\n\"rain\" E4:2 { vibrato: 0.2 }"),
+        take("/hˈɪɹ/ C4:2 [sway(0.5)]\n/ðə/ D4:4\n/ɹˈeɪn/ E4:2 { vibrato: 0.2 }"),
+    );
+    // Written sounds always win over the lyric.
+    assert_eq!(take("\"rain\" /mˈi/ E4:2"), take("/mˈi/ E4:2"));
+
+    let Err(failure) = run("phrase lyric { \"...\" }\nsample result = speak(lyric)") else {
+        panic!("there is nothing to say");
+    };
+    assert!(format!("{failure:?}").contains("as English"), "{failure:?}");
+}
+
+#[test]
+fn speak_reads_plain_words() {
+    let take = |line: &str| {
+        let vm = run(&format!("sample result = speak({line}, voice: {{ model: \"ada\" }})"))
+            .unwrap_or_else(|e| panic!("{line}: {e:?}"));
+        let Some(Value::Sample(sample)) = vm.get_global("result") else {
+            panic!("expected sample")
+        };
+        sample.data.buffer.to_vec()
+    };
+    assert_eq!(take("text: \"Did you hear?\""), take("\"dɪd ju hˈɪɹ?\""));
+
+    for (call, expected) in [
+        ("speak(\"mi\", text: \"me\")", "not both"),
+        ("speak(text: 4)", "a string"),
+        ("speak(text: \"...\")", "as English"),
+        ("sing(text: \"Hello\")", "a note for each lyric"),
+    ] {
+        let Err(failure) = run(&format!("sample result = {call}")) else {
+            panic!("{call} should fail");
+        };
+        assert!(format!("{failure:?}").contains(expected), "{call}: {failure:?}");
+    }
+}
+
+#[test]
 fn syntax_requires_row_line_breaks_and_explicit_speech_durations() {
     for (source, expected) in [
         ("phrase voice { /mi/ /noʊ/ }", "comma or newline"),
         ("phrase voice { /mi/ :4 }", "duration needs a unit"),
         ("phrase voice { /mi/ A3:0.25 }", "note needs a duration"),
-        (
-            "phrase voice { \"Missing IPA\" }",
-            "lyric needs an IPA pronunciation",
-        ),
         ("phrase voice { /mi\n }", "close the IPA pronunciation"),
     ] {
         let parsed = Parser::parse(source);

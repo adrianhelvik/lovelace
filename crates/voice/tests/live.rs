@@ -4,7 +4,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use lovelace_voice::live::{Line, Player};
-use lovelace_voice::{band_hz, Voice, SAMPLE_RATE};
+use lovelace_voice::{band_hz, Voice, HOP, LAG, LATENCY, SAMPLE_RATE};
 
 thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
 
@@ -101,6 +101,8 @@ fn words_are_found_built_or_guessed() {
     assert_eq!(say("21"), "t w eh n t iy w ah n");
     assert_eq!(say("blorf"), "b l ao r f");
     assert_eq!(say("zate"), "z ey t");
+    // These rhyme, whatever a dictionary says.
+    assert_eq!(say("here near"), "hh ih r n ih r");
 }
 
 #[test]
@@ -228,6 +230,91 @@ fn it_allocates_nothing_while_it_sounds() {
     let old = player.load(next);
     player.speak(false);
     (0..200).for_each(|_| player.render(&mut block));
+    player.mirror(true);
+    let heard: [f32; 128] = std::array::from_fn(|i| (i as f32 / 20.0).sin());
+    for _ in 0..200 {
+        player.hear(&heard);
+        player.render(&mut block);
+    }
     assert_eq!(COUNT.with(Cell::get), 0);
     drop(old);
+}
+
+/// Play `input` to a mirror and give back what it says, without the delay.
+fn reflect(player: &mut Player, input: &[f32]) -> Vec<f32> {
+    let delay = LAG + LATENCY + HOP / 2;
+    let mut padded = input.to_vec();
+    padded.resize(input.len() + delay, 0.0);
+    let mut audio = vec![0.0; padded.len()];
+    for (block, heard) in audio.chunks_mut(128).zip(padded.chunks(128)) {
+        player.hear(heard);
+        player.render(block);
+    }
+    audio.split_off(delay)
+}
+
+#[test]
+fn a_mirror_copies_speech() {
+    let mut speaker = player("Oh, how are you? I was away.");
+    speaker.speak(false);
+    let said = run(&mut speaker, 2.6);
+    let mut mirror = Player::new(Voice::named("byron").unwrap());
+    // The first pass teaches the ear how loud this person is.
+    mirror.mirror(true);
+    reflect(&mut mirror, &said);
+    let copy = reflect(&mut mirror, &said);
+    let level = |audio: &[f32]| 20.0 * (rms(audio) + 1e-5).log10();
+    let (mut close, mut voiced, mut apart) = (0, 0, Vec::new());
+    for (a, b) in said.chunks(1200).zip(copy.chunks(1200)) {
+        if rms(a) > 0.04 {
+            let (x, y) = (pitch(a, 190.0), pitch(b, 190.0));
+            voiced += 1;
+            close += usize::from(cents(x, y).abs() < 60.0);
+            apart.push(level(a) - level(b));
+        }
+    }
+    assert!(voiced > 12, "only {voiced} strong moments");
+    assert!(close * 10 >= voiced * 9, "pitch agrees in {close} of {voiced}");
+    let mean = apart.iter().sum::<f32>() / apart.len() as f32;
+    let spread = (apart.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / apart.len() as f32).sqrt();
+    assert!(mean.abs() < 6.0 && spread < 3.0, "level is off by {mean} with a spread of {spread}");
+}
+
+#[test]
+fn a_key_gives_the_melody_to_a_mirror() {
+    let mut speaker = player("Oh, how are you? I was away.");
+    speaker.speak(true);
+    let said = run(&mut speaker, 4.0);
+    let mut mirror = Player::new(ada());
+    mirror.touch().vibrato = 0.0;
+    mirror.mirror(true);
+    reflect(&mut mirror, &said[..RATE]);
+    mirror.note_on(330.0);
+    let sung = reflect(&mut mirror, &said[RATE..]);
+    let mut right = 0;
+    let strong: Vec<_> = sung[RATE / 2..].chunks_exact(1200).filter(|x| rms(x) > 0.05).collect();
+    for part in &strong {
+        right += usize::from(cents(pitch(part, 330.0), 330.0).abs() < 60.0);
+    }
+    assert!(strong.len() > 15 && right * 10 >= strong.len() * 9, "{right} of {}", strong.len());
+}
+
+#[test]
+fn a_mirror_is_silent_with_nobody_there() {
+    let mut mirror = Player::new(ada());
+    mirror.mirror(true);
+    let copy = reflect(&mut mirror, &vec![0.0; RATE]);
+    assert!(rms(&copy) < 1e-3, "{}", rms(&copy));
+}
+
+#[test]
+fn a_higher_note_takes_more_breath() {
+    let mut player = player("ah");
+    let mut level = |hz: f32| {
+        player.note_on(hz);
+        run(&mut player, 0.6);
+        20.0 * rms(&run(&mut player, 0.4)).log10()
+    };
+    let octave = -level(262.0) + level(523.0);
+    assert!((4.0..14.0).contains(&octave), "{octave:.1} dB for an octave");
 }

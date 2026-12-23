@@ -4,29 +4,19 @@
 
 use super::bank::{band_hz, Shape, AIR, AIR_HZ, BANDS};
 use super::glottis::{Glottis, BREATHY, PRESSED};
+use super::life::smooth;
 use super::throat::Posture;
 
 /// The shape of the folds in ordinary speech, in Rd.
 const MODAL: f32 = 1.0;
 
-/// Sung vowels against spoken ones, in dB. Medians over 20 singers from
-/// VocalSet, with the rise at the top left out as room and microphone.
-const SUNG: [(f32, f32); 8] = [
-    (180.0, -4.0),
-    (360.0, -2.0),
-    (520.0, 0.0),
-    (750.0, 4.0),
-    (1200.0, 3.0),
-    (2000.0, 1.0),
-    (3000.0, 0.0),
-    (4300.0, -6.0),
-];
-/// Turbulence in the same comparison.
+/// Turbulence in sung vowels against spoken ones, in dB. Medians over 20
+/// singers from VocalSet.
 const CALM: [(f32, f32); 5] = [
     (500.0, -2.0),
-    (1700.0, -5.0),
-    (2500.0, -7.0),
-    (4800.0, -7.0),
+    (1700.0, -8.0),
+    (3000.0, -11.0),
+    (4800.0, -8.0),
     (9000.0, -5.0),
 ];
 
@@ -52,7 +42,8 @@ pub struct Colour {
     /// Narrowing above the folds, from 0 to 1.
     pub twang: f32,
     pub roughness: f32,
-    /// Speech at 0, projected singing at 1.
+    /// Speech at 0, singing at 1. It steadies the folds and closes them more
+    /// fully.
     pub song: f32,
 }
 
@@ -127,23 +118,13 @@ impl Palette {
         let mut posture = Posture {
             hz: if voiced && whisper < 1.0 { hz } else { 0.0 },
             roughness: c.roughness,
-            poise: c.song,
+            poise: c.song.max(shape.poise),
             ..Posture::default()
         };
         let rd = (MODAL
-            * (-0.85 * c.tension - 0.55 * c.metal - 0.5 * (c.density - 0.5) - 0.12 * c.song
-                + 0.9 * breath)
-                .exp())
+            * (-0.85 * c.tension - 0.55 * c.metal - 0.5 * (c.density - 0.5) + 0.9 * breath).exp())
         .clamp(PRESSED, BREATHY);
         posture.rd = rd;
-        let first = if voiced { self.first_resonance(shape) } else { 0.0 };
-        // A high note above the first resonance would lose its power.
-        // Singers open the mouth and let the resonance follow the note.
-        let follow = if voiced && c.song > 0.0 {
-            1.0 + c.song * (1.04 * hz / first - 1.0).max(0.0)
-        } else {
-            1.0
-        };
         for (band, out) in posture.spectrum.iter_mut().enumerate() {
             let f = self.hz[band];
             let mut source = f / c.size.max(0.25);
@@ -153,17 +134,10 @@ impl Palette {
             let shift = 0.45 * c.jaw * low + (0.38 * c.tongue - 0.10 * c.jaw) * middle
                 - c.lips * (0.16 * low + 0.24 * middle + 0.08 * bump(f, 2900.0, 0.5));
             source *= (-shift).exp2();
-            if follow > 1.0 {
-                let reach = (1.0 - (f / (first * follow) - 1.0).max(0.0) / 1.6).clamp(0.0, 1.0);
-                source /= 1.0 + (follow - 1.0) * reach;
-            }
             let mut value = read(&shape.spectrum, source);
             if voiced {
                 value += self.glottis.change(MODAL, rd, f / hz);
                 value -= whisper * 14.0 * bump(f, 180.0, 1.2);
-            }
-            if voiced {
-                value += c.song * crate::interpolate(f, &SUNG);
             }
             let ring = 11.0 * c.twang + 5.0 * c.metal;
             value += ring * bump(f, 3050.0 * c.size.sqrt(), 0.32);
@@ -173,7 +147,10 @@ impl Palette {
         }
         for i in 0..AIR {
             let calm = if voiced {
-                c.song * crate::interpolate(AIR_HZ[i], &CALM)
+                // Where noise carries the sound, as in a V or a voiced H,
+                // a singer needs it.
+                let vowel = 1.0 - smooth((shape.air[i] + 9.0) / 6.0);
+                c.song * vowel * crate::interpolate(AIR_HZ[i], &CALM)
             } else {
                 0.0
             };
@@ -186,23 +163,6 @@ impl Palette {
             posture.air[i] = 20.0 * total.max(1e-4).log10();
         }
         posture
-    }
-
-    /// The strongest low band, refined between its neighbours.
-    fn first_resonance(&self, shape: &Shape) -> f32 {
-        let range = self.hz.iter().position(|&f| f > 260.0).unwrap_or(0)
-            ..self.hz.iter().position(|&f| f > 1050.0).unwrap_or(BANDS);
-        let (mut sum, mut norm) = (0.0, 0.0);
-        let top = shape.spectrum[range.clone()]
-            .iter()
-            .copied()
-            .fold(f32::MIN, f32::max);
-        for band in range {
-            let weight = 10.0_f32.powf((shape.spectrum[band] - top) / 6.0);
-            sum += weight * self.hz[band];
-            norm += weight;
-        }
-        (sum / norm).max(200.0)
     }
 }
 

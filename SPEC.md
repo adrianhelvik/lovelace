@@ -1126,7 +1126,7 @@ whitespace, and `reverse` with no argument is the pattern transform for
 
 #### Speech and singing — `speak` and `sing`
 
-Both functions make a mono sample from an English IPA score. Place it with
+Both functions make a mono sample from English words or IPA. Place it with
 `at`, route it through effects or pass it to a sample edit. The built-in
 voices use measured human movements (`"ada"` and `"byron"`), moving
 resonances (`"tract"`, the default) or pressure-driven vocal folds and
@@ -1156,6 +1156,7 @@ play(voices)
 | Argument | Meaning |
 |---|---|
 | `phrase` or `ipa` | A named phonetic score, a string for speech or an array of segments. |
+| `text` | Ordinary English in place of a phrase, as in `speak(text: "Did you hear the rain?")`. |
 | `voice` | A reusable object with the model, register, sound colour and performance defaults. |
 | `rate` | Speed from 0.25 to 4. Divides durations, including rests and timed sounds. Defaults to 1. |
 | `bend`, `gain` | Add semitones and dB across the phrase. Both default to zero. |
@@ -1172,8 +1173,10 @@ speaking register. The transition can happen inside a vowel.
 Use `{ rest: 250ms }` for silence or `{ inhale: 250ms, gain: -3db }` for an
 audible intake of air. Both take time on the score and split the phrase.
 The inhale's optional gain is a constant in dB, added to the phrase gain.
-A pronounced segment has `ipa`, optional
-`length` and optional `pitch` (note, Hz or MIDI). A pitch array changes notes
+A pronounced segment has `ipa` or `text`, optional
+`length` and optional `pitch` (note, Hz or MIDI). `text` holds English
+words, such as `{ text: "here", pitch: C4 }`. A pronouncing dictionary turns
+them into sounds. Use `ipa` when you want another pronunciation. A pitch array changes notes
 through the vowel. One total length spaces the changes evenly inside the
 vowel. An array of lengths puts the changes on exact note boundaries from
 the start of the segment. Time values can be seconds or durations, including
@@ -1199,7 +1202,10 @@ own control. Set `support: 0` on the voice to remove the automatic shaping.
 The built-in `model: "ada"` and `model: "byron"` move like two measured
 speakers of American English, a woman and a man. A cycle of the folds is
 computed at a time, so every curve on the score reaches the sound within
-one cycle. They take their pace and intonation from the speaker. Use
+one cycle. They take their pace and intonation from the speaker. A
+question climbs at the end, unless it begins with a word such as “who” or
+“where”, and a short answer falls. In speech `drift` scales this melody:
+0 is a monotone, 1 is the speaker and 2 is twice as lively. Use
 `pitch`, `drift`, `formant`, `breath`, `tension`, `metal`, `density`,
 `twang`, `roughness` and the vibrato fields to change them. They have no
 separate settings for the larynx or anatomy. You can also
@@ -1312,8 +1318,10 @@ sample take = speak(answer, voice: Reed)
 const timing = voice_plan(answer, voice: Reed)
 ```
 
-Rows are separated by newlines or commas. A row has IPA in slashes,
-an optional caption before it and optional timing after it. A colon and a
+Rows are separated by newlines or commas. A row has a lyric such as `"rain"`,
+its sounds in slashes such as `/ɹˈeɪn/`, or both, with optional timing after
+them. The sounds win when a row has both. A lyric on its own is read as
+English. A colon and a
 duration fit speech to time. Pitch and duration pairs sing a single vowel
 or syllabic nasal. A bare integer after a pitch divides a whole note, so
 `A3:4`, `A3:1/4` and `A3:1beat` are equivalent. All other durations take

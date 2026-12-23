@@ -53,7 +53,8 @@ fn prepare(score: &Score, phones: &[Phone]) -> Result<(Plan, Vec<Phrase>), Strin
     let mut timing = vec![
         Timing {
             seconds: 0.0,
-            register: 0.0
+            register: 0.0,
+            give: 1.0,
         };
         phones.len()
     ];

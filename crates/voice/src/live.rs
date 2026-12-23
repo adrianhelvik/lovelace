@@ -7,17 +7,17 @@ use crate::bank::{band_hz, BANDS};
 use crate::context::{class, glides, Class};
 use crate::motion::{between, Slot, HOP};
 use crate::{
-    Colour, Effort, Life, Moment, Palette, Shape, Sound, Throat, Voice, SAMPLE_RATE,
+    Colour, Ear, Effort, Life, Moment, Palette, Shape, Sound, Throat, Voice, SAMPLE_RATE,
 };
 
 const RATE: f32 = SAMPLE_RATE as f32;
 /// Strong vowels sit a little below full scale.
 const LEVEL: f32 = -14.0;
-/// Any number. It picks one of many ways to waver.
-const SEED: f32 = 3.0;
 /// Notes aren't known in advance. Prefer takes a little above the middle of
 /// the register, in octaves.
 const SUNG_NOTE: f32 = 0.25;
+/// Seconds to settle on the usual shape of a vowel.
+const SETTLE: f32 = 0.11;
 
 /// One syllable, in samples from the start of a line.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,6 +36,8 @@ pub struct Beat {
 pub struct Track {
     pub shapes: Vec<Shape>,
     pub beats: Vec<Beat>,
+    /// How the speaker usually holds the vowel of each beat.
+    waits: Vec<Shape>,
 }
 
 /// Words ready to be played.
@@ -74,7 +76,7 @@ impl Line {
                     [beat.start, beat.hold, beat.end, beat.first, beat.last].map(|x| x as f32),
                 );
             }
-            for shape in &track.shapes {
+            for shape in track.shapes.iter().chain(&track.waits) {
                 write(&mut out, shape);
             }
         }
@@ -86,6 +88,7 @@ impl Line {
         let mut track = || {
             let beats = floats.next()? as usize;
             let shapes = floats.next()? as usize;
+            let waits = beats;
             let beats = (0..beats)
                 .map(|_| {
                     let mut next = || floats.next().map(|x| x as usize);
@@ -98,10 +101,14 @@ impl Line {
                     })
                 })
                 .collect::<Option<_>>()?;
-            let shapes = (0..shapes)
-                .map(|_| read(&mut floats))
-                .collect::<Option<_>>()?;
-            Some(Track { shapes, beats })
+            let mut some = |count: usize| -> Option<Vec<Shape>> {
+                (0..count).map(|_| read(&mut floats)).collect()
+            };
+            Some(Track {
+                beats,
+                shapes: some(shapes)?,
+                waits: some(waits)?,
+            })
         };
         Some(Self {
             spoken: track()?,
@@ -152,6 +159,8 @@ impl Track {
                 0.02
             } else if i + 1 == all.len() {
                 0.12
+            } else if matches!(all[i - 1].punctuation, Some('.' | '!' | '?')) {
+                0.42
             } else {
                 0.22
             };
@@ -168,9 +177,21 @@ impl Track {
             .iter()
             .map(|s| bank.names[usize::from(s.symbol)].as_str())
             .collect();
+        let beats = beats(&names, &slots, &shapes);
+        let nuclei = (0..all.len()).filter(|&i| class(names[i]).vowel());
+        let waits = nuclei
+            .zip(&beats)
+            .map(|(i, beat)| {
+                let own = shapes[beat.hold / HOP];
+                let next = all.get(i + 1).filter(|next| next.word == all[i].word);
+                let usual = bank.usually(all[i].symbol, next.map(|next| next.symbol));
+                usual.map_or(own, |usual| usual.at(0.0).like(&own))
+            })
+            .collect();
         Self {
-            beats: beats(&names, &slots, &shapes),
+            beats,
             shapes,
+            waits,
         }
     }
 
@@ -236,9 +257,7 @@ fn beats(names: &[&str], slots: &[Slot], shapes: &[Shape]) -> Vec<Beat> {
 fn motion(shapes: &[Shape], frame: usize) -> f32 {
     let (a, b) = (&shapes[frame - 1], &shapes[frame + 1]);
     // A singer waits where the sound is strongest and stillest.
-    let still: f32 = (4..40)
-        .map(|i| (a.spectrum[i] - b.spectrum[i]).abs())
-        .sum();
+    let still: f32 = (4..40).map(|i| (a.spectrum[i] - b.spectrum[i]).abs()).sum();
     still + if a.voiced && b.voiced { 0.0 } else { 1e6 }
 }
 
@@ -282,11 +301,17 @@ enum Motion {
     /// Straight through the line, as speech.
     Speak,
     /// Toward the middle of a syllable, then wait there.
-    Sing { beat: usize },
+    Sing {
+        beat: usize,
+    },
     /// From the middle of a syllable to its end.
-    Leave { beat: usize },
+    Leave {
+        beat: usize,
+    },
     /// The mouth follows the performer.
     Mouth,
+    /// Mouth and folds follow what the ear hears.
+    Mirror,
 }
 
 pub struct Player {
@@ -307,6 +332,8 @@ pub struct Player {
     target: f32,
     song: f32,
     since_note: f32,
+    /// Seconds spent waiting on a vowel.
+    waited: f32,
     /// The note came out of a silence.
     fresh: bool,
     phase: f32,
@@ -317,6 +344,12 @@ pub struct Player {
     from: Option<Shape>,
     fade: f32,
     last: Shape,
+    ear: Ear,
+    /// The two latest shapes from the ear, and samples since the second.
+    heard: [Shape; 2],
+    since_heard: f32,
+    /// A key gives the note while the mouth follows the ear.
+    keyed: bool,
     looped: bool,
     /// The last sound was speech, so a dying breath stays on that track.
     spoke: bool,
@@ -385,6 +418,7 @@ impl Player {
             target: person.register.log2(),
             song: 0.0,
             since_note: 0.0,
+            waited: 0.0,
             fresh: true,
             phase: 0.0,
             clock: 0.0,
@@ -394,6 +428,10 @@ impl Player {
             from: None,
             fade: 0.0,
             last: Shape::default(),
+            ear: Ear::new(person.register),
+            heard: [Shape::default(); 2],
+            since_heard: 0.0,
+            keyed: false,
             looped: false,
             spoke: false,
         }
@@ -426,6 +464,16 @@ impl Player {
     /// start of the line after the last one.
     pub fn note_on(&mut self, hz: f32) {
         self.target = hz.clamp(40.0, 1400.0).log2();
+        if self.motion == Motion::Mirror {
+            if !self.keyed {
+                // Leave from the pitch of the person's own voice.
+                self.note = self.register.log2() + self.last.pitch;
+                self.since_note = 0.0;
+                self.fresh = false;
+            }
+            self.keyed = true;
+            return;
+        }
         if matches!(self.motion, Motion::Rest | Motion::Speak) || self.gate < 0.05 {
             // A fresh note starts just below and settles.
             self.note = self.target - 0.04;
@@ -446,6 +494,7 @@ impl Player {
         self.next_beat = beat + 1;
         self.spoke = false;
         self.playhead = self.line.sung.beats[beat].start as f32;
+        self.waited = 0.0;
         self.motion = Motion::Sing { beat };
     }
 
@@ -460,10 +509,40 @@ impl Player {
     /// Close the syllable.
     pub fn note_off(&mut self) {
         self.motion = match self.motion {
-            Motion::Sing { beat } => Motion::Leave { beat },
+            Motion::Sing { beat } => {
+                // Back from the usual vowel to the one on its way out.
+                self.ease();
+                Motion::Leave { beat }
+            }
             Motion::Mouth => Motion::Rest,
             other => other,
         };
+        self.keyed = false;
+    }
+
+    /// Follow a person's voice, given to [`Player::hear`]. Colour, bend and
+    /// intonation reshape it on the way. A held note turns speech into song.
+    pub fn mirror(&mut self, on: bool) {
+        if on && self.motion != Motion::Mirror {
+            self.ease();
+            self.keyed = false;
+            self.heard = [Shape::default(); 2];
+            self.motion = Motion::Mirror;
+        } else if !on && self.motion == Motion::Mirror {
+            self.motion = Motion::Rest;
+        }
+    }
+
+    /// Sound from a microphone at 24 kHz. Give it as many samples as the
+    /// next call to [`Player::render`] will make. The mirror answers
+    /// [`crate::LAG`] + [`crate::LATENCY`] samples later, about 36 ms.
+    pub fn hear(&mut self, input: &[f32]) {
+        let (heard, since) = (&mut self.heard, &mut self.since_heard);
+        self.ear.hear(input, |shape| {
+            heard[0] = heard[0].toward(&heard[1], (*since / HOP as f32).min(1.0));
+            heard[1] = shape;
+            *since = 0.0;
+        });
     }
 
     /// Open the mouth freely. `x` runs from front (0) to back (1), `y` from
@@ -492,7 +571,7 @@ impl Player {
         match self.motion {
             Motion::Sing { beat } | Motion::Leave { beat } => Some(beat),
             Motion::Speak => self.line.spoken.beats.iter().rposition(|b| b.start <= at),
-            Motion::Rest | Motion::Mouth => None,
+            Motion::Rest | Motion::Mouth | Motion::Mirror => None,
         }
     }
 
@@ -526,7 +605,10 @@ impl Player {
 
     /// How strongly it sounds, from 0 to 1, for a display.
     pub fn presence(&self) -> f32 {
-        let level = self.last.spectrum[3..32].iter().copied().fold(-60.0, f32::max);
+        let level = self.last.spectrum[3..32]
+            .iter()
+            .copied()
+            .fold(-60.0, f32::max);
         self.gate * ((level + 45.0) / 50.0).clamp(0.0, 1.0)
     }
 
@@ -575,7 +657,12 @@ impl Player {
         let sound = self.motion != Motion::Rest;
         let rush = if sound { 0.012 } else { 0.045 };
         self.gate += (f32::from(u8::from(sound)) - self.gate) * (1.0 - (-dt / rush).exp());
-        let sung = !matches!(self.motion, Motion::Speak | Motion::Rest);
+        let sung = match self.motion {
+            Motion::Speak | Motion::Rest => false,
+            Motion::Mirror => self.keyed,
+            _ => true,
+        };
+        self.since_heard += samples;
         if self.motion != Motion::Rest {
             let goal = f32::from(u8::from(sung));
             self.song += (goal - self.song) * (1.0 - (-dt / 0.03).exp());
@@ -587,7 +674,7 @@ impl Player {
         let pull = 1.0 - (-dt / 0.03).exp();
         self.mouth_now.0 += (self.mouth.0 - self.mouth_now.0) * pull;
         self.mouth_now.1 += (self.mouth.1 - self.mouth_now.1) * pull;
-        let rate = self.reached.vibrato_rate * Life::at(self.clock, SEED, self.song).rate;
+        let rate = self.reached.vibrato_rate * Life::at(self.clock, self.register, self.song).rate;
         self.phase = (self.phase + dt * rate * std::f32::consts::TAU) % std::f32::consts::TAU;
         let end = self.track().samples() as f32;
         match self.motion {
@@ -605,6 +692,9 @@ impl Player {
             Motion::Sing { beat } => {
                 let hold = self.line.sung.beats[beat].hold as f32;
                 self.playhead = (self.playhead + samples).min(hold);
+                if self.playhead >= hold {
+                    self.waited += dt;
+                }
             }
             Motion::Leave { beat } => {
                 self.playhead += samples;
@@ -612,7 +702,7 @@ impl Player {
                     self.motion = Motion::Rest;
                 }
             }
-            Motion::Rest | Motion::Mouth => {}
+            Motion::Rest | Motion::Mouth | Motion::Mirror => {}
         }
     }
 
@@ -656,6 +746,12 @@ impl Player {
         };
         let mut shape = if self.motion == Motion::Mouth {
             self.vowels.at(self.mouth_now.0, self.mouth_now.1)
+        } else if self.motion == Motion::Mirror {
+            let [from, to] = &self.heard;
+            from.toward(to, (self.since_heard / HOP as f32).min(1.0))
+        } else if self.motion == Motion::Rest {
+            // The breath stops, not the mouth.
+            self.last
         } else if self.track().shapes.is_empty() {
             Shape::default()
         } else {
@@ -669,6 +765,10 @@ impl Player {
             let at = (self.playhead + sway).clamp(0.0, self.track().samples() as f32);
             between(&self.track().shapes, at as usize)
         };
+        if let Motion::Sing { beat } = self.motion {
+            let arrived = crate::life::smooth(self.waited / SETTLE);
+            shape = shape.toward(&self.line.sung.waits[beat], arrived);
+        }
         if let Some(from) = self.from.filter(|_| self.fade > 0.0) {
             let amount = crate::life::smooth(1.0 - self.fade);
             shape = from.toward(&shape, amount);
@@ -677,19 +777,23 @@ impl Player {
             shape.voiced = true;
         }
         self.last = shape;
-        let life = Life::at(self.clock, SEED, self.song);
+        let life = Life::at(self.clock, self.register, self.song);
         let effort = Effort::at(Moment {
             since: self.since_note,
             left: None,
             fresh: self.fresh,
             last: true,
+            habit: 0.0,
         })
+        .climb(12.0 * (self.note - self.register.log2()))
         .scale(self.song);
         let vibrato =
             self.reached.vibrato * effort.vibrato * life.vibrato * self.phase.sin() * self.song;
         let spoken = self.register.log2() + shape.pitch * self.reached.intonation;
-        let pitch = spoken + self.song * (self.note - spoken)
-            + (self.reached.bend + vibrato + life.pitch + effort.pitch) / 12.0;
+        let life = life.sway(vibrato);
+        let pitch = spoken
+            + self.song * (self.note - spoken)
+            + (self.reached.bend + life.pitch + effort.pitch) / 12.0;
         let colour = Colour {
             song: self.song,
             ..effort.touch(&life.touch(&self.reached.colour))
@@ -699,7 +803,8 @@ impl Player {
             + life.level
             + effort.level
             + 20.0 * self.gate.max(1e-5).log10();
-        self.palette.mix(&shape, &colour, pitch.exp2(), level)
+        let hz = pitch.exp2();
+        self.palette.mix(&shape, &colour, hz, level)
     }
 }
 
@@ -733,46 +838,18 @@ impl Vowels {
             .iter()
             .filter_map(|&(name, x, y, nominal)| {
                 let symbol = bank.symbol(name)?;
-                let mut shape = Shape {
-                    spectrum: [0.0; BANDS],
-                    air: [0.0; crate::AIR],
-                    pitch: 0.0,
-                    voiced: true,
-                };
-                let mut count = 0.0;
-                for take in &bank.takes {
-                    if take.symbol == symbol && take.stress == 1 && take.voiced && take.frames > 16
-                    {
-                        let one = bank.at(
-                            take.anchor as f32,
-                            take.start,
-                            take.start + take.frames,
-                        );
-                        for (sum, x) in shape.spectrum.iter_mut().zip(one.spectrum) {
-                            *sum += x;
-                        }
-                        for (sum, x) in shape.air.iter_mut().zip(one.air) {
-                            *sum += x;
-                        }
-                        count += 1.0;
-                    }
-                }
-                if count == 0.0 {
-                    return None;
-                }
-                for x in shape.spectrum.iter_mut().chain(&mut shape.air) {
-                    *x /= count;
-                }
-                // An average of many vowels is a little flat. Give the
-                // resonances back the contrast of a single one.
-                let smooth: Vec<f32> = (0..BANDS)
-                    .map(|i| {
-                        let r = i.saturating_sub(7)..(i + 8).min(BANDS);
-                        shape.spectrum[r.clone()].iter().sum::<f32>() / r.len() as f32
-                    })
+                let mut shape = bank.usually(symbol, None)?.at(0.0);
+                // As loud as the speaker's vowels of this kind usually are.
+                let mut powers: Vec<f32> = bank
+                    .takes
+                    .iter()
+                    .filter(|t| t.symbol == symbol && t.stress == 1 && t.voiced)
+                    .map(|t| bank.at(t.anchor as f32, t.start, t.start + t.frames).power())
                     .collect();
-                for (x, s) in shape.spectrum.iter_mut().zip(&smooth) {
-                    *x = s + 1.35 * (*x - s);
+                powers.sort_by(f32::total_cmp);
+                let gap = powers.get(powers.len() / 2)? - shape.power();
+                for level in &mut shape.spectrum {
+                    *level += gap;
                 }
                 let mut formants = [0.0; 3];
                 for (slot, center) in formants.iter_mut().zip(nominal) {
@@ -780,9 +857,8 @@ impl Vowels {
                     *slot = (0..BANDS)
                         .filter(|&i| (hz[i] / center).ln().abs() < 0.2)
                         .max_by(|&a, &b| {
-                            let near = |i: usize| {
-                                shape.spectrum[i] - 40.0 * (hz[i] / center).ln().powi(2)
-                            };
+                            let near =
+                                |i: usize| shape.spectrum[i] - 40.0 * (hz[i] / center).ln().powi(2);
                             near(a).total_cmp(&near(b))
                         })
                         .map_or(center, |i| hz[i]);
@@ -839,8 +915,8 @@ impl Vowels {
         let mut out = Shape {
             spectrum: [0.0; BANDS],
             air: [0.0; crate::AIR],
-            pitch: 0.0,
             voiced: true,
+            ..Shape::default()
         };
         for (&w, (_, _, shape, own)) in weights.iter().zip(&self.places) {
             if w < 0.002 {

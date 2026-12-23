@@ -22,6 +22,9 @@ pub(super) struct Span {
 pub(super) struct Timing {
     pub seconds: f64,
     pub register: f32,
+    /// How many times longer the sound may get after the vowel of a long
+    /// note. One keeps the observed length.
+    pub give: f64,
 }
 
 pub(super) struct Schedule {
@@ -321,6 +324,17 @@ fn fit(
         ));
     }
 
+    if let (Some(values), Some(nucleus)) = (natural, group.iter().rposition(Phone::nucleus)) {
+        let stretch = ((room - consonants) / vowels.max(0.001)).max(1.0);
+        for i in nucleus + 1..group.len() {
+            if pinned(&group[i], group.get(i + 1)).is_none() {
+                let more = lengths[i] * (stretch.sqrt().min(values[i].give) - 1.0);
+                lengths[i] += more;
+                consonants += more;
+            }
+        }
+    }
+
     // For short notes compress the consonants too, leaving at least a third
     // of the available time for the vowel. For long notes let the vowel grow.
     let consonant_time = if vowels > 0.0 {
@@ -384,6 +398,7 @@ mod tests {
         seconds.map(|seconds| Timing {
             seconds,
             register: 55.0,
+            give: 1.0,
         })
     }
 
@@ -546,6 +561,27 @@ mod tests {
             durations(&score(row), Some(&timing([0.1, 0.05])))[1],
             at(0.05)
         );
+    }
+
+    #[test]
+    fn a_sound_with_give_takes_a_share_of_a_long_note() {
+        let coda = |row: &Syllable, give| {
+            let mut observed = timing([0.1, 0.05]);
+            observed[1].give = give;
+            durations(&score(row.clone()), Some(&observed))[1]
+        };
+        let row = |seconds| sung_coda("ɑɹ", seconds);
+        assert_eq!(coda(&row(0.15), 2.6), at(0.05), "no room to spare");
+        assert!(coda(&row(0.4), 2.6) > at(0.05));
+        assert!(coda(&row(0.86), 2.6) > coda(&row(0.4), 2.6));
+        assert_eq!(coda(&row(3.0), 2.6), at(0.05 * 2.6), "no longer than it may");
+        let mut pinned = row(3.0);
+        pinned.phones.push(PhoneEdit {
+            index: 1,
+            length: Some(0.08),
+            ..PhoneEdit::default()
+        });
+        assert_eq!(coda(&pinned, 2.6), at(0.08), "a pin wins");
     }
 
     #[test]

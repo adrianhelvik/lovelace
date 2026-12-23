@@ -213,7 +213,7 @@ pub fn params_for(native: &str) -> Option<Signature> {
 
         "speak" | "sing" | "voice_plan" => &[
             &["phrase", "ipa"], &["voice"], &["rate"], &["bend"], &["gain"], &["sung"],
-            &["tempo"], &["meter"],
+            &["tempo"], &["meter"], &["text"],
         ],
 
         // Vocal editing. The sample comes first and every other slot is named.

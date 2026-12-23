@@ -14,8 +14,8 @@ use crate::parser::phrase::{BASE, GESTURE, PHRASE};
 use crate::vm::value::DurationRepr;
 
 use super::{
-    hertz, number, phone_index as index, pitch, string, wrong_type, Fields, Length, RuntimeError,
-    Score, Segment, Syllable, Value, VM,
+    hertz, number, phone_index as index, pitch, read_words, string, wrong_type, Fields, Length,
+    RuntimeError, Score, Segment, Syllable, Value, VM,
 };
 
 type Result<T> = std::result::Result<T, RuntimeError>;
@@ -77,7 +77,11 @@ fn read_row(vm: &VM, subject: &str, value: &Value) -> Result<(Segment, Row)> {
             .unwrap_or_default();
         return Ok((Segment::Inhale { seconds, gain }, row));
     }
-    let authored = fields.required("ipa", string)?;
+    let authored = match (fields.optional("ipa", string)?, &row.caption) {
+        (Some(ipa), _) => ipa,
+        (None, Some(words)) => read_words(&subject, words)?,
+        (None, None) => fields.required("ipa", string)?,
+    };
     let (ipa, pins) = inline_pins(&authored).map_err(|message| error(&subject, message))?;
     let phones = read_phones(vm, &fields, &ipa, pins)?;
     let mut syllable = Syllable {

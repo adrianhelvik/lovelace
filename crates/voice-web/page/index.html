@@ -11,6 +11,7 @@ html,body{margin:0;height:100%}
 body{background:var(--page);color:var(--ink);font:16px/1.45 "Avenir Next","Segoe UI",system-ui,sans-serif;overflow-x:clip}
 h1{font-size:32px;line-height:1.05;margin:0;font-weight:650;letter-spacing:-.01em}
 h2{font-size:17px;margin:0 0 10px;font-weight:650}
+.next{margin-top:18px}
 .band{padding:24px max(5vw,16px)}
 .stage{background:var(--skin)}
 .top{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center;justify-content:space-between;max-width:1240px;margin:auto}
@@ -82,7 +83,13 @@ input[type=range]{accent-color:var(--cool);width:100%;height:28px;margin:0}
         <button id="hold" aria-pressed="false">Hold the tongue</button>
         <button id="record" aria-pressed="false">Record</button>
       </div>
-      <p class="note">Each key sings the next syllable and holds it. Shift slides to a new note on the same syllable. Drag the bar to move through the sentence by hand.</p>
+      <h2 class="next">Or use your own voice</h2>
+      <div class="pick">
+        <button id="mirror" aria-pressed="false">Mirror my voice</button>
+        <button id="copy">Copy a recording</button>
+        <input id="file" type="file" accept="audio/*" hidden>
+      </div>
+      <p class="note">Each key sings the next syllable and holds it. Shift slides to a new note on the same syllable. Drag the bar to move through the sentence by hand. In the mirror, the controls reshape a real voice, and a held key turns its speech into song. Wear headphones.</p>
     </div>
   </div>
   <div id="keys" aria-label="Piano keys"></div>
@@ -192,7 +199,7 @@ function wake() {
     context = new AudioContext({ sampleRate: 24000, latencyHint: "interactive" });
     // A page opened from disk may not load a blob here. A data address works.
     await context.audioWorklet.addModule("data:text/javascript;charset=utf-8," + encodeURIComponent(WORKLET));
-    node = new AudioWorkletNode(context, "voice-player", { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { wasm } });
+    node = new AudioWorkletNode(context, "voice-player", { numberOfInputs: 1, channelCount: 1, channelCountMode: "explicit", outputChannelCount: [2], processorOptions: { wasm } });
     node.port.onmessage = ({ data }) => heard(data);
     node.connect(context.destination);
     for (const [id] of CONTROLS) send("touch", id, values[id]);
@@ -302,13 +309,51 @@ modes(0);
 $("reset").onclick = () => { for (const [id, , , , , natural] of CONTROLS) set(id, natural); modes(0); };
 
 // ---- speech
-$("speak").onclick = async () => { await wake(); send("speak", looped); };
-$("loop").onclick = e => { looped = !looped; e.target.setAttribute("aria-pressed", looped); if (looped) $("speak").click(); else send("stop"); };
+$("speak").onclick = async () => { await wake(); unmirror(); send("speak", looped); };
+$("loop").onclick = e => { looped = !looped; e.target.setAttribute("aria-pressed", looped); if (looped) $("speak").click(); else send("stop"); if (source) unmirror(); };
 $("scrub").onpointerdown = async () => { scrubbing = true; await wake(); send("touch", 13, 0); send("scrub", +$("scrub").value); };
 $("scrub").oninput = async () => { await wake(); if (!scrubbing) send("touch", 13, 0); send("scrub", +$("scrub").value); };
 $("scrub").onchange = () => { scrubbing = false; send("stop"); send("touch", 13, values[13]); };
 let wait;
 $("words").oninput = () => { clearTimeout(wait); wait = setTimeout(compose, 250); };
+
+// ---- the mirror
+let source = null, microphone = null;
+function unmirror() {
+  if (!source) return;
+  source.disconnect(); source.onended = null; source = null;
+  microphone?.getTracks().forEach(track => track.stop()); microphone = null;
+  send("mirror", false);
+  $("mirror").setAttribute("aria-pressed", false); $("mirror").textContent = "Mirror my voice";
+  $("copy").textContent = "Copy a recording";
+  show("Ready.");
+}
+$("mirror").onclick = async () => {
+  if (source) return unmirror();
+  await wake();
+  try {
+    // Anything the browser does to clean up speech would hide the voice.
+    microphone = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  } catch { return show("The browser gave no access to a microphone."); }
+  source = context.createMediaStreamSource(microphone);
+  source.connect(node); send("mirror", true);
+  $("mirror").setAttribute("aria-pressed", true); $("mirror").textContent = "Stop the mirror";
+  show("Speak or sing. The first words teach the ear how loud you are.");
+};
+$("copy").onclick = () => source ? unmirror() : $("file").click();
+$("file").onchange = async e => {
+  const file = e.target.files[0]; e.target.value = "";
+  if (!file) return;
+  await wake();
+  let audio;
+  try { audio = await context.decodeAudioData(await file.arrayBuffer()); } catch { return show("This file has no sound the browser can read."); }
+  unmirror();
+  source = context.createBufferSource(); source.buffer = audio; source.loop = looped;
+  source.connect(node); source.onended = () => setTimeout(unmirror, 300);
+  send("mirror", true); source.start();
+  $("copy").textContent = "Stop the copy";
+  show(`Copying ${file.name}. Nothing you hear is the recording itself.`);
+};
 
 // ---- recording
 $("record").onclick = async e => {

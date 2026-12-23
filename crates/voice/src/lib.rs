@@ -13,6 +13,8 @@ mod bank;
 mod choose;
 mod colour;
 mod context;
+mod ear;
+mod ending;
 mod forest;
 mod glottis;
 mod life;
@@ -30,10 +32,12 @@ use std::sync::OnceLock;
 pub use bank::{band_hz, Shape, AIR, AIR_HZ, BANDS};
 pub use colour::{Colour, Palette};
 pub use context::Sound;
+pub use ear::{Ear, LAG};
 pub use life::Life;
 pub use motion::{between, Slot, HOP};
 pub use note::{Effort, Moment};
 pub use throat::{Posture, Throat, LATENCY};
+pub use words::transcribe;
 
 use bank::Bank;
 use choose::Choice;
@@ -89,9 +93,23 @@ impl Voice {
 
     /// Choose movements for a phrase. Start and end it with silence.
     pub fn perform(&self, sounds: &[Sound]) -> Performance<'_> {
+        let mut sounds = sounds.to_vec();
+        // “Here” is written with either vowel. The voices know one.
+        if let (Some(long), Some(short), Some(r)) =
+            (self.sound("iy"), self.sound("ih"), self.sound("r"))
+        {
+            for i in 1..sounds.len() {
+                if sounds[i].symbol == r
+                    && sounds[i - 1].symbol == long
+                    && sounds[i - 1].word == sounds[i].word
+                {
+                    sounds[i - 1].symbol = short;
+                }
+            }
+        }
         Performance {
             bank: &self.0,
-            choice: choose::choose(&self.0, sounds),
+            choice: choose::choose(&self.0, &sounds),
         }
     }
 }
