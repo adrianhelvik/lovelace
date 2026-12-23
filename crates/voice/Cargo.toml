@@ -1,0 +1,14 @@
+[package]
+name = "lovelace-voice"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "A playable human voice. Measured mouth movements, a glottal source and controls for a performer."
+
+[features]
+default = ["voices"]
+# Build the two voices into the program. A web page loads them by itself.
+voices = []
+
+[dependencies]
+rustfft = "6.2"

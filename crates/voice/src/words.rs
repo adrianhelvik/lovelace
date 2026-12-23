@@ -1,0 +1,578 @@
+//! Turn ordinary text into sounds. Most words come from the CMU
+//! Pronouncing Dictionary. A word it lacks is built from known parts, or
+//! read by rule. Text between slashes is IPA, for when spelling won't do.
+
+use std::sync::OnceLock;
+
+use crate::{Sound, Voice};
+
+/// Little words that are usually said without an accent.
+const FUNCTION: &str = " a an the of to in on at by for from with and or but if as is was were be been am are it its he she his her him they them their we our us you your i me my that this these those had has have do did does not no so than then there which who whom what when where will would could should can may might must ";
+
+struct Dictionary {
+    codes: Vec<&'static str>,
+    entries: &'static [u8],
+    /// Every 64th word, and where it starts.
+    index: Vec<(String, usize)>,
+}
+
+const EVERY: usize = 64;
+
+impl Dictionary {
+    fn get() -> &'static Self {
+        static DICTIONARY: OnceLock<Dictionary> = OnceLock::new();
+        DICTIONARY.get_or_init(|| {
+            let bytes: &[u8] = include_bytes!("../voices/english.words");
+            let count = usize::from(bytes[8]);
+            let mut at = 9;
+            let codes = (0..count)
+                .map(|_| {
+                    let length = bytes[at..].iter().position(|&b| b == 0).expect("a sound name");
+                    let code = std::str::from_utf8(&bytes[at..at + length]).expect("a sound name");
+                    at += length + 1;
+                    code
+                })
+                .collect();
+            let mut dictionary = Self {
+                codes,
+                entries: &bytes[at..],
+                index: Vec::new(),
+            };
+            let mut index = Vec::new();
+            let mut at = 0;
+            let mut word = Vec::new();
+            for count in 0.. {
+                let start = at;
+                let Some(_) = dictionary.next(&mut at, &mut word) else {
+                    break;
+                };
+                if count % EVERY == 0 {
+                    index.push((String::from_utf8_lossy(&word).into_owned(), start));
+                }
+            }
+            dictionary.index = index;
+            dictionary
+        })
+    }
+
+    /// Read one entry into `word` and return its sounds.
+    fn next(&self, at: &mut usize, word: &mut Vec<u8>) -> Option<&'static [u8]> {
+        let &head = self.entries.get(*at)?;
+        let (shared, rest) = (usize::from(head >> 4), usize::from(head & 15));
+        word.truncate(shared);
+        word.extend_from_slice(&self.entries[*at + 1..*at + 1 + rest]);
+        let start = *at + 1 + rest;
+        let length = 1 + self.entries[start..].iter().position(|b| b & 0x80 != 0)?;
+        *at = start + length;
+        Some(&self.entries[start..start + length])
+    }
+
+    fn look(&self, word: &str) -> Option<Vec<String>> {
+        let block = self
+            .index
+            .partition_point(|(first, _)| first.as_str() <= word)
+            .checked_sub(1)?;
+        let mut at = self.index[block].1;
+        let mut current = Vec::new();
+        for _ in 0..EVERY {
+            let sounds = self.next(&mut at, &mut current)?;
+            if current == word.as_bytes() {
+                return Some(
+                    sounds
+                        .iter()
+                        .map(|&b| self.codes[usize::from(b & 0x7f)].to_owned())
+                        .collect(),
+                );
+            }
+        }
+        None
+    }
+}
+
+/// Sounds of a word in ARPABET, with a stress digit on each vowel.
+fn pronounce(word: &str) -> Vec<String> {
+    let dictionary = Dictionary::get();
+    dictionary
+        .look(word)
+        .or_else(|| ending(dictionary, word))
+        .or_else(|| compound(dictionary, word))
+        .unwrap_or_else(|| spell(word))
+}
+
+fn owned(sounds: &[&str]) -> Vec<String> {
+    sounds.iter().map(|&s| s.to_owned()).collect()
+}
+
+/// A known word with a regular ending.
+fn ending(dictionary: &Dictionary, word: &str) -> Option<Vec<String>> {
+    let stem = |cut: &str| {
+        let base = word.strip_suffix(cut).filter(|b| b.len() > 1)?;
+        dictionary
+            .look(base)
+            .or_else(|| dictionary.look(&format!("{base}e")))
+            .or_else(|| {
+                let last = base.chars().last()?;
+                let short = base.strip_suffix(last)?;
+                short.ends_with(last).then(|| dictionary.look(short))?
+            })
+    };
+    for (cut, sounds) in [
+        ("ing", &["ih0", "ng"][..]),
+        ("in'", &["ax0", "n"]),
+        ("ness", &["n", "ax0", "s"]),
+        ("less", &["l", "ax0", "s"]),
+        ("ly", &["l", "iy0"]),
+        ("er", &["er0"]),
+        ("y", &["iy0"]),
+    ] {
+        if let Some(mut base) = stem(cut) {
+            base.extend(owned(sounds));
+            return Some(base);
+        }
+    }
+    let voiceless = |s: &str| matches!(s, "p" | "t" | "k" | "f" | "th" | "s" | "sh" | "ch");
+    if let Some(mut base) = stem("ed") {
+        let last = base.last()?.clone();
+        base.extend(match last.as_str() {
+            "t" | "d" => owned(&["ax0", "d"]),
+            l if voiceless(l) => owned(&["t"]),
+            _ => owned(&["d"]),
+        });
+        return Some(base);
+    }
+    let base = word
+        .strip_suffix("'s")
+        .or_else(|| word.strip_suffix("s'"))
+        .or_else(|| word.strip_suffix('s'))?;
+    let mut base = dictionary
+        .look(base)
+        .or_else(|| dictionary.look(base.strip_suffix('e')?))?;
+    let last = base.last()?.clone();
+    base.extend(match last.as_str() {
+        "s" | "z" | "sh" | "zh" | "ch" | "jh" => owned(&["ax0", "z"]),
+        l if voiceless(l) => owned(&["s"]),
+        _ => owned(&["z"]),
+    });
+    Some(base)
+}
+
+/// Two known words written as one. The second loses its main stress.
+fn compound(dictionary: &Dictionary, word: &str) -> Option<Vec<String>> {
+    if !word.is_ascii() {
+        return None;
+    }
+    (3..word.len().saturating_sub(2))
+        .rev()
+        .find_map(|cut| {
+            let mut first = dictionary.look(&word[..cut])?;
+            let second = dictionary.look(&word[cut..])?;
+            first.extend(second.into_iter().map(|s| s.replace('1', "2")));
+            Some(first)
+        })
+}
+
+/// Letters to sounds, longest first. A guess, good enough for a name.
+const RULES: [(&str, &str); 82] = [
+    ("tion", "sh ax0 n"),
+    ("sion", "zh ax0 n"),
+    ("ture", "ch er0"),
+    ("ough", "ow"),
+    ("eigh", "ey"),
+    ("igh", "ay"),
+    ("tch", "ch"),
+    ("sch", "s k"),
+    ("dge", "jh"),
+    ("eau", "ow"),
+    ("air", "eh r"),
+    ("ear", "ih r"),
+    ("eer", "ih r"),
+    ("our", "ao r"),
+    ("oor", "ao r"),
+    ("ch", "ch"),
+    ("sh", "sh"),
+    ("th", "th"),
+    ("ph", "f"),
+    ("wh", "w"),
+    ("ck", "k"),
+    ("ng", "ng"),
+    ("gh", "g"),
+    ("qu", "k w"),
+    ("kn", "n"),
+    ("wr", "r"),
+    ("ar", "aa r"),
+    ("er", "er"),
+    ("ir", "er"),
+    ("ur", "er"),
+    ("yr", "er"),
+    ("or", "ao r"),
+    ("ee", "iy"),
+    ("ea", "iy"),
+    ("ie", "iy"),
+    ("ei", "ey"),
+    ("ey", "iy"),
+    ("ai", "ey"),
+    ("ay", "ey"),
+    ("oa", "ow"),
+    ("oe", "ow"),
+    ("oo", "uw"),
+    ("ou", "aw"),
+    ("ow", "ow"),
+    ("oi", "oy"),
+    ("oy", "oy"),
+    ("au", "ao"),
+    ("aw", "ao"),
+    ("ue", "uw"),
+    ("ui", "uw"),
+    ("ew", "uw"),
+    ("aa", "aa"),
+    ("ce", "s eh"),
+    ("ci", "s ih"),
+    ("cy", "s iy"),
+    ("a", "ae"),
+    ("e", "eh"),
+    ("i", "ih"),
+    ("o", "aa"),
+    ("u", "ah"),
+    ("b", "b"),
+    ("c", "k"),
+    ("d", "d"),
+    ("f", "f"),
+    ("g", "g"),
+    ("h", "hh"),
+    ("j", "jh"),
+    ("k", "k"),
+    ("l", "l"),
+    ("m", "m"),
+    ("n", "n"),
+    ("p", "p"),
+    ("q", "k"),
+    ("r", "r"),
+    ("s", "s"),
+    ("t", "t"),
+    ("v", "v"),
+    ("w", "w"),
+    ("x", "k s"),
+    ("y", "iy"),
+    ("z", "z"),
+    ("'", ""),
+];
+
+fn vowel(sound: &str) -> bool {
+    sound.starts_with(['a', 'e', 'i', 'o', 'u'])
+}
+
+fn spell(word: &str) -> Vec<String> {
+    let mut sounds: Vec<String> = Vec::new();
+    let letters: Vec<char> = word.chars().filter_map(plain).collect();
+    let word: String = letters.iter().collect();
+    let is_vowel = |c: char| "aeiouy".contains(c);
+    let mut at = 0;
+    let mut previous = "";
+    while at < word.len() {
+        let rest = &word[at..];
+        // A final e is silent and makes the vowel before it long.
+        if rest == "e" && sounds.iter().any(|s| vowel(s)) {
+            break;
+        }
+        let magic = rest.len() == 3
+            && rest.ends_with('e')
+            && is_vowel(letters[at])
+            && !is_vowel(letters[at + 1]);
+        let open = rest.len() == 1 && is_vowel(letters[at]);
+        let long = match letters[at] {
+            'a' if magic => Some("ey"),
+            'e' if magic => Some("iy"),
+            'i' if magic => Some("ay"),
+            'o' if magic || open => Some("ow"),
+            'u' if magic || open => Some("uw"),
+            'a' if open => Some("ax0"),
+            'i' | 'y' if open => Some("iy"),
+            'y' if at == 0 => Some("y"),
+            _ => None,
+        };
+        let (length, written) = match long {
+            Some(sound) => (1, sound),
+            None => RULES
+                .iter()
+                .find(|(from, _)| rest.starts_with(from))
+                .map_or((1, ""), |(from, to)| (from.len(), *to)),
+        };
+        // Doubled letters are said once.
+        if !(length == 1 && previous == &rest[..1] && !is_vowel(letters[at])) {
+            sounds.extend(written.split_whitespace().map(str::to_owned));
+        }
+        previous = &word[at + length - 1..at + length];
+        at += length;
+    }
+    // Most short English words lean on the first vowel.
+    let mut first = true;
+    for sound in &mut sounds {
+        if vowel(sound) && !sound.ends_with('0') {
+            sound.push(if first { '1' } else { '0' });
+            first = false;
+        }
+    }
+    sounds
+}
+
+/// The nearest English letter.
+fn plain(c: char) -> Option<char> {
+    Some(match c {
+        'a'..='z' | '\'' => c,
+        'å' | 'ó' | 'ò' | 'ô' | 'õ' => 'o',
+        'á' | 'à' | 'â' | 'ã' | 'ä' | 'æ' => 'a',
+        'é' | 'è' | 'ê' | 'ë' | 'ø' | 'ö' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ñ' => 'n',
+        'ç' => 's',
+        _ => return None,
+    })
+}
+
+const IPA: [(&str, &str); 58] = [
+    ("tʃ", "ch"),
+    ("dʒ", "jh"),
+    ("eɪ", "ey"),
+    ("aɪ", "ay"),
+    ("ɔɪ", "oy"),
+    ("aʊ", "aw"),
+    ("oʊ", "ow"),
+    ("əʊ", "ow"),
+    ("ɪə", "ih r"),
+    ("i", "iy"),
+    ("ɪ", "ih"),
+    ("ɛ", "eh"),
+    ("e", "eh"),
+    ("æ", "ae"),
+    ("a", "aa"),
+    ("ɑ", "aa"),
+    ("ɒ", "aa"),
+    ("ɔ", "ao"),
+    ("o", "ow"),
+    ("ʊ", "uh"),
+    ("u", "uw"),
+    ("ʌ", "ah"),
+    ("ə", "ax"),
+    ("ɚ", "er"),
+    ("ɝ", "er"),
+    ("ɜ", "er"),
+    ("p", "p"),
+    ("b", "b"),
+    ("t", "t"),
+    ("ʔ", "t"),
+    ("d", "d"),
+    ("ɾ", "d"),
+    ("k", "k"),
+    ("ɡ", "g"),
+    ("g", "g"),
+    ("f", "f"),
+    ("v", "v"),
+    ("θ", "th"),
+    ("ð", "dh"),
+    ("s", "s"),
+    ("z", "z"),
+    ("ʃ", "sh"),
+    ("ʒ", "zh"),
+    ("h", "hh"),
+    ("m", "m"),
+    ("n", "n"),
+    ("ŋ", "ng"),
+    ("l", "l"),
+    ("ɫ", "l"),
+    ("ɹ", "r"),
+    ("r", "r"),
+    ("j", "y"),
+    ("w", "w"),
+    ("ʧ", "ch"),
+    ("ʤ", "jh"),
+    ("ː", ""),
+    ("ʰ", ""),
+    ("ʲ", ""),
+];
+
+fn phonetic(word: &str) -> Vec<String> {
+    let marked = word.contains(['ˈ', 'ˌ']);
+    let mut stress = '0';
+    let mut first = true;
+    let mut sounds = Vec::new();
+    let mut rest = word;
+    while let Some(c) = rest.chars().next() {
+        match c {
+            'ˈ' => stress = '1',
+            'ˌ' => stress = '2',
+            _ => {}
+        }
+        let Some((from, to)) = IPA.iter().find(|(from, _)| rest.starts_with(from)) else {
+            rest = &rest[c.len_utf8()..];
+            continue;
+        };
+        for sound in to.split_whitespace() {
+            let mut sound = sound.to_owned();
+            if vowel(&sound) {
+                let own = if marked || !first || sound == "ax" { stress } else { '1' };
+                sound.push(own);
+                stress = '0';
+                first = false;
+            }
+            sounds.push(sound);
+        }
+        rest = &rest[from.len()..];
+    }
+    sounds
+}
+
+const ONES: [&str; 20] = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+    "nineteen",
+];
+const TENS: [&str; 10] = [
+    "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+];
+
+fn count(n: u64, out: &mut Vec<String>) {
+    for (size, name) in [
+        (1_000_000_000, "billion"),
+        (1_000_000, "million"),
+        (1000, "thousand"),
+        (100, "hundred"),
+    ] {
+        if n >= size {
+            count(n / size, out);
+            out.push(name.into());
+            if n % size > 0 {
+                count(n % size, out);
+            }
+            return;
+        }
+    }
+    if n < 20 {
+        out.push(ONES[n as usize].into());
+    } else {
+        out.push(TENS[n as usize / 10].into());
+        if n % 10 > 0 {
+            out.push(ONES[n as usize % 10].into());
+        }
+    }
+}
+
+impl Voice {
+    /// The sounds of some English text. Pauses follow the punctuation. A
+    /// part between slashes is IPA, as in `my name is /ˈeɪdʌ/`.
+    pub fn read_text(&self, text: &str) -> Vec<Sound> {
+        let mut sounds: Vec<Sound> = Vec::new();
+        let mut word = 0;
+        let mut say = |spoken: Vec<String>, function: bool, sounds: &mut Vec<Sound>| {
+            word += 1;
+            for name in spoken {
+                let (name, stress) = match name.strip_suffix(['0', '1', '2']) {
+                    Some(base) => (base, name.as_bytes()[name.len() - 1] as i8 - b'0' as i8),
+                    None => (name.as_str(), -1),
+                };
+                if let Some(symbol) = self.sound(name) {
+                    sounds.push(Sound {
+                        symbol,
+                        word,
+                        stress,
+                        function,
+                        punctuation: None,
+                        note: None,
+                    });
+                }
+            }
+        };
+        for (i, part) in text.split('/').enumerate() {
+            if i % 2 == 1 {
+                for word in part.split_whitespace() {
+                    say(phonetic(word), false, &mut sounds);
+                }
+                continue;
+            }
+            let part = part.to_lowercase().replace('’', "'");
+            let mut rest = part.as_str();
+            while let Some(c) = rest.chars().next() {
+                let run = |test: &dyn Fn(char) -> bool| {
+                    rest.find(|c: char| !test(c)).unwrap_or(rest.len())
+                };
+                if c.is_ascii_digit() {
+                    let end = run(&|c| c.is_ascii_digit() || c == ',');
+                    let digits: String = rest[..end].chars().filter(char::is_ascii_digit).collect();
+                    let mut names = Vec::new();
+                    match digits.parse::<u64>() {
+                        Ok(n) if n < 1_000_000_000_000 => count(n, &mut names),
+                        _ => names.extend(
+                            digits.bytes().map(|d| ONES[usize::from(d - b'0')].to_owned()),
+                        ),
+                    }
+                    for name in names {
+                        say(pronounce(&name), false, &mut sounds);
+                    }
+                    rest = &rest[end..];
+                } else if c.is_alphabetic() || c == '\'' {
+                    let end = run(&|c| c.is_alphabetic() || c == '\'');
+                    let full = &rest[..end];
+                    let bare = full.trim_matches('\'');
+                    let written = if Dictionary::get().look(full).is_some() { full } else { bare };
+                    if !written.is_empty() {
+                        let function = FUNCTION.contains(&format!(" {written} "));
+                        say(pronounce(written), function, &mut sounds);
+                    }
+                    rest = &rest[end..];
+                } else {
+                    let mark = match c {
+                        '.' | '…' => Some('.'),
+                        ',' | ';' | ':' | '—' | '–' | '(' | ')' => Some(','),
+                        '?' | '!' => Some(c),
+                        '\n' => Some('.'),
+                        _ => None,
+                    };
+                    if let (Some(mark), Some(last)) = (mark, sounds.last_mut()) {
+                        if Some(last.symbol) != self.sound("pau") {
+                            last.punctuation = Some(mark);
+                            let word = last.word;
+                            sounds.push(Sound {
+                                symbol: self.sound("pau").unwrap_or(0),
+                                word,
+                                stress: -1,
+                                function: false,
+                                punctuation: None,
+                                note: None,
+                            });
+                        }
+                    }
+                    rest = &rest[c.len_utf8()..];
+                }
+            }
+        }
+        // The line ends in silence anyway.
+        if sounds.last().is_some_and(|s| Some(s.symbol) == self.sound("pau")) {
+            sounds.pop();
+        }
+        sounds
+    }
+
+    /// Some sounds in the phonetic alphabet, to show to a reader.
+    pub fn ipa(&self, sounds: &[Sound]) -> String {
+        let mut out = String::new();
+        if sounds.iter().any(|s| s.stress == 1) {
+            out.push('ˈ');
+        }
+        for name in self.names(sounds) {
+            out += match name {
+                "aa" => "ɑ",
+                "er" => "ɚ",
+                "ax" => "ə",
+                "g" => "ɡ",
+                "r" => "ɹ",
+                _ => IPA.iter().find(|(_, to)| *to == name).map_or("", |(from, _)| from),
+            };
+        }
+        out
+    }
+
+    /// ARPABET names of some sounds, to show or to check.
+    pub fn names<'a>(&'a self, sounds: &'a [Sound]) -> impl Iterator<Item = &'a str> {
+        sounds.iter().map(|s| self.0.names[usize::from(s.symbol)].as_str())
+    }
+}

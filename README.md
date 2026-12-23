@@ -39,7 +39,10 @@ Or listen to two people talk their way into a waltz in
 [score](examples/voice/just-like-that.lace) to change their delivery.
 Use [phrases and gestures](examples/voice/phrases.md) to score a hum,
 place consonants ahead of the beat or widen a note as it ends.
-Listen to [Window](examples/voice/window.wav) for the built-in voice,
+Ada in [Falling slow](examples/voice/falling-slow.wav) learned her
+movements from a real speaker. [Play her live](crates/voice/README.md): type
+a sentence, then press a key to sing each syllable.
+Listen to [Window](examples/voice/window.wav) for the synthetic voice,
 then [edit the singer](examples/voice/window.lace) or try the same line
 with the [optional local Kokoro pack](examples/voice/README.md#voices).
 In [Under the ice](examples/voice/under-the-ice.wav), air pressure sets

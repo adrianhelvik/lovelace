@@ -1,0 +1,19 @@
+ctx tempo = 84
+const Singer = { model: "ada", vibrato: 0.35 }
+phrase tune {
+  "Did you hear that?" /dˈɪd ju hˈɪɹ ðˈæt?/
+  rest 250ms
+  "I" /ˈaɪ/ A3:0.5beats
+  "hear" /hˈɪɹ/ C4:1beat
+  "the" /ðə/ D4:0.5beats
+  "rain" /ɹˈeɪn/ E4:1beat D4:0.5beats C4:2.5beats
+  rest 200ms
+  "fall" /fˈɔl/ D4:1beat
+  "ing" /-ɪŋ/ C4:0.5beats
+  "slow" /slˈoʊ/ A3:2.5beats
+  rest 300ms
+  "Leave the window open." /lˈiv ðə wˈɪndoʊ ˈoʊpən./
+}
+sample take = speak(tune, voice: Singer)
+song s { section a { take at beat(0) } }
+play(s)

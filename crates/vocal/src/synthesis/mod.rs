@@ -9,7 +9,8 @@ pub const SAMPLE_RATE: u32 = 24_000;
 /// A reusable voice. Expression on a syllable can override its defaults.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Voice {
-    /// "tract" and "physical" are self-contained. Other names select a pack voice.
+    /// "ada" and "byron" perform measured movements. "tract" and "physical"
+    /// synthesize from rules. Other names select a voice from the local pack.
     pub model: String,
     /// Optional calibration of the pressure-driven instrument.
     pub profile: Option<PhysicalProfile>,
@@ -351,6 +352,7 @@ impl Score {
 mod inhale;
 mod ipa;
 mod landmarks;
+pub mod measured;
 mod motion;
 mod movements;
 mod neural;
@@ -397,6 +399,8 @@ fn plan(score: &Score) -> Result<Plan, String> {
     let phones = ipa::parse(score)?;
     if score.voice.self_contained() {
         Plan::new(score, &phones, None)
+    } else if measured::supports(&score.voice.model) {
+        measured::plan(score, &phones)
     } else {
         neural::plan(score, &phones)
     }
@@ -412,6 +416,8 @@ pub fn render(score: &Score) -> Result<Vec<f32>, String> {
         let mut audio = tract::render(&plan, &score.voice);
         inhale::render(score, &phones, &plan, &mut audio);
         audio
+    } else if measured::supports(&score.voice.model) {
+        measured::render(score, &phones)?
     } else {
         neural::render(score, &phones)?
     };

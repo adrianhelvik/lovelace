@@ -2487,9 +2487,24 @@ dependencies = [
 name = "lovelace-vocal"
 version = "0.1.0"
 dependencies = [
+ "lovelace-voice",
  "ort",
  "rustfft",
  "serde",
+]
+
+[[package]]
+name = "lovelace-voice"
+version = "0.1.0"
+dependencies = [
+ "rustfft",
+]
+
+[[package]]
+name = "lovelace-voice-web"
+version = "0.1.0"
+dependencies = [
+ "lovelace-voice",
 ]
 
 [[package]]

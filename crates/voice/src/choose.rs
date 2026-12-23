@@ -1,0 +1,346 @@
+//! Pick a sequence of measured movements. A movement runs from the middle
+//! of one sound to the middle of the next, where a mouth holds still or
+//! closed. The best takes suit their surroundings and meet without a jump.
+
+use super::bank::{Bank, Course, HOP_SECONDS, MOVES};
+use super::context::{class, place, settings, Class, Setting, Sound};
+
+/// Consider this many takes for every movement.
+const CANDIDATES: usize = 100;
+/// The takes around a candidate join it for free, up to this many in all.
+const CROWD: usize = 400;
+/// Cost of each dB between the mouth this context asks for and the take's.
+/// Without it a vowel can be right on its own and wrong between its
+/// neighbours, which sounds like sand on the voice.
+const FIT: f32 = 0.3;
+/// A sung vowel comes from a take with time to reach its shape.
+const SUNG_VOWEL_FRAMES: f32 = 44.0;
+
+pub struct Choice {
+    pub settings: Vec<Setting>,
+    /// Take `takes[i]` holds sound i, and the take after it sound i + 1.
+    pub takes: Vec<usize>,
+    /// Predicted length of each sound in frames.
+    pub frames: Vec<f32>,
+    /// Predicted pitch early, midway and late in each sound, in octaves.
+    pub pitch: Vec<[f32; 3]>,
+}
+
+struct Alphabet {
+    class: Vec<Class>,
+    place: Vec<Option<u8>>,
+}
+
+impl Alphabet {
+    /// A neighbour colours a sound mostly through where it closes.
+    fn distance(&self, a: u8, b: u8) -> f32 {
+        let (i, j) = (usize::from(a), usize::from(b));
+        if a == b {
+            0.0
+        } else if self.class[i] == self.class[j] {
+            0.35
+        } else if self.place[i].is_some() && self.place[i] == self.place[j] {
+            0.5
+        } else {
+            1.0
+        }
+    }
+}
+
+pub fn choose(bank: &Bank, sounds: &[Sound]) -> Choice {
+    let settings = settings(bank, sounds);
+    let alphabet = Alphabet {
+        class: bank.names.iter().map(|n| class(n)).collect(),
+        place: bank.names.iter().map(|n| place(n)).collect(),
+    };
+    let mut frames = Vec::with_capacity(sounds.len());
+    let mut pitch = Vec::with_capacity(sounds.len());
+    let mut courses = Vec::with_capacity(sounds.len());
+    for (sound, setting) in sounds.iter().zip(&settings) {
+        let mut length = bank.durations.predict(&setting.features).exp();
+        let mut contour = [0.0; 3];
+        if setting.class.sonorant() {
+            let mut features = [0.0; super::context::FEATURES + 1];
+            features[..setting.features.len()].copy_from_slice(&setting.features);
+            for (third, value) in contour.iter_mut().enumerate() {
+                features[setting.features.len()] = third as f32;
+                *value = bank.melody.predict(&features);
+            }
+        }
+        if let Some(note) = sound.note {
+            contour = [note; 3];
+            if setting.class.vowel() {
+                length = length.max(SUNG_VOWEL_FRAMES);
+            }
+        }
+        frames.push(length);
+        pitch.push(contour);
+        courses.push(
+            setting
+                .class
+                .sonorant()
+                .then(|| bank.coarticulation.expect(&setting.features)),
+        );
+    }
+    let mut lanes = Vec::with_capacity(sounds.len().saturating_sub(1));
+    for i in 0..sounds.len().saturating_sub(1) {
+        let takes = bank
+            .pairs
+            .get(&(sounds[i].symbol, sounds[i + 1].symbol))
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| nearest(bank, &alphabet, sounds[i].symbol, sounds[i + 1].symbol));
+        let mut lane: Vec<(f32, usize)> = takes
+            .iter()
+            .map(|&take| {
+                let take = take as usize;
+                let mut cost = 0.8
+                    * (alphabet.distance(bank.takes[take].previous, settings[i].previous)
+                        + alphabet.distance(bank.takes[take + 1].next, settings[i + 1].next));
+                for side in 0..2 {
+                    if let Some(want) = &courses[i + side] {
+                        cost += FIT * misfit(&bank.courses[take + side], want, side);
+                    }
+                    cost += suit(
+                        bank,
+                        take + side,
+                        &sounds[i + side],
+                        &settings[i + side],
+                        frames[i + side],
+                        pitch[i + side][1],
+                    );
+                }
+                (cost, take)
+            })
+            .collect();
+        lane.sort_by_key(|&(_, take)| take);
+        lanes.push(lane);
+    }
+    shortlist(&mut lanes);
+    Choice {
+        takes: shortest(bank, &settings, &lanes),
+        settings,
+        frames,
+        pitch,
+    }
+}
+
+/// Distance in dB between two courses, in the half that a take supplies.
+fn misfit(have: &Course, want: &Course, side: usize) -> f32 {
+    let weights = [[0.0, 0.4, 0.6], [0.6, 0.4, 0.0]][side];
+    (0..3)
+        .map(|moment| {
+            let square: f32 = have[moment]
+                .iter()
+                .zip(&want[moment])
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum();
+            weights[moment] * (square / MOVES as f32).sqrt()
+        })
+        .sum()
+}
+
+/// Keep the best takes for each movement, and whatever came right before
+/// and after them in the recording if it fits there too. A natural run
+/// needs no joins. Each lane is in order of takes.
+fn shortlist(lanes: &mut [Vec<(f32, usize)>]) {
+    let mut keep: Vec<Vec<bool>> = lanes
+        .iter()
+        .map(|lane| {
+            let mut order: Vec<usize> = (0..lane.len()).collect();
+            order.sort_by(|&a, &b| lane[a].0.total_cmp(&lane[b].0));
+            let mut keep = vec![false; lane.len()];
+            for &i in order.iter().take(CANDIDATES) {
+                keep[i] = true;
+            }
+            keep
+        })
+        .collect();
+    let mut spread = |from: usize, to: usize| {
+        for i in 0..lanes[from].len() {
+            if !keep[from][i] {
+                continue;
+            }
+            let take = (lanes[from][i].1 + to).wrapping_sub(from);
+            if let Ok(j) = lanes[to].binary_search_by_key(&take, |&(_, take)| take) {
+                keep[to][j] = true;
+            }
+        }
+    };
+    for i in 1..lanes.len() {
+        spread(i - 1, i);
+    }
+    for i in (1..lanes.len()).rev() {
+        spread(i, i - 1);
+    }
+    for (lane, keep) in lanes.iter_mut().zip(keep) {
+        let mut keep = keep.into_iter();
+        lane.retain(|_| keep.next().unwrap_or(false));
+        lane.sort_by(|a, b| a.0.total_cmp(&b.0));
+        lane.truncate(CROWD);
+    }
+}
+
+/// Every English pair is in the files. A made-up word can still ask for
+/// one that is not. Borrow the most similar movement.
+fn nearest<'a>(bank: &'a Bank, alphabet: &Alphabet, a: u8, b: u8) -> &'a [u32] {
+    let cost = |x: u8, y: u8| {
+        let (i, j) = (usize::from(x), usize::from(y));
+        if x == y {
+            0
+        } else if alphabet.class[i] == alphabet.class[j] {
+            2
+        } else if alphabet.class[i].vowel() == alphabet.class[j].vowel() {
+            5
+        } else {
+            9
+        }
+    };
+    bank.pairs
+        .iter()
+        .min_by_key(|((x, y), _)| (cost(*x, a) + cost(*y, b), *x, *y))
+        .map_or(&[], |(_, takes)| takes.as_slice())
+}
+
+/// How well a recorded sound fits the place it is wanted.
+fn suit(bank: &Bank, take: usize, sound: &Sound, want: &Setting, frames: f32, pitch: f32) -> f32 {
+    let take = &bank.takes[take];
+    let vowel = want.class.vowel();
+    let differs = |a, b| f32::from(u8::from(a != b));
+    let stress = if vowel {
+        0.7
+    } else if want.class == Class::Stop {
+        0.9
+    } else {
+        0.4
+    };
+    let start = if matches!(want.class, Class::Stop | Class::VoicedStop) {
+        0.8
+    } else {
+        0.25
+    };
+    let ending = if want.left < 2 { 1.0 } else { 0.4 };
+    let mut cost = stress * differs(take.stress, want.stress)
+        + 0.3 * differs(u8::from(take.function), u8::from(sound.function))
+        + start * differs(u8::from(take.word_start), u8::from(want.word_start))
+        + 0.25 * differs(u8::from(take.word_end), u8::from(want.word_end))
+        + 0.3 * ending * (f32::from(take.left) - f32::from(want.left)).abs();
+    if want.class != Class::Pause {
+        let sung = sound.note.is_some();
+        let ratio = (take.frames as f32 / frames).ln();
+        // A melody gives the vowel its length. Only a short take can hurt.
+        let ratio = if sung && vowel {
+            ratio.min(0.0)
+        } else {
+            ratio
+        };
+        cost += if vowel { 1.2 } else { 0.8 } * ratio.abs();
+        if take.voiced && (want.class.sonorant() || !sung) {
+            cost += 2.0 * (take.pitch - pitch).abs().min(0.8);
+        }
+        if sung && vowel && !take.voiced {
+            cost += 3.0;
+        }
+    }
+    cost
+}
+
+fn shortest(bank: &Bank, settings: &[Setting], lanes: &[Vec<(f32, usize)>]) -> Vec<usize> {
+    let Some(first) = lanes.first() else {
+        return Vec::new();
+    };
+    let mut best: Vec<f32> = first.iter().map(|&(cost, _)| cost).collect();
+    let mut back: Vec<Vec<usize>> = Vec::with_capacity(lanes.len());
+    for (i, pair) in lanes.windows(2).enumerate() {
+        let shared = &settings[i + 1];
+        // A join is heard most where the voice is open and hardly at all in
+        // a silence.
+        let ease = match shared.class {
+            Class::Pause => 0.06,
+            Class::Nasal => 1.0,
+            class if class.sonorant() => 1.6,
+            _ => 0.6,
+        };
+        let mut costs = Vec::with_capacity(pair[1].len());
+        let mut from = Vec::with_capacity(pair[1].len());
+        for &(cost, take) in &pair[1] {
+            let mut choice = (f32::INFINITY, 0);
+            for (j, &(_, previous)) in pair[0].iter().enumerate() {
+                if best[j] >= choice.0 {
+                    continue;
+                }
+                let total = best[j] + ease * meet(bank, previous + 1, take);
+                if total < choice.0 {
+                    choice = (total, j);
+                }
+            }
+            costs.push(choice.0 + cost);
+            from.push(choice.1);
+        }
+        best = costs;
+        back.push(from);
+    }
+    let mut at = (0..best.len())
+        .min_by(|&a, &b| best[a].total_cmp(&best[b]))
+        .unwrap_or(0);
+    let mut path = Vec::with_capacity(lanes.len());
+    for i in (0..lanes.len()).rev() {
+        path.push(lanes[i][at].1);
+        if i > 0 {
+            at = back[i - 1][at];
+        }
+    }
+    path.reverse();
+    path
+}
+
+/// The jump a listener would hear between two takes of the same sound.
+fn meet(bank: &Bank, a: usize, b: usize) -> f32 {
+    if a == b {
+        return 0.0;
+    }
+    let distance: f32 = bank.joins[a]
+        .iter()
+        .zip(&bank.joins[b])
+        .map(|(x, y)| (x - y) * (x - y))
+        .sum();
+    let (p, q) = (&bank.takes[a], &bank.takes[b]);
+    let pitch = if p.voiced && q.voiced {
+        (p.pitch - q.pitch).abs()
+    } else {
+        0.0
+    };
+    2.0 * (0.22 * distance.sqrt()
+        + 4.0 * pitch
+        + 1.5 * f32::from(u8::from(p.voiced != q.voiced))
+        + 0.25)
+}
+
+/// Natural length of a sound when its two halves come from these takes.
+pub fn natural_frames(bank: &Bank, choice: &Choice, i: usize) -> f32 {
+    let mut frames = 0.0;
+    let mut halves = 0;
+    if i > 0 {
+        let take = &bank.takes[choice.takes[i - 1] + 1];
+        frames += (take.anchor - take.start) as f32;
+        halves += 1;
+    }
+    if let Some(&take) = choice.takes.get(i) {
+        let take = &bank.takes[take];
+        frames += (take.start + take.frames - take.anchor) as f32;
+        halves += 1;
+    }
+    if halves == 1 {
+        frames *= 2.0;
+    }
+    let frames = frames.max(1.0);
+    let trust = if choice.settings[i].class.closure() {
+        0.2
+    } else {
+        0.25
+    };
+    ((1.0 - trust) * frames.ln() + trust * (1.05 * choice.frames[i]).ln()).exp()
+}
+
+pub fn seconds(frames: f32) -> f64 {
+    f64::from(frames * HOP_SECONDS)
+}

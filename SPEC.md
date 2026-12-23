@@ -1128,8 +1128,9 @@ whitespace, and `reverse` with no argument is the pattern transform for
 
 Both functions make a mono sample from an English IPA score. Place it with
 `at`, route it through effects or pass it to a sample edit. The built-in
-voices use moving resonances (`"tract"`, the default) or pressure-driven
-vocal folds and connected airways (`"physical"`). The optional
+voices use measured human movements (`"ada"` and `"byron"`), moving
+resonances (`"tract"`, the default) or pressure-driven vocal folds and
+connected airways (`"physical"`). The optional
 [local voice pack](examples/voice/#voices) adds four neural voices.
 
 ```lovelace
@@ -1194,6 +1195,19 @@ It can shape the attack, level, colour, pitch and vibrato through a change
 of note. With drift enabled, the pitch can approach from below and ease
 down at an exposed phrase ending. A written curve takes priority on its
 own control. Set `support: 0` on the voice to remove the automatic shaping.
+
+The built-in `model: "ada"` and `model: "byron"` move like two measured
+speakers of American English, a woman and a man. A cycle of the folds is
+computed at a time, so every curve on the score reaches the sound within
+one cycle. They take their pace and intonation from the speaker. Use
+`pitch`, `drift`, `formant`, `breath`, `tension`, `metal`, `density`,
+`twang`, `roughness` and the vibrato fields to change them. They have no
+separate settings for the larynx or anatomy. You can also
+[play them live](crates/voice/README.md).
+
+```lovelace
+const Ada = { model: "ada", vibrato: 0.35, twang: [0.0 -> 0.4] }
+```
 
 The built-in `model: "tract"` accepts a `vowels` array on the voice.
 Each entry sets `ipa` to one supported monophthong, `formants` to three

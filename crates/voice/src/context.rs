@@ -1,0 +1,274 @@
+//! What a sound knows about its place in a phrase. The questions here are
+//! the ones the decision trees were grown on. Their order is part of the
+//! voice file format.
+
+use super::bank::Bank;
+
+/// A sound to perform, before anything is known about its timing.
+#[derive(Clone, Debug)]
+pub struct Sound {
+    pub symbol: u8,
+    pub word: usize,
+    /// 1 primary, 2 secondary, 0 none. -1 on consonants.
+    pub stress: i8,
+    /// An unaccented little word, like “the”.
+    pub function: bool,
+    pub punctuation: Option<char>,
+    /// A written note, in octaves from the speaker's register.
+    pub note: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    Affricate,
+    VoicedFricative,
+    Fricative,
+    Glide,
+    Liquid,
+    Nasal,
+    Pause,
+    Stop,
+    VoicedStop,
+    BackVowel,
+    CentralVowel,
+    Diphthong,
+    FrontVowel,
+}
+
+impl Class {
+    pub fn vowel(self) -> bool {
+        matches!(
+            self,
+            Self::BackVowel | Self::CentralVowel | Self::Diphthong | Self::FrontVowel
+        )
+    }
+
+    pub fn closure(self) -> bool {
+        matches!(self, Self::Stop | Self::VoicedStop | Self::Affricate)
+    }
+
+    pub fn sonorant(self) -> bool {
+        self.vowel() || matches!(self, Self::Nasal | Self::Liquid | Self::Glide)
+    }
+
+    fn number(self) -> f32 {
+        // Alphabetical by the short names used in training.
+        match self {
+            Self::Affricate => 0.0,
+            Self::Fricative => 1.0,
+            Self::VoicedFricative => 2.0,
+            Self::Glide => 3.0,
+            Self::Liquid => 4.0,
+            Self::Nasal => 5.0,
+            Self::Pause => 6.0,
+            Self::Stop => 7.0,
+            Self::VoicedStop => 8.0,
+            Self::BackVowel => 9.0,
+            Self::CentralVowel => 10.0,
+            Self::Diphthong => 11.0,
+            Self::FrontVowel => 12.0,
+        }
+    }
+}
+
+/// Vowels that travel. A singer waits near the start and turns late.
+pub fn glides(name: &str) -> bool {
+    matches!(name, "ey" | "ay" | "ow" | "aw" | "oy")
+}
+
+pub fn class(name: &str) -> Class {
+    match name {
+        "pau" => Class::Pause,
+        "b" | "d" | "g" => Class::VoicedStop,
+        "p" | "t" | "k" => Class::Stop,
+        "v" | "dh" | "z" | "zh" => Class::VoicedFricative,
+        "f" | "th" | "s" | "sh" | "hh" => Class::Fricative,
+        "ch" | "jh" => Class::Affricate,
+        "m" | "n" | "ng" => Class::Nasal,
+        "l" | "r" => Class::Liquid,
+        "w" | "y" => Class::Glide,
+        "iy" | "ih" | "ey" | "eh" | "ae" => Class::FrontVowel,
+        "uw" | "uh" | "ow" | "ao" | "aa" => Class::BackVowel,
+        "ay" | "aw" | "oy" => Class::Diphthong,
+        _ => Class::CentralVowel,
+    }
+}
+
+/// Where the mouth closes, as an index in alphabetical order.
+pub fn place(name: &str) -> Option<u8> {
+    Some(match name {
+        "t" | "d" | "n" | "s" | "z" | "l" => 0,
+        "th" | "dh" => 1,
+        "hh" => 2,
+        "b" | "p" | "m" | "f" | "v" | "w" => 3,
+        "y" | "iy" => 4,
+        "ch" | "jh" | "sh" | "zh" | "r" => 5,
+        "k" | "g" | "ng" => 6,
+        _ => return None,
+    })
+}
+
+/// Shared context, for the trees and for choosing between takes.
+#[derive(Clone, Debug)]
+pub struct Setting {
+    pub class: Class,
+    pub previous: u8,
+    pub next: u8,
+    pub stress: u8,
+    pub word_start: bool,
+    pub word_end: bool,
+    pub left: u8,
+    pub features: [f32; FEATURES],
+}
+
+pub const FEATURES: usize = 37;
+
+#[derive(Clone, Default)]
+struct Seat {
+    before: usize,
+    left: usize,
+    total: usize,
+    fraction: f32,
+    accent: bool,
+    first_accent: bool,
+    last_accent: bool,
+    last_phrase: bool,
+    question: bool,
+    comma: bool,
+}
+
+pub fn settings(bank: &Bank, sounds: &[Sound]) -> Vec<Setting> {
+    let n = sounds.len();
+    let class_at = |i: usize| class(&bank.names[usize::from(sounds[i].symbol)]);
+    let classes: Vec<Class> = (0..n).map(class_at).collect();
+    let vowel = |i: usize| classes[i].vowel();
+    let pause = |i: usize| classes[i] == Class::Pause;
+    let silence = bank.symbol("pau").unwrap_or(0);
+    let mut seats = vec![Seat::default(); n];
+    let mut start = 0;
+    while start < n {
+        let end = (start..n).find(|&i| pause(i)).unwrap_or(n);
+        let nuclei: Vec<usize> = (start..end).filter(|&i| vowel(i)).collect();
+        let accents: Vec<usize> = nuclei
+            .iter()
+            .copied()
+            .filter(|&i| sounds[i].stress == 1 && !sounds[i].function)
+            .collect();
+        let total = nuclei.len().max(1);
+        let mark = (start..end).next_back().and_then(|i| sounds[i].punctuation);
+        let mut before = 0;
+        for i in start..end {
+            seats[i] = Seat {
+                before,
+                left: (total - before).saturating_sub(usize::from(vowel(i))),
+                total,
+                fraction: if total > 1 {
+                    before as f32 / total as f32
+                } else {
+                    0.5
+                },
+                accent: accents.contains(&i),
+                first_accent: accents.first() == Some(&i),
+                last_accent: accents.last() == Some(&i),
+                last_phrase: end + 1 >= n,
+                question: mark == Some('?'),
+                comma: matches!(mark, Some(',' | ';' | ':' | '—')),
+            };
+            before += usize::from(vowel(i));
+        }
+        start = end + 1;
+    }
+    let same = |a: usize, b: usize| sounds[a].word == sounds[b].word;
+    let category = |i: Option<usize>| i.filter(|&i| i < n).map_or(Class::Pause, |i| classes[i]);
+    let closes = |i: Option<usize>| {
+        i.filter(|&i| i < n)
+            .and_then(|i| place(&bank.names[usize::from(sounds[i].symbol)]))
+            .map_or(f32::NAN, f32::from)
+    };
+    let known = |stress: i8| {
+        if stress < 0 {
+            f32::NAN
+        } else {
+            f32::from(stress)
+        }
+    };
+    (0..n)
+        .map(|i| {
+            let sound = &sounds[i];
+            let seat = &seats[i];
+            let first = (0..=i).rev().take_while(|&k| same(k, i)).last().unwrap_or(i);
+            let last = (i..n).take_while(|&k| same(k, i)).last().unwrap_or(i);
+            let onset_end = (i..n)
+                .find(|&k| vowel(k) || pause(k) || !same(k, i))
+                .unwrap_or(n);
+            let onset = onset_end < n && vowel(onset_end) && same(onset_end, i);
+            let stress = if vowel(i) {
+                sound.stress.max(0)
+            } else {
+                (i + 1..(i + 4).min(n))
+                    .find(|&k| vowel(k))
+                    .filter(|&k| same(k, i))
+                    .map_or(0, |k| sounds[k].stress.max(0))
+            };
+            let previous = i.checked_sub(1);
+            let before = (0..i).rev().find(|&k| vowel(k));
+            let after = (i + 1..n).find(|&k| vowel(k));
+            let symbol = |k: Option<usize>| k.filter(|&k| k < n).map_or(silence, |k| sounds[k].symbol);
+            let word_start = first == i;
+            let word_end = last == i;
+            let flag = |b: bool| f32::from(u8::from(b));
+            let near = |k: Option<usize>| known(k.map_or(-1, |k| sounds[k].stress.max(0)));
+            let accents = (0..=i)
+                .filter(|&k| vowel(k) && sounds[k].stress == 1 && !sounds[k].function)
+                .count();
+            Setting {
+                class: classes[i],
+                previous: symbol(previous),
+                next: symbol(Some(i + 1)),
+                stress: stress as u8,
+                word_start,
+                word_end,
+                left: seat.left.min(3) as u8,
+                features: [
+                    f32::from(sound.symbol),
+                    f32::from(symbol(previous)),
+                    f32::from(symbol(Some(i + 1))),
+                    category(previous).number(),
+                    category(Some(i + 1)).number(),
+                    category(i.checked_sub(2)).number(),
+                    category(Some(i + 2)).number(),
+                    closes(previous),
+                    closes(Some(i + 1)),
+                    f32::from(stress),
+                    known(sound.stress),
+                    near(before),
+                    near(after),
+                    flag(sound.function),
+                    flag(!vowel(i) && !onset),
+                    (onset_end - i) as f32,
+                    (i - first) as f32,
+                    (last - i) as f32,
+                    (last - first + 1) as f32,
+                    (first..=last).filter(|&k| vowel(k)).count() as f32,
+                    seat.before as f32,
+                    seat.left as f32,
+                    seat.total as f32,
+                    seat.fraction,
+                    flag(seat.accent),
+                    flag(seat.last_accent),
+                    flag(seat.first_accent),
+                    flag(seat.last_phrase),
+                    flag(seat.question),
+                    flag(seat.comma),
+                    flag(word_start),
+                    flag(word_end),
+                    accents as f32,
+                    flag(last + 1 < n && pause(last + 1)),
+                    flag(last + 1 < n && sounds[last + 1].function),
+                    flag(first > 0 && sounds[first - 1].function),
+                    i as f32 / n as f32,
+                ],
+            }
+        })
+        .collect()
+}

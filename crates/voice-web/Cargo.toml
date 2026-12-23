@@ -1,0 +1,12 @@
+[package]
+name = "lovelace-voice-web"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "The playable voice for a web page, without generated bindings."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+lovelace-voice = { path = "../voice", default-features = false }

@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lovelace voice</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--skin:light-dark(#f4a48e,#5a2433);--deep:light-dark(#ea8a75,#48192a);--ink:light-dark(#2b0d1c,#ffe9e1);--soft:light-dark(#6d3a45,#d9a9a4);--page:light-dark(#fff8f5,#1c0a14);--cave:light-dark(#4b1029,#17060f);--tongue:light-dark(#d62f5c,#e0416c);--tooth:light-dark(#fffdf8,#f3e6df);--cool:light-dark(#1f45e0,#8aa4ff);--on-cool:light-dark(#fff,#10142c);--line:light-dark(#2b0d1c26,#ffe9e126)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%}
+body{background:var(--page);color:var(--ink);font:16px/1.45 "Avenir Next","Segoe UI",system-ui,sans-serif;overflow-x:clip}
+h1{font-size:32px;line-height:1.05;margin:0;font-weight:650;letter-spacing:-.01em}
+h2{font-size:17px;margin:0 0 10px;font-weight:650}
+.band{padding:24px max(5vw,16px)}
+.stage{background:var(--skin)}
+.top{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center;justify-content:space-between;max-width:1240px;margin:auto}
+.play{max-width:1240px;margin:16px auto 0;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:16px 40px;align-items:center}
+svg{display:block;width:100%;height:auto;touch-action:none;cursor:grab;user-select:none}
+svg:active{cursor:grabbing}
+svg text{font:15px "Avenir Next","Segoe UI",system-ui,sans-serif;fill:var(--tooth);pointer-events:none}
+.pick{display:flex;flex-wrap:wrap;gap:8px}
+button,.chip{font:inherit;min-height:44px;padding:8px 16px;border:0;border-radius:10px;background:light-dark(#ffffff8c,#ffffff1c);color:var(--ink);cursor:pointer}
+button[aria-pressed=true],button.go{background:var(--cool);color:var(--on-cool)}
+button:hover{filter:brightness(1.06)}
+:focus-visible{outline:3px solid var(--cool);outline-offset:2px}
+label{display:block}
+textarea{display:block;width:100%;font:inherit;font-size:20px;padding:12px 14px;border:0;border-radius:10px;background:light-dark(#fffaf7,#2c0f1d);color:var(--ink);resize:vertical;min-height:80px}
+#beats{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0;max-height:150px;overflow:auto;padding:3px}
+.chip{min-height:36px;padding:4px 10px;font-size:18px;background:none;box-shadow:inset 0 0 0 1.5px var(--line)}
+.chip.now{background:var(--cool);color:var(--on-cool);box-shadow:none}
+.chip.next{box-shadow:inset 0 0 0 2.5px var(--cool)}
+#scrub{width:100%;margin:8px 0 14px}
+.note{font-size:15px;color:var(--soft);margin:10px 0 0}
+#keys{position:relative;display:flex;height:150px;max-width:1240px;margin:18px auto 0;touch-action:none;user-select:none}
+#keys button{border-radius:0 0 8px 8px;padding:0 0 8px;min-height:0;display:flex;align-items:flex-end;justify-content:center;font-size:14px}
+#keys .white{flex:1;background:var(--tooth);color:#6d3a45;margin-right:2px;height:100%}
+#keys .black{position:absolute;top:0;height:60%;background:#2b0d1c;color:#f4a48e;z-index:1}
+#keys .down{background:var(--cool);color:var(--on-cool)}
+.sets{max-width:1240px;margin:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px 44px}
+.sets label{display:grid;grid-template-columns:92px minmax(0,1fr) 52px;gap:10px;align-items:center;min-height:44px}
+.sets output{text-align:right;font-variant-numeric:tabular-nums;color:var(--soft);font-size:15px}
+input[type=range]{accent-color:var(--cool);width:100%;height:28px;margin:0}
+.modes{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.modes button{background:var(--deep)}.modes button[aria-pressed=true]{background:var(--cool)}
+.foot{max-width:1240px;margin:24px auto 0;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+.foot button{background:var(--deep)}
+#state{color:var(--soft)}
+@media(max-width:820px){.play{grid-template-columns:minmax(0,1fr)}.sets{grid-template-columns:repeat(2,minmax(0,1fr))}#keys{height:120px}}
+@media(max-width:600px){.sets{grid-template-columns:minmax(0,1fr)}#keys button{font-size:0}h1{font-size:28px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<section class="band stage">
+  <div class="top">
+    <h1>Play a voice</h1>
+    <div class="pick" id="voices" role="group" aria-label="Voice"></div>
+  </div>
+  <div class="play">
+    <svg id="mouth" viewBox="40 40 520 440" role="img" aria-label="A mouth from the side. Drag the tongue to sing.">
+      <path d="M560 40H215C178 44 158 70 150 104C145 128 122 146 92 166C80 176 88 188 106 190C102 200 104 206 112 210L128 480H560Z" fill="var(--deep)"/>
+      <path d="M168 176C210 130 320 120 420 150C440 172 446 200 438 222L396 196C330 168 230 160 168 184Z" fill="var(--cave)" opacity=".55"/>
+      <path id="cave" fill="var(--cave)"/>
+      <path id="tongue" fill="var(--tongue)"/>
+      <path id="shine" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="7" stroke-linecap="round"/>
+      <path id="jaw" fill="var(--deep)"/>
+      <path d="M148 196L172 192C174 212 168 228 160 234C152 228 148 214 148 196Z" fill="var(--tooth)"/>
+      <path id="tooth" fill="var(--tooth)"/>
+      <path id="lips" fill="var(--tongue)"/>
+      <path id="folds" fill="none" stroke="var(--tooth)" stroke-width="7" stroke-linecap="round"/>
+      <circle id="grip" r="15" fill="var(--tooth)" stroke="var(--cool)" stroke-width="5"/>
+      <g id="vowels"></g>
+    </svg>
+    <div>
+      <label for="words"><h2>Words to say or sing</h2></label>
+      <textarea id="words" spellcheck="false"></textarea>
+      <div id="beats" aria-label="Syllables. Choose one to sing it next."></div>
+      <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" aria-label="Place in the sentence">
+      <div class="pick">
+        <button class="go" id="speak">Speak</button>
+        <button id="loop" aria-pressed="false">Loop</button>
+        <button id="hold" aria-pressed="false">Hold the tongue</button>
+        <button id="record" aria-pressed="false">Record</button>
+      </div>
+      <p class="note">Each key sings the next syllable and holds it. Shift slides to a new note on the same syllable. Drag the bar to move through the sentence by hand.</p>
+    </div>
+  </div>
+  <div id="keys" aria-label="Piano keys"></div>
+</section>
+<section class="band">
+  <div class="sets">
+    <div><h2>Mode</h2><div class="modes" id="modes"></div><div id="set0"></div></div>
+    <div><h2>Folds and mouth</h2><div id="set1"></div></div>
+    <div><h2>Melody</h2><div id="set2"></div></div>
+  </div>
+  <div class="foot"><button id="reset">Reset the controls</button><span id="state">Press a key, drag the tongue or press Speak.</span></div>
+</section>
+<script src="engine.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+const show = text => { $("state").textContent = text; };
+const NAMES = ["ada", "byron"];
+const LINE = "Leave the window open. I can hear the rain falling.";
+// number, set, name, low, high, natural
+const CONTROLS = [
+  [6, 0, "Metal", 0, 1, 0], [7, 0, "Density", 0, 1, .5], [8, 0, "Twang", 0, 1, 0],
+  [4, 1, "Tension", -1, 1, 0], [5, 1, "Breath", 0, 1, 0], [9, 1, "Roughness", 0, 1, 0],
+  [0, 1, "Size", .7, 1.4, 1], [1, 1, "Jaw", -1, 1, 0], [2, 1, "Tongue", -1, 1, 0], [3, 1, "Lips", -1, 1, 0],
+  [13, 2, "Speed", 0, 2, 1], [12, 2, "Intonation", 0, 2, 1], [11, 2, "Bend", -12, 12, 0],
+  [14, 2, "Vibrato", 0, 1.5, .4], [15, 2, "Rate", 3, 8, 5.5], [16, 2, "Glide", .01, .4, .07], [10, 2, "Volume", -24, 6, 0],
+];
+const MODES = ["Neutral", "Curbing", "Overdrive", "Edge"];
+const VOWELS = [["i", .02, .03], ["ɛ", .22, .62], ["æ", .25, .95], ["ɑ", .8, .98], ["ɔ", .97, .68], ["u", .97, .03], ["ɚ", .5, .42]];
+const values = {}, inputs = {};
+let engine, voice = 0, context, node, name = "ada", octave = 0, latched = false, looped = false;
+let dragging = false, scrubbing = false, held = [], next = 0, line, tape = null;
+let pose = { x: .5, y: .3, presence: 0, voiced: false }, seen = { ...pose };
+
+// ---- words to movements, off the audio thread
+const wasm = bytes(ENGINE);
+engine = new WebAssembly.Instance(new WebAssembly.Module(wasm), {}).exports;
+const give = data => {
+  // Making room can move the memory, so look at it afterwards.
+  const at = engine.reserve(data.length);
+  new Uint8Array(engine.memory.buffer, at, data.length).set(data);
+  return data.length;
+};
+const taken = () => engine.memory.buffer.slice(engine.result(), engine.result() + engine.result_bytes());
+const send = (...message) => node && node.port.postMessage(message);
+
+function script(src) {
+  return new Promise((done, fail) => {
+    const tag = document.createElement("script");
+    tag.src = src; tag.onload = done; tag.onerror = () => fail(new Error("Could not load " + src));
+    document.head.append(tag);
+  });
+}
+const loaded = {};
+async function choose(which) {
+  name = which;
+  for (const b of $("voices").children) b.setAttribute("aria-pressed", b.dataset.name === which);
+  if (!loaded[which]) {
+    show("Loading the voice…");
+    await script(which + ".js");
+    const pointer = engine.voice_open(give(bytes(VOICES[which])));
+    delete VOICES[which];
+    if (!pointer) return show("The voice file is damaged.");
+    loaded[which] = pointer;
+  }
+  voice = loaded[which];
+  piano();
+  compose();
+  if (node) introduce();
+  show("Ready.");
+}
+function introduce() {
+  engine.voice_person(voice);
+  send("person", new Float32Array(taken()));
+  if (line) send("line", line);
+}
+function compose() {
+  if (!voice) return;
+  const text = new TextEncoder().encode($("words").value);
+  engine.voice_line(voice, give(text));
+  line = new Float32Array(taken());
+  engine.voice_syllables(voice, give(text));
+  const labels = new TextDecoder().decode(taken()).split("\n").filter(Boolean);
+  $("beats").replaceChildren(...labels.map((label, i) => {
+    const chip = document.createElement("button");
+    chip.className = "chip"; chip.textContent = label; chip.lang = "en-fonipa";
+    chip.onclick = () => { next = i; send("seek", i); mark(-1); };
+    return chip;
+  }));
+  next = 0; mark(-1);
+  send("line", line);
+  localStorage.words = $("words").value;
+}
+function mark(now) {
+  const chips = $("beats").children;
+  for (let i = 0; i < chips.length; i++) {
+    chips[i].classList.toggle("now", i === now);
+    chips[i].classList.toggle("next", i === next % chips.length && now < 0);
+  }
+}
+
+// ---- sound
+let waking;
+function wake() {
+  return waking ??= (async () => {
+    context = new AudioContext({ sampleRate: 24000, latencyHint: "interactive" });
+    // A page opened from disk may not load a blob here. A data address works.
+    await context.audioWorklet.addModule("data:text/javascript;charset=utf-8," + encodeURIComponent(WORKLET));
+    node = new AudioWorkletNode(context, "voice-player", { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { wasm } });
+    node.port.onmessage = ({ data }) => heard(data);
+    node.connect(context.destination);
+    for (const [id] of CONTROLS) send("touch", id, values[id]);
+    introduce();
+    await context.resume();
+    midi();
+  })();
+}
+let last = -1;
+function heard(data) {
+  if (data[0] === "audio") { tape?.push(data[1]); return; }
+  const [beat, progress, x, y, presence, voiced] = data;
+  pose = { x, y, presence, voiced };
+  if (beat !== last) { last = beat; if (beat >= 0) next = beat + 1; mark(beat); }
+  if (!scrubbing && beat >= 0) $("scrub").value = progress;
+}
+
+// ---- notes
+const hz = midi => 440 * 2 ** ((midi - 69) / 12);
+const base = () => (name === "ada" ? 60 : 48) + 12 * octave;
+async function press(midi, slur) {
+  await wake();
+  held = held.filter(m => m !== midi); held.push(midi);
+  send(slur || dragging || latched ? "slide" : "note_on", hz(midi));
+  light();
+}
+function release(midi) {
+  const top = held[held.length - 1] === midi;
+  held = held.filter(m => m !== midi);
+  if (!dragging && !latched) {
+    if (!held.length) send("note_off");
+    else if (top) send("slide", hz(held[held.length - 1]));
+  }
+  light();
+}
+const LETTERS = "awsedftgyhujkolp;";
+function piano() {
+  const box = $("keys"), low = base(), count = 25;
+  const white = m => ![1, 3, 6, 8, 10].includes(m % 12);
+  const whites = [...Array(count).keys()].filter(i => white(low + i)).length;
+  let at = 0;
+  box.replaceChildren(...[...Array(count).keys()].map(i => {
+    const midi = low + i, key = document.createElement("button");
+    key.dataset.midi = midi; key.tabIndex = -1;
+    key.setAttribute("aria-label", ["C","C sharp","D","D sharp","E","F","F sharp","G","G sharp","A","A sharp","B"][midi % 12]);
+    key.textContent = (LETTERS[i] || "").toUpperCase();
+    if (white(midi)) { key.className = "white"; at++; }
+    else { key.className = "black"; key.style.cssText = `left:${(at - .3) / whites * 100}%;width:${.6 / whites * 100}%`; }
+    return key;
+  }));
+}
+function light() { for (const key of $("keys").children) key.classList.toggle("down", held.includes(+key.dataset.midi)); }
+let finger = null;
+$("keys").onpointerdown = e => { const m = e.target.dataset.midi; if (m) { $("keys").setPointerCapture(e.pointerId); finger = +m; press(finger, e.shiftKey); } };
+$("keys").onpointermove = e => {
+  if (finger === null) return;
+  const m = +(document.elementFromPoint(e.clientX, e.clientY)?.dataset.midi ?? NaN);
+  if (m && m !== finger) { held = held.filter(h => h !== finger); finger = m; press(m, true); }
+};
+$("keys").onpointerup = $("keys").onpointercancel = () => { if (finger !== null) release(finger); finger = null; };
+const typing = e => e.target.closest("textarea");
+addEventListener("keydown", e => {
+  if (typing(e) || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  const i = LETTERS.indexOf(e.key.toLowerCase());
+  if (i >= 0) { e.preventDefault(); press(base() + i, e.shiftKey); }
+  else if (e.key === " " && !e.target.closest("button,input")) { e.preventDefault(); $("speak").click(); }
+  else if ("zx".includes(e.key)) { held = []; send("note_off"); octave = Math.max(-1, Math.min(1, octave + (e.key === "x" ? 1 : -1))); piano(); }
+});
+addEventListener("keyup", e => { const i = LETTERS.indexOf(e.key.toLowerCase()); if (i >= 0) release(base() + i); });
+addEventListener("blur", () => { if (held.length) { held = []; send("note_off"); light(); } });
+async function midi() {
+  try {
+    const access = await navigator.requestMIDIAccess?.();
+    if (!access) return;
+    const listen = () => { for (const input of access.inputs.values()) input.onmidimessage = ({ data: [status, a, b] }) => {
+      const kind = status & 240;
+      if (kind === 144 && b) press(a); else if (kind === 128 || kind === 144) release(a);
+      else if (kind === 224) set(11, ((b << 7 | a) - 8192) / 8192 * 2);
+      else if (kind === 176 && a === 1) set(14, b / 127 * 1.5);
+    }; };
+    listen(); access.onstatechange = listen;
+  } catch { /* no MIDI is fine */ }
+}
+
+// ---- controls
+function set(id, value) {
+  values[id] = value; inputs[id].value = value;
+  inputs[id].nextElementSibling.textContent = (+value).toFixed(2).replace(/\.?0+$/, "").replace("-", "−");
+  send("touch", id, value);
+}
+for (const [id, where, label, low, high, natural] of CONTROLS) {
+  const row = document.createElement("label");
+  row.innerHTML = `<span>${label}</span><input type="range" id="c${id}" min="${low}" max="${high}" step="0.01"><output></output>`;
+  inputs[id] = row.querySelector("input");
+  inputs[id].oninput = e => { set(id, +e.target.value); if (id > 5 && id < 9) modes(-1); };
+  inputs[id].ondblclick = () => set(id, natural);
+  $("set" + where).append(row);
+  set(id, natural);
+}
+function modes(now) { [...$("modes").children].forEach((b, i) => b.setAttribute("aria-pressed", i === now)); }
+$("modes").replaceChildren(...MODES.map((label, i) => {
+  const b = document.createElement("button"); b.textContent = label;
+  b.onclick = () => { [6, 7, 8].forEach((id, k) => set(id, engine.mode_value(i, k))); modes(i); };
+  return b;
+}));
+modes(0);
+$("reset").onclick = () => { for (const [id, , , , , natural] of CONTROLS) set(id, natural); modes(0); };
+
+// ---- speech
+$("speak").onclick = async () => { await wake(); send("speak", looped); };
+$("loop").onclick = e => { looped = !looped; e.target.setAttribute("aria-pressed", looped); if (looped) $("speak").click(); else send("stop"); };
+$("scrub").onpointerdown = async () => { scrubbing = true; await wake(); send("touch", 13, 0); send("scrub", +$("scrub").value); };
+$("scrub").oninput = async () => { await wake(); if (!scrubbing) send("touch", 13, 0); send("scrub", +$("scrub").value); };
+$("scrub").onchange = () => { scrubbing = false; send("stop"); send("touch", 13, values[13]); };
+let wait;
+$("words").oninput = () => { clearTimeout(wait); wait = setTimeout(compose, 250); };
+
+// ---- recording
+$("record").onclick = async e => {
+  await wake();
+  if (!tape) { tape = []; send("record", true); e.target.setAttribute("aria-pressed", true); e.target.textContent = "Stop and save"; return; }
+  send("record", false);
+  const parts = tape; tape = null;
+  e.target.setAttribute("aria-pressed", false); e.target.textContent = "Record";
+  const samples = parts.reduce((n, p) => n + p.length, 0), out = new DataView(new ArrayBuffer(44 + samples * 2));
+  [..."RIFF"].forEach((c, i) => out.setUint8(i, c.charCodeAt(0))); out.setUint32(4, 36 + samples * 2, true);
+  [..."WAVEfmt "].forEach((c, i) => out.setUint8(8 + i, c.charCodeAt(0)));
+  out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, 24000, true);
+  out.setUint32(28, 48000, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true);
+  [..."data"].forEach((c, i) => out.setUint8(36 + i, c.charCodeAt(0))); out.setUint32(40, samples * 2, true);
+  let at = 44; for (const p of parts) for (const x of p) { out.setInt16(at, Math.max(-1, Math.min(1, x)) * 32767, true); at += 2; }
+  const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([out], { type: "audio/wav" }));
+  link.download = "voice.wav"; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 9e3);
+};
+
+// ---- the mouth
+const svg = $("mouth"), LEFT = 205, WIDE = 165, TOP = 196, TALL = 104;
+$("vowels").innerHTML = VOWELS.map(([v, x, y]) => `<text x="${LEFT + x * WIDE}" y="${TOP + y * TALL + 5}" text-anchor="middle" opacity=".75">${v}</text>`).join("");
+function spot(e) {
+  const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+  return [Math.max(0, Math.min(1, (p.x - LEFT) / WIDE)), Math.max(0, Math.min(1, (p.y - TOP) / TALL))];
+}
+const lead = e => { const [x, y] = spot(e); pose = { ...pose, x, y }; send("mouth", x, y); };
+svg.onpointerdown = async e => {
+  svg.setPointerCapture(e.pointerId); dragging = true; await wake();
+  if (!dragging) return;
+  send("slide", hz(held.length ? held[held.length - 1] : base() - 3)); lead(e);
+};
+svg.onpointermove = e => { if (dragging && node) lead(e); };
+svg.onpointerup = svg.onpointercancel = () => { dragging = false; if (!latched) send("note_off"); };
+$("hold").onclick = async e => {
+  latched = !latched; e.target.setAttribute("aria-pressed", latched); await wake();
+  if (latched) { send("slide", hz(base() - 3)); send("mouth", seen.x, seen.y); } else send("note_off");
+};
+const d = (id, path) => $(id).setAttribute("d", path);
+function draw(t) {
+  const ease = .35;
+  for (const k of ["x", "y", "presence"]) seen[k] += (pose[k] - seen[k]) * ease;
+  const { x, y } = seen, jaw = 8 + 46 * y, lip = 14 * (x * (1 - y)) + 12 * values[3];
+  const cx = LEFT + x * WIDE, cy = TOP + 6 + y * TALL * .78;
+  const tipY = 238 + jaw * .7, floor = 330 + jaw;
+  d("cave", `M150 200C200 168 300 160 360 186C392 198 402 222 408 244C420 226 430 214 440 214C452 300 448 380 442 480H372C372 440 360 420 340 400L170 ${290 + jaw}L146 ${240 + jaw}Z`);
+  d("tongue", `M178 ${tipY + 14}C172 ${tipY - 4} ${cx - 72} ${cy + 6} ${cx - 20} ${cy}C${cx + 34} ${cy - 6} ${Math.min(424, cx + 76)} ${cy + 34} ${398 + x * 16} ${352}C404 392 392 410 372 424L240 ${floor + 24}L176 ${290 + jaw}Z`);
+  d("shine", `M${cx - 52} ${cy + 20}Q${cx - 24} ${cy + 9} ${cx + 8} ${cy + 13}`);
+  d("jaw", `M126 ${250 + jaw}C140 ${244 + jaw} 158 ${262 + jaw} 176 ${276 + jaw}C240 ${318 + jaw} 330 ${370 + jaw * .4} 372 416V480H150C120 ${420 + jaw * .3} 112 ${330 + jaw} 126 ${250 + jaw}Z`);
+  d("tooth", `M152 ${240 + jaw}C156 ${232 + jaw} 168 ${234 + jaw} 172 ${242 + jaw}L176 ${276 + jaw}L156 ${264 + jaw}Z`);
+  d("lips", `M150 194C${118 - lip} 190 ${108 - lip} 210 ${120 - lip} 222C${130 - lip} 230 148 226 151 212ZM150 ${266 + jaw}C${120 - lip} ${268 + jaw} ${106 - lip} ${252 + jaw} ${120 - lip} ${240 + jaw}C${132 - lip} ${230 + jaw} 150 ${236 + jaw} 153 ${248 + jaw}Z`);
+  const open = seen.presence * (pose.voiced ? 5 + 4 * Math.sin(t / 26) : 14);
+  d("folds", `M384 446L${408 - open} 440M438 446L${414 + open} 440`);
+  $("grip").setAttribute("cx", cx - 10); $("grip").setAttribute("cy", cy + 26);
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+// ---- start
+window.VOICES = {};
+$("voices").replaceChildren(...NAMES.map(n => { const b = document.createElement("button"); b.textContent = n[0].toUpperCase() + n.slice(1); b.dataset.name = n; b.onclick = () => choose(n); return b; }));
+let saved; try { saved = localStorage.words; } catch { /* private window */ }
+$("words").value = saved || LINE;
+choose("ada").catch(e => show(e.message));
+}
+</script>
+</body>
+</html>

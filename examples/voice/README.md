@@ -5,6 +5,7 @@ its score to edit a word, a note or the delivery.
 
 | Listen | Edit | What to listen for |
 | --- | --- | --- |
+| [Falling slow](falling-slow.wav) | [Score](falling-slow.lace) | Ada asks a question, sings an answer and returns to speech. Her voice comes from measured human movements. Change `"ada"` to `"byron"` and drop the notes an octave to hear the other one. |
 | [Under the ice](under-the-ice.wav) | [Score](under-the-ice.lace) | Linn whispers “Come closer”, finds the melody, stretches “home” across two notes and asks a question. The score uses the physical instrument. |
 | [Window](window.wav) | [Score](window.lace) | Willow starts speaking, holds “rain” over three notes and returns to speech. Try the same passage with Sienna or June. |
 | [Can you hear me now?](can-you-hear-me.wav) | [Score](can-you-hear-me.lace) | A spoken question turns into a duet. The singers share a swell and release the ends of “now” and “clear” differently. |
@@ -27,6 +28,15 @@ regenerating the singer or installing the voice pack. To change the singing,
 render `river.lace` to a WAV and point the arrangement's `file(...)` at it.
 
 ## Voices
+
+Start with `model: "ada"` or `model: "byron"`. They move the way two real
+speakers did and are the most natural voices that need no installation.
+[Play them live](../../crates/voice/README.md) with a keyboard, or write
+them into a score:
+
+```sh
+cargo run --release -- examples/voice/falling-slow.lace --render --full-song --output falling.wav
+```
 
 The default `model: "tract"` runs with Lovelace alone. It generates each
 glottal pulse, shapes the sound with moving oral and nasal resonances,

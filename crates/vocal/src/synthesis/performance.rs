@@ -43,6 +43,9 @@ pub(super) struct Controls {
     pub support: f32,
     /// Current pitch displacement due to vibrato alone, in semitones.
     pub vibrato_offset: f32,
+    /// Written depth in semitones and rate in Hz, before any note shapes them.
+    pub vibrato_depth: f32,
+    pub vibrato_rate: f32,
     /// Natural speech supplies the residual inflection around this register.
     pub reference: f32,
     pub inflection: f32,
@@ -63,6 +66,8 @@ impl Controls {
             song: mix(self.song, b.song),
             support: mix(self.support, b.support),
             vibrato_offset: mix(self.vibrato_offset, b.vibrato_offset),
+            vibrato_depth: mix(self.vibrato_depth, b.vibrato_depth),
+            vibrato_rate: mix(self.vibrato_rate, b.vibrato_rate),
             reference: mix(self.reference, b.reference),
             inflection: mix(self.inflection, b.inflection),
         }
@@ -356,16 +361,9 @@ fn finish_offsets(
     }
 }
 
-/// Starting points for a sound, not physiological definitions. The voice can
-/// move any of the three dimensions independently, even within one vowel.
+/// Metal, density and twang of a named mode.
 pub(super) fn mode(name: &str) -> Option<[f32; 3]> {
-    match name {
-        "neutral" => Some([0.0, 0.50, 0.0]),
-        "curbing" => Some([0.42, 0.40, 0.16]),
-        "overdrive" => Some([0.92, 0.92, 0.32]),
-        "edge" => Some([0.95, 0.60, 0.92]),
-        _ => None,
-    }
+    lovelace_voice::Colour::mode(name).map(|c| [c.metal, c.density, c.twang])
 }
 
 struct Gesture<'a> {
@@ -423,6 +421,7 @@ impl Gesture<'_> {
         mut phase: f32,
         speech: Option<speech::Frame>,
     ) -> Controls {
+        let written = (target.vibrato, target.vibrato_rate);
         let support = self
             .hold
             .as_ref()
@@ -479,6 +478,8 @@ impl Gesture<'_> {
             song,
             support,
             vibrato_offset: vibrato * song,
+            vibrato_depth: written.0,
+            vibrato_rate: written.1,
         }
     }
 

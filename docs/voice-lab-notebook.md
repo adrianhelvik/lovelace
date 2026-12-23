@@ -2657,3 +2657,77 @@ and 0.35°, close to the straighter human examples. Kokoro gave 6.6%
 and 5.6°. We need measurements across more matched vowels before
 setting a target. Simply adding vibrato cannot reproduce these
 differences between harmonics.
+
+## 23 December · Where the sand came from
+
+The physical singer kept improving and still sounded like a machine. We
+started again from the other end. A new crate, `crates/voice`, measures how
+a person moves from sound to sound, then plays those movements through a
+glottal pulse and a tract filter that are computed cycle by cycle. Rhythm
+and intonation come from decision trees. The movements were measured from
+[CMU ARCTIC](../crates/voice/voices/NOTICE.md), whose larynx channel gives
+the pitch and the contact of the folds without guessing.
+
+A listener with trained ears rated blind, loudness-matched clips. The
+listener is an AI model that hears audio. It didn't know which clip was
+which, or what had changed.
+
+**The source and the filter were never the problem.** Real frames sent
+through the engine scored 4.5 out of 5, the same as recordings. New
+sentences assembled from other sentences scored 2.5 to 3, with a dry,
+papery rasp in every vowel. The first test gave a rasp score out of 10 to
+two sentences by Ada and one by Byron:
+
+| Movements | Prosody | “Scents”, Ada | “Vitality”, Ada | “Scents”, Byron |
+| --- | --- | ---: | ---: | ---: |
+| The speaker's own | The speaker's own | 1 | **5** | 1 |
+| The speaker's own | Ours | 2 | 2 | 2 |
+| Assembled | The speaker's own | 6 | **1** | 7 |
+| Assembled | Ours | 6 | 6 | 7 |
+
+Ten of the twelve scores say that the rasp follows the assembled movements.
+The two in bold say the opposite, so this test alone settles nothing. In the
+next one, on “scents” only, the speaker's own movements scored 2 again, also
+when their pitch moved by three semitones, and assembled ones scored 6.
+
+So pitch and time could be changed freely, and something in the assembly was
+wrong. It wasn't the joins: removing the blend at each join left the rasp at
+6, and so did replacing everything above 2.5 kHz with the real thing.
+Replacing only the slow movement of the spectrum, over 50 ms and more,
+brought it down to 1.
+
+The word “blew” shows why. After /bl/ the vowel goes dark, 10 to 20 dB down
+between 1 and 4 kHz. The assembled vowel was a perfectly good /u/ from a
+brighter place. A vowel that is right on its own and wrong between its
+neighbours is heard as sand on the voice.
+
+Decision trees now predict the slow spectrum of each sound from its context
+in 24 numbers, and a movement that misses it costs more. The natural
+continuation of every candidate is considered too. In a new blind test with
+all three sentences the rasp fell from 6, 6 and 7 to 3, 3 and 4. The
+speaker's own movements scored 2 in each. A second idea, pulling the assembled spectrum toward
+the prediction, reduced the measured distance further and changed nothing
+that the listener could hear. We left it out.
+
+A predictor of listener ratings, UTMOS, gave old and new the same score. It
+is useful for finding broken audio. It didn't hear this fault.
+
+While looking for a wrong vowel in Byron's “scents” we found 26 of his
+sentences with labels up to 140 ms away from their sounds. Each sentence is
+now checked against the average spectrum of its sounds before use.
+
+Intelligibility was tested with Whisper small.en, on sentences that aren't
+in the voice files. It was used only to measure.
+
+| Voice | Word errors | The speaker, first 16 sentences |
+| --- | ---: | ---: |
+| Ada, from IPA in a score | 5.4% | 3.6% |
+| Byron, from IPA in a score | 6.1% | 5.0% |
+| Ada, from plain text | 6.0% | 3.6% |
+| Byron, from plain text | 4.9% | 5.0% |
+
+Two faults were found by tests of the live player rather than by ear. A
+test that counts allocations found 227,200 of them in 800 blocks, because
+the player built a new Fourier transform for every block. A test in a real
+browser found that a view of the engine's memory went stale when the memory
+grew.
