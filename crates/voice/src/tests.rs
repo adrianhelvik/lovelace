@@ -143,6 +143,30 @@ fn a_note_is_struck_and_let_go() {
     }
 }
 
+/// Reported by ear as “like an organ”. Some notes were carried through to
+/// the end at full strength, even when a breath came next.
+#[test]
+fn a_breath_runs_out() {
+    for length in [1.0, 2.5] {
+        for habit in [-1.0, 0.0, 1.0] {
+            let force = |place: f32| {
+                let moment = Moment {
+                    since: place * length,
+                    left: Some((1.0 - place) * length),
+                    fresh: false,
+                    last: true,
+                    habit,
+                    arc: 0.0,
+                };
+                Effort::at(moment).force
+            };
+            let fall = force(0.5) - force(0.83);
+            assert!((0.5..9.0).contains(&fall), "{fall:.1} dB in {length} s, habit {habit}");
+            assert!(force(0.83) - force(0.6) < 0.0, "it starts to fall by then");
+        }
+    }
+}
+
 /// Most notes ended before the vibrato got there, so they stood still.
 #[test]
 fn vibrato_arrives_while_the_note_is_young() {

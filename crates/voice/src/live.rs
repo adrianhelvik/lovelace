@@ -16,15 +16,32 @@ const LEVEL: f32 = -14.0;
 /// Notes aren't known in advance. Prefer takes a little above the middle of
 /// the register, in octaves.
 const SUNG_NOTE: f32 = 0.25;
-/// Seconds to settle on the usual shape of a vowel.
-const SETTLE: f32 = 0.11;
+/// A sung vowel is written this many seconds longer than a spoken one, so the
+/// mouth has a slow way through it.
+const LINGER: f64 = 0.6;
+/// It leaves and reaches the consonants around it in this many samples.
+const EDGE: usize = 12 * HOP;
+/// The consonants between two notes take up to this many seconds. More of
+/// them have to hurry, up to [`HASTE`] times, or the next vowel comes late.
+const BETWEEN: f32 = 0.2;
+const HASTE: f32 = 1.8;
+/// Frames of a vowel that are left when the next note cuts it short.
+const CUT: usize = 5 * HOP;
+/// A held note is halfway through its vowel after this many seconds. Nobody
+/// knows when it will end, so it never gets to the end and never stops.
+const HALFWAY: f32 = 0.5;
 
 /// One syllable, in samples from the start of a line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Beat {
     pub start: usize,
-    /// Where a held note waits.
+    /// A held note goes slowly from here to `turn`. Then the mouth is on its
+    /// way to the next sound, and from `close` that is all it does.
     pub hold: usize,
+    pub turn: usize,
+    pub close: usize,
+    /// The last consonant ends here. Without one, the vowel does.
+    pub coda: usize,
     pub end: usize,
     /// Its sounds, counted from the start of the line.
     pub first: usize,
@@ -36,15 +53,13 @@ pub struct Beat {
 pub struct Track {
     pub shapes: Vec<Shape>,
     pub beats: Vec<Beat>,
-    /// How the speaker usually holds the vowel of each beat.
-    waits: Vec<Shape>,
 }
 
 /// Words ready to be played.
 #[derive(Clone, Debug, Default)]
 pub struct Line {
     pub spoken: Track,
-    /// Its vowels had time to reach their shape, so a note can rest there.
+    /// Its vowels are long, with one slow movement from start to end.
     pub sung: Track,
 }
 
@@ -73,10 +88,14 @@ impl Line {
             out.push(track.shapes.len() as f32);
             for beat in &track.beats {
                 out.extend(
-                    [beat.start, beat.hold, beat.end, beat.first, beat.last].map(|x| x as f32),
+                    [
+                        beat.start, beat.hold, beat.turn, beat.close, beat.coda, beat.end,
+                        beat.first, beat.last,
+                    ]
+                    .map(|x| x as f32),
                 );
             }
-            for shape in track.shapes.iter().chain(&track.waits) {
+            for shape in &track.shapes {
                 write(&mut out, shape);
             }
         }
@@ -88,27 +107,23 @@ impl Line {
         let mut track = || {
             let beats = floats.next()? as usize;
             let shapes = floats.next()? as usize;
-            let waits = beats;
             let beats = (0..beats)
                 .map(|_| {
                     let mut next = || floats.next().map(|x| x as usize);
                     Some(Beat {
                         start: next()?,
                         hold: next()?,
+                        turn: next()?,
+                        close: next()?,
+                        coda: next()?,
                         end: next()?,
                         first: next()?,
                         last: next()?,
                     })
                 })
                 .collect::<Option<_>>()?;
-            let mut some = |count: usize| -> Option<Vec<Shape>> {
-                (0..count).map(|_| read(&mut floats)).collect()
-            };
-            Some(Track {
-                beats,
-                shapes: some(shapes)?,
-                waits: some(waits)?,
-            })
+            let shapes = (0..shapes).map(|_| read(&mut floats)).collect::<Option<_>>()?;
+            Some(Track { shapes, beats })
         };
         Some(Self {
             spoken: track()?,
@@ -155,11 +170,16 @@ impl Track {
         all.extend(sounds.iter().cloned());
         all.push(quiet);
         let performance = voice.perform(&all);
+        let names: Vec<&str> = all
+            .iter()
+            .map(|s| bank.names[usize::from(s.symbol)].as_str())
+            .collect();
         let mut slots = Vec::with_capacity(all.len());
         let mut start = 0;
         for (i, sound) in all.iter().enumerate() {
             let seconds = if sound.symbol != pause {
-                performance.seconds(i)
+                let linger = sound.note.is_some() && class(names[i]).vowel();
+                performance.seconds(i) + if linger { LINGER } else { 0.0 }
             } else if i == 0 {
                 0.02
             } else if i + 1 == all.len() {
@@ -178,25 +198,9 @@ impl Track {
             start = end;
         }
         let shapes = performance.trace(&slots, start);
-        let names: Vec<&str> = all
-            .iter()
-            .map(|s| bank.names[usize::from(s.symbol)].as_str())
-            .collect();
-        let beats = beats(&names, &slots, &shapes);
-        let nuclei = (0..all.len()).filter(|&i| class(names[i]).vowel());
-        let waits = nuclei
-            .zip(&beats)
-            .map(|(i, beat)| {
-                let own = shapes[beat.hold / HOP];
-                let next = all.get(i + 1).filter(|next| next.word == all[i].word);
-                let usual = bank.usually(all[i].symbol, next.map(|next| next.symbol));
-                usual.map_or(own, |usual| usual.at(0.0).like(&own))
-            })
-            .collect();
         Self {
-            beats,
+            beats: beats(&names, &all, &slots),
             shapes,
-            waits,
         }
     }
 
@@ -206,64 +210,60 @@ impl Track {
     }
 }
 
-/// Split consonants between syllables. One goes with the vowel after it,
-/// and a longer cluster is shared.
-fn beats(names: &[&str], slots: &[Slot], shapes: &[Shape]) -> Vec<Beat> {
-    let kinds: Vec<Class> = names.iter().map(|n| class(n)).collect();
-    let nuclei: Vec<usize> = (0..names.len()).filter(|&i| kinds[i].vowel()).collect();
-    let mut beats: Vec<Beat> = Vec::with_capacity(nuclei.len());
-    for (k, &i) in nuclei.iter().enumerate() {
-        let previous = k.checked_sub(1).map_or(0, |k| nuclei[k] + 1);
-        let between = &kinds[previous..i];
-        let onset = match between.iter().rposition(|&c| c == Class::Pause) {
-            Some(rest) => previous + rest + 1,
-            None if k == 0 => previous,
-            None => previous + between.len() / 2,
-        };
-        let start = slots[onset.min(i)].start;
-        if let Some(last) = beats.last_mut() {
-            last.end = start;
-            last.last = onset.min(i);
-            if let Some(rest) = between.iter().position(|&c| c == Class::Pause) {
-                last.end = slots[previous + rest].start + 6 * HOP;
-                last.last = previous + rest;
-            }
-        }
-        let slot = slots[i];
-        let length = slot.end - slot.start;
-        // Wait where the mouth is steady, and before a diphthong turns.
-        let range = if glides(names[i]) {
-            (0.24, 0.42)
-        } else {
-            (0.35, 0.65)
-        };
-        let first = slot.start + (length as f32 * range.0) as usize;
-        let last = slot.start + (length as f32 * range.1) as usize;
-        let hold = (first / HOP..=last / HOP)
-            .filter(|&f| f > 0 && f + 1 < shapes.len())
-            .min_by(|&a, &b| motion(shapes, a).total_cmp(&motion(shapes, b)))
-            .map_or(first, |f| f * HOP);
-        beats.push(Beat {
-            start,
-            hold,
-            end: slots[slots.len() - 1].end,
-            first: onset.min(i),
-            last: slots.len() - 1,
-        });
-    }
+/// Split consonants between syllables. A word keeps its own. Inside one, a
+/// consonant goes with the vowel after it, and a longer cluster is shared.
+fn beats(names: &[&str], sounds: &[Sound], slots: &[Slot]) -> Vec<Beat> {
+    let vowel = |i: usize| class(names[i]).vowel();
+    let nuclei: Vec<usize> = (0..names.len()).filter(|&i| vowel(i)).collect();
     // The line starts with a silence that the caller didn't ask for.
-    for beat in &mut beats {
-        beat.first = beat.first.saturating_sub(1);
-        beat.last = beat.last.saturating_sub(1);
+    let count = |i: usize| i.saturating_sub(1);
+    let mut from = 0;
+    let mut beats = Vec::with_capacity(nuclei.len());
+    for (k, &i) in nuclei.iter().enumerate() {
+        let next = nuclei.get(k + 1).copied();
+        let after = i + 1..next.unwrap_or(names.len());
+        let rest = after.clone().find(|&j| class(names[j]) == Class::Pause);
+        // Where the next syllable begins.
+        let to = match next {
+            None => names.len(),
+            Some(next) if rest.is_some() => {
+                let pause = after.clone().rfind(|&j| class(names[j]) == Class::Pause);
+                pause.map_or(next, |pause| pause + 1)
+            }
+            Some(next) if sounds[i].word != sounds[next].word => {
+                after.clone().find(|&j| sounds[j].word == sounds[next].word).unwrap_or(next)
+            }
+            Some(next) => {
+                let half = i + 1 + (next - i - 1) / 2;
+                // No English syllable starts with the end of “sing”.
+                half + usize::from(half < next && names[half] == "ng")
+            }
+        };
+        let last = rest.unwrap_or(to);
+        let slot = slots[i];
+        let edge = EDGE.min((slot.end - slot.start) / 4);
+        let close = slot.end - edge;
+        beats.push(Beat {
+            start: slots[from].start,
+            hold: slot.start + edge,
+            // The second half of a diphthong belongs to the end of the note.
+            turn: if glides(names[i]) { (slot.start + slot.end) / 2 } else { close },
+            close,
+            coda: slots[last - 1].end,
+            end: match (rest, next) {
+                (Some(rest), Some(_)) => slots[rest].start + 6 * HOP,
+                (_, None) => slots[slots.len() - 1].end,
+                _ => slots[last - 1].end,
+            },
+            first: count(from),
+            last: count(last),
+        });
+        from = to;
+    }
+    if let Some(first) = beats.first_mut() {
+        first.start = slots[usize::from(slots.len() > 1)].start;
     }
     beats
-}
-
-fn motion(shapes: &[Shape], frame: usize) -> f32 {
-    let (a, b) = (&shapes[frame - 1], &shapes[frame + 1]);
-    // A singer waits where the sound is strongest and stillest.
-    let still: f32 = (4..40).map(|i| (a.spectrum[i] - b.spectrum[i]).abs()).sum();
-    still + if a.voiced && b.voiced { 0.0 } else { 1e6 }
 }
 
 /// Everything under the performer's hands. All of it can change at any time.
@@ -305,13 +305,20 @@ enum Motion {
     Rest,
     /// Straight through the line, as speech.
     Speak,
-    /// Toward the middle of a syllable, then wait there.
+    /// Into a syllable, and ever more slowly through its vowel.
     Sing {
         beat: usize,
     },
-    /// From the middle of a syllable to its end.
+    /// From there to the end of the syllable.
     Leave {
         beat: usize,
+    },
+    /// Through the last consonants of a syllable and into the next one, which
+    /// may be over before it began.
+    Cross {
+        beat: usize,
+        next: usize,
+        held: bool,
     },
     /// The mouth follows the performer.
     Mouth,
@@ -337,8 +344,10 @@ pub struct Player {
     target: f32,
     song: f32,
     since_note: f32,
-    /// Seconds spent waiting on a vowel.
-    waited: f32,
+    /// Seconds since a held note reached its vowel.
+    held: f32,
+    /// Speed of the consonants before this note.
+    haste: f32,
     /// The note came out of a silence.
     fresh: bool,
     phase: f32,
@@ -423,7 +432,8 @@ impl Player {
             target: person.register.log2(),
             song: 0.0,
             since_note: 0.0,
-            waited: 0.0,
+            held: 0.0,
+            haste: 1.0,
             fresh: true,
             phase: 0.0,
             clock: 0.0,
@@ -494,13 +504,42 @@ impl Player {
             self.motion = Motion::Mouth;
             return;
         }
-        self.ease();
-        let beat = self.next_beat % self.line.sung.beats.len();
-        self.next_beat = beat + 1;
+        let next = self.next_beat % self.line.sung.beats.len();
+        self.next_beat = next + 1;
         self.spoke = false;
+        let onset = |beat: &Beat| (beat.hold - EDGE - beat.start) as f32;
+        let mut consonants = onset(&self.line.sung.beats[next]);
+        // Nobody can sing the end of a word before they know it's over. So it
+        // comes now, and quickly. A word that hardly began has none.
+        let unfinished = match self.motion {
+            Motion::Sing { beat } | Motion::Leave { beat } => Some(beat),
+            _ => None,
+        };
+        let unfinished = unfinished.filter(|&beat| {
+            let Beat { hold, close, coda, .. } = self.line.sung.beats[beat];
+            coda > close + EDGE && (hold as f32..coda as f32).contains(&self.playhead)
+        });
+        if let Some(beat) = unfinished {
+            let Beat { close, coda, .. } = self.line.sung.beats[beat];
+            let cut = (close + EDGE - CUT) as f32;
+            if self.playhead < cut {
+                self.ease();
+                self.playhead = cut;
+            }
+            consonants += coda as f32 - self.playhead;
+            self.motion = Motion::Cross { beat, next, held: true };
+        } else {
+            self.begin(next, true);
+        }
+        self.haste = (consonants / RATE / BETWEEN).clamp(1.0, HASTE);
+    }
+
+    fn begin(&mut self, beat: usize, held: bool) {
+        self.ease();
         self.playhead = self.line.sung.beats[beat].start as f32;
-        self.waited = 0.0;
-        self.motion = Motion::Sing { beat };
+        self.held = 0.0;
+        self.since_note = 0.0;
+        self.motion = if held { Motion::Sing { beat } } else { Motion::Leave { beat } };
     }
 
     /// Change the note without a new syllable.
@@ -514,11 +553,8 @@ impl Player {
     /// Close the syllable.
     pub fn note_off(&mut self) {
         self.motion = match self.motion {
-            Motion::Sing { beat } => {
-                // Back from the usual vowel to the one on its way out.
-                self.ease();
-                Motion::Leave { beat }
-            }
+            Motion::Sing { beat } => Motion::Leave { beat },
+            Motion::Cross { beat, next, .. } => Motion::Cross { beat, next, held: false },
             Motion::Mouth => Motion::Rest,
             other => other,
         };
@@ -575,7 +611,7 @@ impl Player {
     pub fn beat(&self) -> Option<usize> {
         let at = self.playhead as usize;
         match self.motion {
-            Motion::Sing { beat } | Motion::Leave { beat } => Some(beat),
+            Motion::Sing { beat } | Motion::Leave { beat } | Motion::Cross { beat, .. } => Some(beat),
             Motion::Speak => self.line.spoken.beats.iter().rposition(|b| b.start <= at),
             Motion::Rest | Motion::Mouth | Motion::Mirror => None,
         }
@@ -696,20 +732,44 @@ impl Player {
                 self.playhead = self.playhead.clamp(0.0, end);
             }
             Motion::Sing { beat } => {
-                let hold = self.line.sung.beats[beat].hold as f32;
-                self.playhead = (self.playhead + samples).min(hold);
-                if self.playhead >= hold {
-                    self.waited += dt;
+                let Beat { hold, turn, .. } = self.line.sung.beats[beat];
+                self.playhead += samples * self.pace(beat);
+                if self.playhead >= hold as f32 {
+                    self.held += dt;
+                    let way = self.held / (self.held + HALFWAY);
+                    self.playhead = hold as f32 + way * (turn - hold) as f32;
                 }
             }
             Motion::Leave { beat } => {
-                self.playhead += samples;
-                if self.playhead >= self.line.sung.beats[beat].end as f32 {
+                let Beat { hold, close, end, .. } = self.line.sung.beats[beat];
+                let (hold, close) = (hold as f32, close as f32);
+                if (hold..close).contains(&self.playhead) {
+                    // Through what is left of the vowel as quickly as in speech.
+                    let slow = (LINGER as f32 * RATE).min(0.9 * (close - hold));
+                    let speed = (close - hold) / (close - hold - slow);
+                    self.playhead = (self.playhead + samples * speed).min(close);
+                } else {
+                    self.playhead += samples * self.pace(beat);
+                }
+                if self.playhead >= end as f32 {
                     self.motion = Motion::Rest;
+                }
+            }
+            Motion::Cross { beat, next, held } => {
+                self.playhead += samples * self.haste;
+                if self.playhead >= self.line.sung.beats[beat].coda as f32 {
+                    self.begin(next, held);
                 }
             }
             Motion::Rest | Motion::Mouth | Motion::Mirror => {}
         }
+    }
+
+    /// Speed through a sung line. Consonants may hurry, and vowels open at
+    /// their own pace.
+    fn pace(&self, beat: usize) -> f32 {
+        let vowel = self.line.sung.beats[beat].hold - EDGE;
+        if self.playhead < vowel as f32 { self.haste } else { 1.0 }
     }
 
     /// Hands jump, muscles don't.
@@ -747,7 +807,7 @@ impl Player {
     fn posture(&mut self) -> crate::Posture {
         let holding = match self.motion {
             Motion::Mouth => true,
-            Motion::Sing { beat } => self.playhead >= self.line.sung.beats[beat].hold as f32,
+            Motion::Sing { .. } => self.held > 0.0,
             Motion::Speak => self.reached.pace.abs() < 0.15,
             _ => false,
         };
@@ -762,8 +822,8 @@ impl Player {
         } else if self.track().shapes.is_empty() {
             Shape::default()
         } else {
-            // A held mouth still sways through a few real frames.
-            let sway = if holding {
+            // Speech that is held still sways through a few real frames.
+            let sway = if holding && self.motion == Motion::Speak {
                 let t = self.clock;
                 HOP as f32 * (2.4 * (4.1 * t).sin() + 1.6 * (7.7 * t + 1.0).sin())
             } else {
@@ -772,10 +832,6 @@ impl Player {
             let at = (self.playhead + sway).clamp(0.0, self.track().samples() as f32);
             between(&self.track().shapes, at as usize)
         };
-        if let Motion::Sing { beat } = self.motion {
-            let arrived = crate::life::smooth(self.waited / SETTLE);
-            shape = shape.toward(&self.line.sung.waits[beat], arrived);
-        }
         if let Some(from) = self.from.filter(|_| self.fade > 0.0) {
             let amount = crate::life::smooth(1.0 - self.fade);
             shape = from.toward(&shape, amount);

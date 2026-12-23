@@ -356,3 +356,121 @@ fn a_higher_note_takes_more_breath() {
     let octave = (0..4).map(|_| -level(262.0) + level(523.0)).sum::<f32>() / 4.0;
     assert!((4.0..14.0).contains(&octave), "{octave:.1} dB for an octave");
 }
+
+/// A voice that waits on a vowel sounds like a machine. Nobody knows how long
+/// a note will be, so the mouth goes on ever more slowly.
+#[test]
+fn a_held_note_never_stands_still() {
+    for (name, word) in [("ada", "ɹˈeɪn"), ("ada", "nɑ"), ("byron", "hˈɪɹ"), ("byron", "lˈaɪt")] {
+        let voice = Voice::named(name).unwrap();
+        let mut player = Player::new(voice);
+        player.load(Line::new(voice, &voice.read_text(&format!("/{word}/"))));
+        player.note_on(180.0);
+        let mut mouths = Vec::new();
+        for wait in [0.4, 0.4, 0.8, 1.6, 3.2] {
+            run(&mut player, wait);
+            mouths.push(player.shape().spectrum);
+        }
+        let from = |a: usize, b: usize| {
+            let change = mouths[a].iter().zip(&mouths[b]).skip(4).take(40);
+            change.map(|(a, b)| (a - b).abs()).sum::<f32>() / 40.0
+        };
+        for later in 1..mouths.len() {
+            let moved = from(later - 1, later);
+            assert!(moved > 0.1, "{name} {word} waits after note {later}: {moved:.2} dB");
+        }
+        assert!(from(0, 4) > 1.0, "{name} {word} moves by {:.1} dB", from(0, 4));
+    }
+}
+
+/// The slow way through a vowel is for a note that lasts. After that, the rest
+/// of the syllable takes no longer than it does in speech.
+#[test]
+fn a_note_ends_soon_after_the_hand_lets_go() {
+    for word in ["ɹˈeɪn", "nɑ", "hˈɪɹ", "lˈaɪt", "spˈɛl"] {
+        let line = Line::new(ada(), &ada().read_text(&format!("/{word}/")));
+        let beat = line.spoken.beats[0];
+        let spoken = (beat.end - beat.start) as f32 / RATE as f32;
+        for held in [0.05, 0.15, 0.3, 2.0] {
+            let mut player = Player::new(ada());
+            player.load(line.clone());
+            player.note_on(220.0);
+            run(&mut player, held);
+            player.note_off();
+            let mut left = 0.0;
+            while player.beat().is_some() && left < 2.0 {
+                run(&mut player, 0.01);
+                left += 0.01;
+            }
+            let most = spoken - held.min(0.15) + 0.05;
+            assert!(left < most, "{word}: {left:.2} s after {held} s, {spoken:.2} s in speech");
+        }
+    }
+}
+
+/// Reported by ear as “bell” for “a spell” and “ray” for “rain”. The S went
+/// with the “a”, and the next note cut off every last consonant.
+#[test]
+fn syllables_begin_where_words_do() {
+    let split = |text: &str| {
+        let sounds = ada().read_text(text);
+        let beats = Line::new(ada(), &sounds).sung.beats;
+        let says = beats.iter().map(|b| ada().names(&sounds[b.first..b.last]).collect::<Vec<_>>());
+        says.map(|names| names.join(" ")).collect::<Vec<_>>().join(" | ")
+    };
+    assert_eq!(split("breathe a spell"), "b r iy dh | ax | s p eh l");
+    assert_eq!(split("singing"), "s ih ng | ih ng");
+    assert_eq!(split("she is up"), "sh iy | ih z | ah p");
+    assert_eq!(split("window"), "w ih n | d ow");
+    assert_eq!(split("Yes. Stay."), "y eh s | s t ey");
+}
+
+#[test]
+fn every_consonant_is_sung_however_the_notes_are_played() {
+    for (name, text) in [
+        ("ada", "I hear the rain falling slow"),
+        ("ada", "Meanwhile I'll go out to breathe a spell"),
+        ("byron", "I suppose you wonder why she is coming up here"),
+    ] {
+        let voice = Voice::named(name).unwrap();
+        let line = Line::new(voice, &voice.read_text(text));
+        // Seconds between the hand that leaves and the one that lands.
+        for gap in [0.0, 0.03, 0.06, 0.15] {
+            let mut player = Player::new(voice);
+            player.load(line.clone());
+            let samples = line.sung.samples() as f32;
+            let mut places = vec![0.0];
+            for beat in &line.sung.beats {
+                player.note_on(200.0);
+                let mut late = None;
+                for step in 1..=110 {
+                    run(&mut player, 0.005);
+                    let place = player.progress() * samples;
+                    places.push(place);
+                    if (beat.hold as f32..beat.coda as f32).contains(&place) {
+                        late.get_or_insert(0.005 * step as f32);
+                    }
+                }
+                let late = late.unwrap_or(f32::MAX);
+                assert!(late < 0.3, "{name}: a vowel of “{text}” is {late:.2} s late");
+                player.note_off();
+                for _ in 0..(gap / 0.005) as usize {
+                    run(&mut player, 0.005);
+                    places.push(player.progress() * samples);
+                }
+            }
+            for _ in 0..100 {
+                run(&mut player, 0.005);
+                places.push(player.progress() * samples);
+            }
+            for (i, beat) in line.sung.beats.iter().enumerate() {
+                for (from, to) in [(beat.start, beat.hold), (beat.close + 1440, beat.coda)] {
+                    for sound in (from..to).step_by(120).skip(1) {
+                        let near = places.iter().any(|x| (x - sound as f32).abs() < 300.0);
+                        assert!(near, "{name}: syllable {i} of “{text}” misses a sound, {gap} s apart");
+                    }
+                }
+            }
+        }
+    }
+}

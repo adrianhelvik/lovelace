@@ -3064,3 +3064,51 @@ In the last blind round the new version won every set.
 
 The slowed recordings scored 5 in their own round. So the singing seems to be
 about as human as the recordings it's made of, when they are sung this way.
+
+**A breath runs out.** Two singers held the last “gone” of the song “like an
+organ”. We lined up 23 long notes that singers hold before a breath. Halfway
+through they begin to let go. At three quarters the median note is 2 dB
+softer, at seven eighths 7 dB, and by then it's 6 dB darker as well. Ours had a
+random shape, and some were as strong at the end as in the middle. Now every
+last note falls, each by its own amount. The listener heard three
+versions of the duet:
+
+| | Human | “One organ”, out of 3 |
+| --- | ---: | ---: |
+| As it was | 4 | 2.5 |
+| The fall we measured | 5 | 1.5 |
+| Twice that | 4.5 | 1.5 |
+
+**Tell them what to feel.** The spoken lines around the song still sounded like
+announcements. That took no new rule. With `[softly]` in front of a line and
+stars around “stopped”, the dialogue went from 4 to 5 out of 7. The voices
+don't know what a scene is about. The one who writes it does.
+
+**The singer who dropped the ends of words.** Then we played the voice by
+hand. A live note moves on as well now, faster at first and ever more slowly,
+because nobody knows when it will end. The listener hardly noticed. It wrote
+down “rain” as “ray”, “she is” as “she ih” and “a spell” as “uh bell”.
+
+Two things were wrong. The player divided the sounds between notes without
+looking at the words, so the S of “spell” belonged to “a”. And a new key
+threw away whatever was left of the old syllable. A singer with a score sings
+the end of a word before the next beat. A player can't, because the word isn't
+over until the next key says so. So the last consonants now come right after
+the key, up to 1.8 times as fast, and the new syllable follows. No vowel opens
+later than 0.28 s after its key, which is no worse than before.
+
+We played six sentences the listener had never heard, half of them first with
+the old player and half first with the new one. It wrote down what it heard.
+
+| | Old player | New player |
+| --- | --- | --- |
+| Speak to strangers in the street | Spee-chu tray-jers ih-uh dree | Speak chu strangers in the street |
+| Grab the last train home tonight | Gra the la-drain ho to-night | Grab the last drain home tonight |
+| Cold hands hold the best cards | Cold has hold the beh cards | Curled hands hold the best cards |
+| She spilt milk on his black desk | Shee pilled milk ah his black desk | She spilt milk on his black desk |
+| Bring bread and fresh figs | Bray bread uh freh figs | Bring bread un fersh figs |
+| Small stones sink in deep lakes | Small stones sick in dee lakes | Small stones sink in deep lakes |
+
+The new one was easier to understand six times out of six. In three songs the
+words went from 3 to 4.5 out of 7 up to 6.5. That's as clear as the same lines
+sung from a score, where the voice knows everything in advance.

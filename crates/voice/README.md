@@ -37,9 +37,10 @@ times faster than real time.
    trees predict how long a sound takes, how the pitch moves and what the
    mouth does in this context. A question climbs at the end unless it asks
    “who” or “where”, and a short answer falls.
-3. **A note stops the clock.** The mouth waits in the vowel and wavers a
-   little. A note is struck and eases off. Letting go sings the end of the
-   syllable.
+3. **A note slows the clock.** The mouth moves on through the vowel, ever more
+   slowly, because nobody knows how long the note will be. A note is struck
+   and eases off. Letting go sings the end of the syllable. If the next key
+   comes first, the last consonants hurry, and then the next syllable begins.
 4. **Each cycle of the folds is computed.** A glottal pulse passes through
    the mouth as it is at that moment, with a puff of turbulence as the folds
    part. Every control reaches the next cycle, about 11 ms later.
