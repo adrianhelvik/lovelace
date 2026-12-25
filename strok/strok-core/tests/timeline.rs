@@ -6,6 +6,7 @@ use strok_core::animate::{apply_timeline_and_scheme, TempoPoint, TimeContext, Ti
 use strok_core::dsl_emit::emit_scene;
 use strok_core::dsl_parse::parse_file_at;
 use strok_core::scene::{Scene, SceneNode};
+use strok_core::shape::Operation;
 
 const PAGE: &str = "\
 documentsize 200x100
@@ -517,4 +518,37 @@ fn a_glow_fades_from_what_the_material_gives() {
     close(glow("solid=tube"), 3.0);
     close(glow("solid=tube glow=2"), 1.0);
     close(glow("solid=tube material=oak"), 0.0);
+}
+
+#[test]
+fn a_movement_goes_on_from_a_style_on_the_place_line() {
+    let opacity_at = |place: &str, t: f64| {
+        let source = format!(
+            "documentsize 200x100
+shape dot template=ellipse
+{place}
+timeline duration=2s
+  0s..1s spot opacity -> 1
+"
+        );
+        let scene = parse_file_at(&source, clock(t)).unwrap();
+        let scene = apply_timeline_and_scheme(&scene, t, None).unwrap();
+        let Some(SceneNode::Place(spot)) = scene.find_node("spot") else {
+            panic!("no spot");
+        };
+        // Only one of them, or the drawing would be fainter than it says.
+        match spot.overrides.as_slice() {
+            [Operation::Opacity(amount)] => amount.0,
+            other => panic!("{other:?}"),
+        }
+    };
+    for t in [0.0, 0.5, 1.0, 1.5] {
+        let inline = opacity_at("place spot shape=dot opacity=0.5", t);
+        let below = opacity_at("place spot shape=dot\n  opacity 0.5", t);
+        assert!((inline - below).abs() < 1e-12);
+        assert!(
+            (inline - (0.5 + 0.5 * t).min(1.0)).abs() < 1e-9,
+            "{inline} at {t}"
+        );
+    }
 }

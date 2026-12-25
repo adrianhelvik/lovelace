@@ -102,6 +102,62 @@ describe("graphical source edits", () => {
   });
 });
 
+describe("opacity, blend and blur", () => {
+  const shape = "shape orb template=ellipse\n  opacity 0.9\n  blur 4\n";
+  const only = (source: string) => parseVideoSource(source).layers[0]!;
+  const styled = { opacity: 0.5, blend: "screen", blur: 2 };
+  const editable = { opacity: true, blend: true, blur: true };
+  const patch = { opacity: 0.25, blend: "multiply", blur: 6 };
+
+  it("reads and rewrites them where they are written", () => {
+    for (const [source, edited] of [
+      ["place a shape=orb opacity=0.5 blend=screen blur=2 at=1,2 # keep",
+        "place a shape=orb opacity=0.25 blend=multiply blur=6 at=1,2 # keep"],
+      ["place a shape=orb at=1,2\n  opacity 0.5 # keep\n  blend screen\n  blur 2",
+        "place a shape=orb at=1,2\n  opacity 0.25 # keep\n  blend multiply\n  blur 6"],
+      ["place a shape=orb blend=screen\n  opacity 0.5\n  blur 2",
+        "place a shape=orb blend=multiply\n  opacity 0.25\n  blur 6"],
+    ] as const) {
+      const layer = only(shape + source);
+      expect(layer).toMatchObject({ ...styled, editable });
+      expect(editVideoLayer(shape + source, layer.id, patch)).toBe(shape + edited);
+      expect(editVideoLayer(shape + source, layer.id, styled)).toBe(shape + source);
+    }
+  });
+
+  it("adds each of them once, and falls back to what the shape says", () => {
+    const source = `${shape}place a shape=orb`;
+    const layer = only(source);
+    expect(layer).toMatchObject({ opacity: 0.9, blend: null, blur: 4, editable });
+    const edited = editVideoLayer(source, layer.id, patch);
+    expect(edited).toBe(`${source}\n  opacity 0.25\n  blend multiply\n  blur 6`);
+    const again = editVideoLayer(edited, layer.id, styled);
+    expect(again).toBe(`${source}\n  opacity 0.5\n  blend screen\n  blur 2`);
+  });
+
+  it("leaves expressions and values that mean nothing alone", () => {
+    for (const source of [
+      "place a shape=orb opacity=$gain blur=2 + $t blend=screen",
+      "place a shape=orb blend=screen\n  opacity $gain\n  blur 2 + $t",
+    ]) {
+      const layer = only(shape + source);
+      expect(layer).toMatchObject({ opacity: null, blur: null, editable: { opacity: false, blur: false, blend: true } });
+      expect(editVideoLayer(shape + source, layer.id, { opacity: 0.2, blur: 3 })).toBe(shape + source);
+    }
+    const plain = `${shape}place a shape=orb`;
+    expect(editVideoLayer(plain, 3, { opacity: 2, blend: "glow", blur: -1 })).toBe(plain);
+  });
+
+  it("knows that a group has no blur, and an instance has none of them", () => {
+    const group = "group sky opacity=0.5 blend=screen\n  place a shape=orb\n    blur 3";
+    expect(only(group)).toMatchObject({ opacity: 0.5, blend: "screen", blur: null, editable: { opacity: true, blend: true, blur: false } });
+    expect(editVideoLayer(group, 0, patch)).toBe(group.replace("0.5", "0.25").replace("screen", "multiply"));
+    const instance = "instance a from=card";
+    expect(only(instance)).toMatchObject({ editable: { opacity: false, blend: false, blur: false } });
+    expect(editVideoLayer(instance, 0, patch)).toBe(instance);
+  });
+});
+
 describe("media placements", () => {
   it("adds an image with a quoted path and fits it to the composition proportionally", () => {
     const source = "documentsize 640x360\r\n# keep\r\n";

@@ -223,3 +223,28 @@ fn a_mask_does_not_cut_off_what_it_lets_through() {
     );
     assert!(step <= 10, "a step of {step}");
 }
+
+#[test]
+fn styles_on_a_place_line_give_the_same_pixels_as_lines_below_it() {
+    let draw = |place: &str| {
+        let source = format!(
+            "documentsize 60x40
+shape paper template=rectangle
+  fill #3366cc
+shape spot template=ellipse
+  fill #ffcc00
+place paper shape=paper at=0,0 size=60x40
+{place}
+"
+        );
+        let scene = strok_core::dsl_parse::parse_file(&source).unwrap();
+        let svg = strok_core::resolve::resolve_scene(&scene);
+        render_svg_string(&svg, 60, 40, 60.0, 40.0, &RenderOptions::default()).unwrap()
+    };
+    let plain = draw("place spot shape=spot at=15,5 size=30x30");
+    let inline = draw("place spot shape=spot at=15,5 size=30x30 opacity=0.6 blend=multiply blur=2");
+    let below =
+        draw("place spot shape=spot at=15,5 size=30x30\n  opacity 0.6\n  blend multiply\n  blur 2");
+    assert_eq!(inline, below);
+    assert_ne!(inline, plain);
+}

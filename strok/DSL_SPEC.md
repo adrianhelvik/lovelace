@@ -380,7 +380,7 @@ pinned end stays put as the silhouette moves. See
 Places a shape instance in the scene:
 
 ```
-place <name> shape=<ref> at=x,y [size=WxH|Wxauto|autoxH|auto] [rotation=45deg] [flip=x|y|xy] [skew=deg|degx,degy] [clip=<shape>[,<shape>…]] [mask=<shape>] [textpath=<place>]
+place <name> shape=<ref> at=x,y [size=WxH|Wxauto|autoxH|auto] [rotation=45deg] [flip=x|y|xy] [skew=deg|degx,degy] [clip=<shape>[,<shape>…]] [mask=<shape>] [textpath=<place>] [opacity=0.8] [blend=<mode>] [blur=3]
 ```
 
 Shapes render in file order — last placed = on top.
@@ -495,6 +495,15 @@ place eye-dark shape=eye at=60,70 size=20x20
   opacity 0.8
 ```
 
+`opacity=`, `blend=` and `blur=` can also stand on the place line itself:
+
+```
+place glow shape=eye at=60,70 size=20x20 opacity=0.8 blend=screen blur=3
+```
+
+They mean the same as the lines below it and are written out as such. Saying one
+of them in both places is an error.
+
 For `template=text` shapes, `content "…"` is also a valid override — one text
 shape (one font/size/fill definition) can serve many labels:
 
@@ -514,7 +523,7 @@ place bar2-pct shape=pct at=620,260
 Groups establish scope and can carry transforms:
 
 ```
-group <name> [at=x,y] [scale=s|sx,sy] [rotation=Ndeg] [flip=x|y|xy] [skew=deg|degx,degy] [clip=<shape>[,<shape>…]] [mask=<shape>] [opacity=0.8]
+group <name> [at=x,y] [scale=s|sx,sy] [rotation=Ndeg] [flip=x|y|xy] [skew=deg|degx,degy] [clip=<shape>[,<shape>…]] [mask=<shape>] [opacity=0.8] [blend=<mode>]
   place ...
   instance ...
   group ...
@@ -1413,8 +1422,8 @@ In a `sequence`, each shot has its own `finish` block.
 
 ### 8. `blend`: how a layer meets what is below it
 
-`blend <mode>` belongs beside `fill` in a shape or a `place`, and a group takes
-`blend=<mode>`. The modes are those of CSS: `multiply`, `screen`, `overlay`,
+`blend <mode>` belongs beside `fill` in a shape or a `place`. A place and a group
+also take `blend=<mode>`. The modes are those of CSS: `multiply`, `screen`, `overlay`,
 `darken`, `lighten`, `color-dodge`, `color-burn`, `hard-light`, `soft-light`,
 `difference`, `exclusion`, `hue`, `saturation`, `color`, `luminosity`.
 

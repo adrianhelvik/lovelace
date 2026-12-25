@@ -1685,3 +1685,83 @@ place sub shape=badge below=full gap=20 size=100x20
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── Styles on the `place` line ────────────────────────────────────
+
+fn placed(line: &str) -> Result<Scene> {
+    parse_file(&format!(
+        "documentsize 24x24\nlet half 0.5\nshape dot template=ellipse\n{line}\n"
+    ))
+}
+
+#[test]
+fn a_style_on_the_place_line_means_the_same_as_a_line_below_it() {
+    for (inline, below) in [
+        ("opacity=0.5", "opacity 0.5"),
+        ("opacity=$half", "opacity $half"),
+        ("opacity=0.1 + $half", "opacity 0.1 + $half"),
+        ("blend=screen", "blend screen"),
+        ("blur=3", "blur 3"),
+        ("blur=$half*4", "blur $half*4"),
+    ] {
+        let inline = placed(&format!("place a shape=dot at=1,2 {inline} size=4x4")).unwrap();
+        let below = placed(&format!("place a shape=dot at=1,2 size=4x4\n  {below}")).unwrap();
+        assert_eq!(inline, below);
+        assert_eq!(
+            crate::resolve::resolve_scene(&inline),
+            crate::resolve::resolve_scene(&below)
+        );
+        // It is written out as a line below, and comes back as the same scene.
+        let text = crate::dsl_emit::emit_scene(&inline);
+        assert_eq!(parse_file(&text).unwrap(), inline, "{text}");
+    }
+}
+
+#[test]
+fn styles_on_the_place_line_go_together_with_other_lines_below() {
+    let scene = placed("place a shape=dot opacity=0.5 blend=multiply blur=2\n  fill #ff0000");
+    let SceneNode::Place(place) = &scene.unwrap().nodes[0] else {
+        panic!("expected a place");
+    };
+    assert_eq!(
+        place.overrides,
+        [
+            Operation::Opacity(NormalizedAmount(0.5)),
+            Operation::Blend(BlendMode::Multiply),
+            Operation::Blur(2.0),
+            Operation::Fill(Color::Hex("#ff0000".into())),
+        ]
+    );
+}
+
+#[test]
+fn a_style_cannot_be_said_twice_on_one_place() {
+    for (name, inline, below) in [
+        ("opacity", "0.5", "0.5"),
+        ("blend", "screen", "multiply"),
+        ("blur", "2", "3"),
+    ] {
+        let source = format!("place a shape=dot {name}={inline}\n  {name} {below}");
+        let error = placed(&source).unwrap_err().to_string();
+        let expected = format!("'{name}' is already on the place line");
+        assert!(error.contains(&expected), "{error}");
+        assert!(error.contains("line 5") || error.contains("5:"), "{error}");
+    }
+}
+
+#[test]
+fn wrong_styles_on_the_place_line_are_errors() {
+    for (style, expected) in [
+        ("opacity=1.5", "1.5"),
+        ("opacity=-1", "-1"),
+        ("opacity=$nothing", "nothing"),
+        ("opacity", "opacity= needs a value"),
+        ("blend=glow", "glow"),
+        ("blur=soft", "blur"),
+        ("opacty=0.5", "opacity"),
+    ] {
+        let error = placed(&format!("place a shape=dot {style}")).unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains(expected), "{style}: {error}");
+    }
+}

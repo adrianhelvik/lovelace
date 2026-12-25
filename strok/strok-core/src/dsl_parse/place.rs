@@ -12,6 +12,7 @@ use crate::diagnostics::suggest;
 use crate::error::{Result, StrokError};
 use crate::expr::Env;
 use crate::scene::*;
+use crate::shape::Operation;
 use crate::types::*;
 
 /// Valid overrides inside a `place` block (for suggestions, E3.1).
@@ -44,8 +45,30 @@ const PLACE_OVERRIDES: &[&str] = &[
 /// silently mis-place the element.
 const PLACE_KEYS: &[&str] = &[
     "shape", "at", "size", "on", "side", "offset", "rotation", "flip", "skew", "clip", "mask",
-    "below", "above", "gap", "align", "textpath", "from", "to", "center", "radius",
+    "below", "above", "gap", "align", "textpath", "from", "to", "center", "radius", "opacity",
+    "blend", "blur",
 ];
+
+/// Overrides that can also be written as `key=` on the `place` line itself.
+const PLACE_STYLES: &[&str] = &["opacity", "blend", "blur"];
+
+/// `opacity=0.5` on a place line, read just like `opacity 0.5` below it.
+fn parse_place_style(line: &Line, key: &str, value: &str, env: &Env) -> Result<Operation> {
+    if value.is_empty() {
+        return Err(parse_err(line, &format!("{key}= needs a value")));
+    }
+    let below = Line {
+        indent: line.indent,
+        tokens: vec![key.to_string(), value.to_string()],
+        line_num: line.line_num,
+        raw: line.raw.clone(),
+    };
+    match key {
+        "opacity" => parse_opacity(&below, env),
+        "blend" => parse_blend(&below),
+        _ => parse_blur(&below, env),
+    }
+}
 
 pub(super) fn parse_place_line(line: &Line, body: &[Line], env: &Env) -> Result<Place> {
     // place <name> shape=<ref> [at=x,y] [on=path.point at=N%] [size=WxH] [rotation=Ndeg] [flip=x|y|xy]
@@ -246,11 +269,23 @@ pub(super) fn parse_place_line(line: &Line, body: &[Line], env: &Env) -> Result<
         .map(|v| v.split(',').map(|s| s.trim().to_string()).collect());
     let mask = attrs.get("mask").cloned();
 
-    // Parse body lines as inline attribute overrides
     let mut overrides = Vec::new();
+    for &key in PLACE_STYLES {
+        if let Some(value) = attrs.get(key) {
+            overrides.push(parse_place_style(line, key, value, env)?);
+        }
+    }
+    // Parse body lines as inline attribute overrides
     for body_line in body {
         if body_line.tokens.is_empty() {
             continue;
+        }
+        let keyword = body_line.tokens[0].as_str();
+        if PLACE_STYLES.contains(&keyword) && attrs.contains_key(keyword) {
+            let message = format!("'{keyword}' is already on the place line. Keep one of the two");
+            return Err(StrokError::ParseDiagnostics(vec![
+                body_line.diag(0, message)
+            ]));
         }
         match body_line.tokens[0].as_str() {
             "fill" => overrides.push(parse_fill(body_line, env)?),

@@ -18,6 +18,8 @@ export interface VideoLayerPatch {
   size?: Size;
   rotation?: number;
   opacity?: number;
+  blend?: string;
+  blur?: number;
   fill?: string;
   text?: string;
   mediaOffset?: number;
@@ -34,6 +36,9 @@ export interface VideoLayer {
   size: Size | null;
   rotation: number | null;
   opacity: number | null;
+  /** Null when nothing is said, or something that is not a known mode. */
+  blend: string | null;
+  blur: number | null;
   fill: string | null;
   text: string | null;
   media: {
@@ -92,6 +97,11 @@ export const VIDEO_EASINGS = [
   "out-back", "in-out-back", "out-bounce", "out-elastic", "spring",
 ] as const;
 
+export const VIDEO_BLENDS = [
+  "normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn",
+  "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity",
+];
+
 const numberPattern = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/i.source;
 const numberLiteral = new RegExp(`^${numberPattern}$`, "i");
 const rotationLiteral = new RegExp(`^(${numberPattern})(\\s*deg)?$`, "i");
@@ -147,6 +157,18 @@ function numericOperation(line: Line | undefined, fallback: number): number | nu
   return value === null ? null : Math.max(0, value);
 }
 
+type StyleName = "opacity" | "blend" | "blur";
+
+/** A style is `opacity=0.5` on the line of a placement or `opacity 0.5` below
+ * it. Groups only have the first, and a placement falls back to its shape. */
+function readStyle(name: StyleName, attrs: Map<string, Token>, block?: Block, definition?: Block) {
+  const attr = attrs.get(name);
+  const own = attr ? undefined : operation(block, name);
+  const line = own ?? operation(definition, name);
+  const text = attr ? attr.text : line?.tokens.length === 2 ? line.tokens[1]?.text : undefined;
+  return { attr, own, text, said: Boolean(attr ?? line) };
+}
+
 function readLayer(source: string, block: Block, shapes: Map<string, Block>) {
   const { head } = block;
   const kind = keyword(head);
@@ -158,7 +180,6 @@ function readLayer(source: string, block: Block, shapes: Map<string, Block>) {
   const definition = kind === "place" && shape ? shapes.get(shape) : undefined;
   const template = definition && attributes(source, definition.head, 2).get("template")?.text;
   const ownFill = kind === "place" ? operation(block, "fill") : undefined;
-  const ownOpacity = kind === "place" ? operation(block, "opacity") : undefined;
   const ownContent = kind === "place" ? operation(block, "content") : undefined;
   const content = ownContent ?? operation(definition, "content");
   const contentToken = content?.tokens[1]?.text;
@@ -176,13 +197,15 @@ function readLayer(source: string, block: Block, shapes: Map<string, Block>) {
     : null;
   const localVideo = mediaKind === "video" && localMediaPath(path);
   const fillLine = ownFill ?? operation(definition, "fill");
-  const opacityLine = ownOpacity ?? operation(definition, "opacity");
+  const style = (name: StyleName) =>
+    readStyle(name, attrs, kind === "place" ? block : undefined, definition);
+  const styles = { opacity: style("opacity"), blend: style("blend"), blur: style("blur") };
   const fill = fillLine?.tokens[1]?.text ?? null;
   const angle = attrs.get("rotation");
   const rotation = kind === "instance" ? null : scalar(angle?.text.match(rotationLiteral)?.[1]);
-  const opacity = kind === "group"
-    ? scalar(attrs.get("opacity")?.text)
-    : opacityLine?.tokens.length === 2 ? scalar(opacityLine.tokens[1]?.text) : null;
+  const opacity = scalar(styles.opacity.text);
+  const blur = scalar(styles.blur.text);
+  const blend = VIDEO_BLENDS.find((mode) => mode === styles.blend.text) ?? null;
   const positionKey = kind === "place" && attrs.has("center") ? "center" : "at";
   const offset = attrs.get(positionKey);
   const at = pair(coordinates, offset?.text);
@@ -190,25 +213,26 @@ function readLayer(source: string, block: Block, shapes: Map<string, Block>) {
   const size = kind === "group" ? null : measure(attrs.get("size")?.text);
   const independentPosition = kind !== "place" || !["on", "from", "to", "above", "below"].some((key) => attrs.has(key));
   const independentSize = kind !== "place" || !["from", "to", "radius"].some((key) => attrs.has(key));
-  const opacityEditable = kind === "group"
-    ? !attrs.has("opacity") || opacity !== null
-    : kind === "place" && (!opacityLine || (opacityLine.tokens.length === 2 && opacity !== null));
+  const styleEditable = (name: StyleName, value: number | string | null) =>
+    kind !== "instance" && (!styles[name].said || value !== null);
 
   const layer: VideoLayer = {
-    id: head.id, name, kind, shape, position, size, rotation, opacity, fill,
+    id: head.id, name, kind, shape, position, size, rotation, opacity, blend, blur, fill,
     text: textEditable ? unquote(contentToken ?? "") : null, media,
     editable: {
       position: independentPosition && (!offset || position !== null),
       size: kind !== "group" && independentSize && (!attrs.has("size") || size !== null),
       rotation: kind !== "instance" && (!angle || rotation !== null),
-      opacity: opacityEditable,
+      opacity: styleEditable("opacity", opacity),
+      blend: styleEditable("blend", blend),
+      blur: kind === "place" && styleEditable("blur", blur),
       fill: kind === "place" && !mediaKind && (!fillLine || (fillLine.tokens.length === 2 && fill !== null && simpleFill(fill))),
       text: textEditable,
       mediaOffset: localVideo && offsetValue !== null,
       mediaSpeed: localVideo && speed !== null,
     },
   };
-  return { layer, attrs, positionKey, ownFill, ownOpacity, ownContent, ownFrom, ownSpeed };
+  return { layer, attrs, positionKey, styles, ownFill, ownContent, ownFrom, ownSpeed };
 }
 
 function findShapes(blocks: Block[]): Map<string, Block> {
@@ -318,7 +342,7 @@ export function editVideoLayer(source: string, id: number, patch: VideoLayerPatc
   const block = blocks.find(({ head }) => head.id === id);
   const record = block && readLayer(source, block, findShapes(blocks));
   if (!block || !record) return source;
-  const { layer, attrs, positionKey, ownFill, ownOpacity, ownContent, ownFrom, ownSpeed } = record;
+  const { layer, attrs, positionKey, styles, ownFill, ownContent, ownFrom, ownSpeed } = record;
   const { editable, kind } = layer;
   const edits: Edit[] = [];
   const operations: string[] = [];
@@ -328,7 +352,12 @@ export function editVideoLayer(source: string, id: number, patch: VideoLayerPatc
     if (token) edits.push({ ...token, text: value });
     else operations.push(`${block.body[0]?.indent ?? "  "}${key} ${value}`);
   };
-  const { position, size, rotation, opacity, fill, text, mediaOffset, mediaSpeed } = patch;
+  // Written where it already is, since saying it in both places is an error.
+  const restyle = (name: StyleName, value: string) => {
+    if (kind === "group" || styles[name].attr) attr(name, value);
+    else style(name, value, styles[name].own);
+  };
+  const { position, size, rotation, opacity, blend, blur, fill, text, mediaOffset, mediaSpeed } = patch;
   if (editable.position && position && finitePair(position.x, position.y)
     && (position.x !== layer.position?.x || position.y !== layer.position?.y)) {
     attr(positionKey, formatPair(coordinates, attrs.get(positionKey)?.text, position.x, position.y, ","));
@@ -343,8 +372,13 @@ export function editVideoLayer(source: string, id: number, patch: VideoLayerPatc
     attr("rotation", `${rotation}${suffix}`);
   }
   if (editable.opacity && opacity !== undefined && opacity >= 0 && opacity <= 1 && opacity !== layer.opacity) {
-    if (kind === "group") attr("opacity", String(opacity));
-    else style("opacity", String(opacity), ownOpacity);
+    restyle("opacity", String(opacity));
+  }
+  if (editable.blend && blend !== undefined && VIDEO_BLENDS.includes(blend) && blend !== layer.blend) {
+    restyle("blend", blend);
+  }
+  if (editable.blur && blur !== undefined && Number.isFinite(blur) && blur >= 0 && blur !== layer.blur) {
+    restyle("blur", String(blur));
   }
   if (editable.fill && fill !== undefined && simpleFill(fill) && fill !== layer.fill) style("fill", fill, ownFill);
   if (editable.text && text !== undefined && !/["\r\n]/.test(text) && text !== layer.text) {

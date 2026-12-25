@@ -1564,9 +1564,9 @@ fn parse_opacity(line: &Line, env: &Env) -> Result<Operation> {
         }
         // Keep strict validation for plain out-of-range numeric literals (e.g. `opacity 1.5`).
         if line.tokens[1].parse::<f64>().is_ok() {
-            return Ok(Operation::Opacity(NormalizedAmount::parse(
-                &line.tokens[1],
-            )?));
+            return NormalizedAmount::parse(&line.tokens[1])
+                .map(Operation::Opacity)
+                .map_err(|e| parse_err(line, &plain(&e)));
         }
     }
     let expr = line.tokens[1..].join("");
@@ -1584,8 +1584,8 @@ fn parse_blur(line: &Line, env: &Env) -> Result<Operation> {
         }
     }
     let expr = line.tokens[1..].join("");
-    let radius =
-        eval_scalar_l(line, &expr, env).map_err(|_| parse_err(line, "invalid blur radius"))?;
+    let radius = eval_scalar(&expr, env)
+        .map_err(|e| parse_err(line, &format!("invalid blur radius: {}", plain(&e))))?;
     Ok(Operation::Blur(radius.max(0.0)))
 }
 

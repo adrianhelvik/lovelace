@@ -119,10 +119,13 @@ DSL REFERENCE — everything you can write inside a .strok file:
       applyeffect curl 0.3
       applyeffect taper start=100% end=0%
 
-  place <name> shape=<ref> at=x,y [size=WxH] [rotation=45deg] [flip=x|y|xy] [skew=deg|degx,degy] [clip=<shape>[,…]] [mask=<shape>]
+  place <name> shape=<ref> at=x,y [size=WxH] [rotation=45deg] [flip=x|y|xy] [skew=deg|degx,degy] [clip=<shape>[,…]] [mask=<shape>] [opacity=0.8] [blend=<mode>] [blur=3]
   place <name> shape=<ref> below=<other> [gap=5] [size=WxH]
   place <name> shape=<ref> above=<other> [gap=5] [size=WxH]
     fill #override    inline attribute override, indented under place
+
+  Styles on the place line (same as the lines below it):
+    place glow shape=dot at=4,4 opacity=0.8 blend=screen blur=3
 
   Direct geometry (sugar for at/size):
     place slit shape=slit from=16,8 to=8,16      a line by its two endpoints
