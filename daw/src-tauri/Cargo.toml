@@ -1,6 +1,6 @@
 [package]
 name = "lovelace-daw"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 description = "Lovelace DAW — desktop UI on top of the Lovelace runtime"
