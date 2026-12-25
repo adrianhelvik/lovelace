@@ -267,7 +267,7 @@ impl From<String> for Output {
 /// The cache is dropped when the connection closes.
 #[derive(Default)]
 pub(super) struct Tools {
-    audio: strok_motion::AudioCache,
+    sound: crate::video::Sound,
 }
 
 impl Tools {
@@ -278,9 +278,9 @@ impl Tools {
             "preview_song" => review::preview_song(&args),
             "read_video" => picture::read(&args),
             "write_video" => picture::write(&args),
-            "preview_video" => review::preview_video(&args, &mut self.audio),
-            "preview_motion" => review::preview_motion(&args, &mut self.audio),
-            "render_video" => review::render_video(&args, &mut self.audio),
+            "preview_video" => review::preview_video(&args, &mut self.sound),
+            "preview_motion" => review::preview_motion(&args, &mut self.sound),
+            "render_video" => review::render_video(&args, &mut self.sound),
             _ => song_call(name, args),
         }
     }

@@ -6,7 +6,7 @@ use std::path::Path;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use lovelace::audition::{Passage, Position};
 use serde_json::{json, Value};
-use strok_motion::{AudioCache, Preview, PreviewInfo};
+use strok_motion::{Preview, PreviewInfo};
 
 use super::{
     about, compact, load, open, picture, schema, song, song_args, with, Args, Output, OVERWRITE,
@@ -219,7 +219,7 @@ fn open_drawing(args: &Args, window: &open::OpenSong) -> Result<VideoDocument, S
 }
 
 impl Composition {
-    fn prepare(args: &Args, cache: &mut AudioCache) -> Result<Self, String> {
+    fn prepare(args: &Args, sound: &mut video::Sound) -> Result<Self, String> {
         let (loaded, window) = if args.0.contains_key("song") {
             let (loaded, window) = load(args)?;
             (Some(loaded), window)
@@ -234,14 +234,14 @@ impl Composition {
             _ => picture::drawing(args, loaded.as_ref())?,
         };
         let song = loaded.map(|loaded| loaded.session);
-        let options = song.as_ref().map(video::song_options).unwrap_or_default();
+        let options = song.as_ref().map(|song| video::song_options(song, sound)).unwrap_or_default();
         let preview = video::prepare_preview(
             &drawing.source,
             Some(Path::new(
                 drawing.path.as_deref().unwrap_or("./untitled.strok"),
             )),
             options,
-            cache,
+            sound,
         )?;
         Ok(Self {
             preview,
@@ -313,7 +313,7 @@ fn positions(args: &Args) -> Result<Vec<Position>, String> {
         .collect()
 }
 
-pub(super) fn preview_video(args: &Args, cache: &mut AudioCache) -> Result<Output, String> {
+pub(super) fn preview_video(args: &Args, sound: &mut video::Sound) -> Result<Output, String> {
     let positions = positions(args)?;
     let width = width(args, MAX_WIDTH)?.unwrap_or(DEFAULT_WIDTH);
     let layers = args.flag("layers", false)?;
@@ -326,7 +326,7 @@ pub(super) fn preview_video(args: &Args, cache: &mut AudioCache) -> Result<Outpu
         return Err("Give at least one position in `at` to inspect layers or hear audio.".into());
     }
 
-    let composition = Composition::prepare(args, cache)?;
+    let composition = Composition::prepare(args, sound)?;
     let preview = &composition.preview;
     let info = preview.info();
     let height = (width as f64 * info.height / info.width).round().max(1.);
@@ -380,11 +380,11 @@ pub(super) fn preview_video(args: &Args, cache: &mut AudioCache) -> Result<Outpu
     })
 }
 
-pub(super) fn preview_motion(args: &Args, cache: &mut AudioCache) -> Result<Output, String> {
+pub(super) fn preview_motion(args: &Args, sound: &mut video::Sound) -> Result<Output, String> {
     let width = width(args, MAX_WIDTH)?;
     let quality = quality(args, MOTION_QUALITY)?;
     let passage = args.maybe_text("range")?.map(str::parse).transpose()?;
-    let composition = Composition::prepare(args, cache)?;
+    let composition = Composition::prepare(args, sound)?;
     let info = composition.preview.info();
     let width = width.unwrap_or_else(|| (info.width.round() as u32).clamp(1, MOTION_WIDTH));
     let end = info.duration.min(MOTION_SECONDS);
@@ -417,7 +417,7 @@ pub(super) fn preview_motion(args: &Args, cache: &mut AudioCache) -> Result<Outp
     Ok(result)
 }
 
-pub(super) fn render_video(args: &Args, cache: &mut AudioCache) -> Result<Output, String> {
+pub(super) fn render_video(args: &Args, sound: &mut video::Sound) -> Result<Output, String> {
     let save_to = args.text("save_to")?;
     let overwrite = args.flag("overwrite", false)?;
     if !save_to.to_ascii_lowercase().ends_with(".mp4") {
@@ -427,7 +427,7 @@ pub(super) fn render_video(args: &Args, cache: &mut AudioCache) -> Result<Output
     let width = width(args, 4096)?;
     let quality = quality(args, 1.)?;
     let passage = args.maybe_text("range")?.map(str::parse).transpose()?;
-    let composition = Composition::prepare(args, cache)?;
+    let composition = Composition::prepare(args, sound)?;
     movie(
         composition,
         Path::new(save_to),

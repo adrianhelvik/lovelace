@@ -300,6 +300,66 @@ pub fn analyze_wav_for_video(
     })
 }
 
+/// Frames of sound between two readings of a level.
+const LEVEL_FRAMES: usize = 256;
+
+/// How loud interleaved sound is, block by block. This is what a stem looks
+/// like to [`analyze_mix`].
+pub fn levels(samples: &[f32], channels: usize) -> Vec<f32> {
+    samples
+        .chunks(LEVEL_FRAMES * channels.max(1))
+        .map(|block| (block.iter().map(|x| x * x).sum::<f32>() / block.len() as f32).sqrt())
+        .collect()
+}
+
+/// A song that another mixer has rendered.
+pub struct Mix<'a> {
+    /// Interleaved samples.
+    pub samples: &'a [f32],
+    pub channels: usize,
+    pub sample_rate: u32,
+    pub map: &'a BeatMap,
+    pub beats_per_bar: f64,
+    pub sections: Vec<VideoSection>,
+    /// The [`levels`] of every stem, by name.
+    pub stems: BTreeMap<String, Vec<f32>>,
+}
+
+/// Read the same signals from a finished mix as [`render_source_for_video`]
+/// reads from a score. The bundle does not keep the samples.
+pub fn analyze_mix(mix: Mix<'_>, fps: f64) -> VideoAudioBundle {
+    let fps = if fps.is_finite() && fps > 0.0 { fps } else { 30.0 };
+    let rate = f64::from(mix.sample_rate.max(1));
+    let channels = mix.channels.max(1);
+    let duration_s = (mix.samples.len() / channels) as f64 / rate;
+    let blocks = mix.stems.values().map(Vec::len).max().unwrap_or(0);
+    // A level is known when its block has ended.
+    let times: Vec<f64> = (1..=blocks).map(|i| (i * LEVEL_FRAMES) as f64 / rate).collect();
+    let frames = analyze_frames(
+        mix.samples,
+        channels,
+        mix.sample_rate.max(1),
+        duration_s,
+        fps,
+        mix.map,
+        mix.beats_per_bar,
+        &times,
+        &mix.stems,
+    );
+    VideoAudioBundle {
+        sample_rate: mix.sample_rate,
+        channels,
+        samples: Vec::new(),
+        duration_s,
+        base_bpm: mix.map.at_seconds(0.0).0,
+        beats_per_bar: mix.beats_per_bar,
+        tempo_changes: mix.map.starts().map(|(beat, _, bpm)| (beat, bpm)).collect(),
+        sections: mix.sections,
+        fps,
+        frames,
+    }
+}
+
 /// Compute per-video-frame spectral bands, onset flux, beat/bar clock, and
 /// per-stem normalized envelopes.
 #[allow(clippy::too_many_arguments)]
@@ -501,6 +561,38 @@ fn normalize_envelope(raw: &[f64], percentile: f64, smooth_alpha: f64) -> Vec<f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finished_mix_gives_the_signals_of_the_score_it_came_from() {
+        let src = r#"
+ctx tempo = 90
+synth tone = sine(@pitch) -> adsr(0.01, 0.1, 0.6, 0.1)
+pattern notes = { A3:4 >> r:4 >> E5:4 >> r:4 }
+track lead { tone plays notes }
+section one { lead:1bars }
+song tune { one }
+play(tune)
+"#;
+        let score = render_source_for_video(src, None, 30.0, None).unwrap();
+        let map = score.beat_map();
+        let mix = Mix {
+            samples: &score.samples,
+            channels: score.channels,
+            sample_rate: score.sample_rate,
+            map: &map,
+            beats_per_bar: score.beats_per_bar,
+            sections: score.sections.clone(),
+            stems: [("lead".to_string(), levels(&score.samples, score.channels))].into(),
+        };
+        let heard = analyze_mix(mix, 30.0);
+        assert!(heard.samples.is_empty());
+        assert_eq!((heard.duration_s, heard.base_bpm), (score.duration_s, score.base_bpm));
+        assert_eq!(heard.frames.len(), score.frames.len());
+        for (a, b) in heard.frames.iter().zip(&score.frames) {
+            assert_eq!((a.rms, a.peak, a.bass, a.onset, a.beat), (b.rms, b.peak, b.bass, b.onset, b.beat));
+            assert!((a.stems["lead"] - b.stems["lead"]).abs() < 1e-3, "{a:?}\n{b:?}");
+        }
+    }
 
     #[test]
     fn renders_lace_sections_and_isolated_stem_envelopes() {

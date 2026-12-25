@@ -11,8 +11,8 @@ mod watch;
 pub use preview::{Layer, Preview, PreviewClock, PreviewInfo, PreviewShot, Room, Thing};
 pub use watch::{watch_animation, AudioCache};
 
-pub use soundtrack::frame_time;
-use soundtrack::Soundtrack;
+pub use soundtrack::{frame_time, host_time, Heard, HostAudio, Wanted};
+use soundtrack::{Document, Soundtrack};
 
 use std::io::{BufWriter, Read, Write};
 use std::ops::Range;
@@ -24,7 +24,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use lovelace::audio::beat_map::BeatMap;
 use lovelace::audition::{Passage, Position};
-use lovelace::video::{analyze_wav_for_video, render_source_for_video, VideoAudioBundle};
+use lovelace::video::{
+    analyze_wav_for_video, render_source_for_video, VideoAudioBundle, VideoSection,
+};
 use strok_core::animate::{evaluate_source_at, Sequence, TimeContext, TimeValue, Transition};
 use strok_core::{dsl_parse, resolve, scene::Scene};
 use strok_render::{
@@ -68,6 +70,10 @@ pub struct AnimateOptions {
     pub audio_cache: Option<AudioCache>,
     /// Musical clock for silent scenes without an authored tempo.
     pub host_clock: Option<(BeatMap, f64)>,
+    /// The parts of the host's song, for documents without a soundtrack.
+    pub host_sections: Vec<VideoSection>,
+    /// The signals of the host's song, for documents without a soundtrack.
+    pub host_audio: Option<HostAudio>,
     /// Duration for a static document when no other duration is available.
     pub fallback_duration: Option<f64>,
     /// Mix WAV to mux when the document and options specify no soundtrack.
@@ -268,7 +274,10 @@ impl RenderPlan {
             if let Some(seq) = base_scene.sequence {
                 return Self::build_sequence(
                     seq,
-                    file_path,
+                    Document {
+                        source,
+                        file: file_path,
+                    },
                     base_scene.document_size.w,
                     base_scene.document_size.h,
                     opts,
@@ -286,7 +295,11 @@ impl RenderPlan {
             bail!("animation fps must be greater than 0");
         }
 
-        let track = Soundtrack::for_timeline(header.as_ref(), file_path, fps, opts)?;
+        let document = Document {
+            source,
+            file: file_path,
+        };
+        let track = Soundtrack::for_timeline(header.as_ref(), document, fps, opts)?;
         let duration = opts
             .duration
             .or_else(|| track.timeline_duration(header.as_ref()))
@@ -322,12 +335,13 @@ impl RenderPlan {
 
     fn build_sequence(
         seq: Sequence,
-        file_path: Option<&Path>,
+        document: Document<'_>,
         doc_w: f64,
         doc_h: f64,
         opts: &AnimateOptions,
     ) -> Result<Self> {
-        let base_dir = file_path
+        let base_dir = document
+            .file
             .and_then(|p| p.parent())
             .unwrap_or_else(|| Path::new("."));
 
@@ -337,7 +351,7 @@ impl RenderPlan {
         }
 
         let audio = seq.audio.as_ref().map(|rel| base_dir.join(rel));
-        let track = Soundtrack::load(audio, fps, seq.bpm, opts)?;
+        let track = Soundtrack::load(document, audio, fps, seq.bpm, opts)?;
         let sections = track.sections();
         let mut used_sections = vec![false; sections.len()];
 
@@ -489,7 +503,6 @@ impl RenderPlan {
         }
     }
 
-    /// Something the author should know about the picture.
     fn has_world(&self) -> bool {
         match self {
             Self::Single { has_world, .. } => *has_world,
@@ -497,11 +510,17 @@ impl RenderPlan {
         }
     }
 
-    fn note(&self) -> Option<&str> {
-        match self {
+    /// Something the author should know about the picture.
+    fn note(&self) -> Option<String> {
+        let picture = match self {
             Self::Single { note, .. } => note.as_deref(),
             Self::Sequence { .. } => None,
-        }
+        };
+        let notes: Vec<&str> = picture
+            .into_iter()
+            .chain(self.track().note.as_deref())
+            .collect();
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 
     fn track(&self) -> &Soundtrack {

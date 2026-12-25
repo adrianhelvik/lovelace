@@ -421,3 +421,145 @@ fn a_linked_logo_resolves_beside_its_draft_and_survives_project_handoff() {
     );
     assert_eq!(saved, frames[1]);
 }
+
+/// One bar of sound and one bar of silence, two seconds each.
+const LOUD_THEN_SILENT: &str = r#"
+ctx tempo = 120
+ctx time = 4/4
+synth tone = sine(@pitch) -> adsr(0.01, 0.1, 0.8, 0.05)
+pattern hum = { A3:1 >> r:1 }
+pattern rest = { r:1 >> C5:1 }
+track lead { tone plays hum }
+track echo { tone plays rest |> volume(0.2) }
+section calm { lead:1bars echo:1bars }
+section drop { lead:1bars echo:1bars }
+song tide { calm >> drop }
+play(tide)
+"#;
+
+/// A bar that is as wide as something is loud.
+fn meter(name: &str, header: &str) -> String {
+    format!(
+        "documentsize 100x20
+shape card template=rectangle
+  fill #ff0000
+place bar shape=card at=0,0 size=(10+80*${name})x20
+timeline duration=2bars fps=20 {header}
+"
+    )
+}
+
+/// How wide the meter is in every picture.
+fn widths(media: &[Value]) -> Vec<usize> {
+    let red = |block: &Value| {
+        let png = bytes(block, "image", "image/png");
+        let picture = strok_render::decode_png(&png).unwrap();
+        (0..picture.width()).filter(|x| picture.get_pixel(*x, 10).0[0] > 127).count()
+    };
+    media.iter().map(red).collect()
+}
+
+#[test]
+fn a_picture_hears_the_song_it_is_shown_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let score = dir.path().join("tide.lace");
+    std::fs::write(&score, LOUD_THEN_SILENT.replace("C5:1", "r:1")).unwrap();
+    let mut server = Server::start();
+    let args = json!({"song": score, "source": meter("audio_rms", ""), "at": [1, 3.5], "width": 100});
+    let (meta, media) = review(&mut server, "preview_video", args);
+    assert_eq!(meta["soundtrack"], "song");
+    assert_eq!(meta["timeline"]["has_audio"], false);
+    let [loud, silent] = widths(&media)[..] else { panic!("two pictures") };
+    assert!(loud > 70 && silent < 15, "{loud} and {silent}");
+}
+
+#[test]
+fn a_song_moves_a_picture_just_as_a_soundtrack_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let score = dir.path().join("tide.lace");
+    std::fs::write(&score, LOUD_THEN_SILENT).unwrap();
+    let anchor = dir.path().join("meter.strok");
+    let mut server = Server::start();
+    let mut see = |name: &str, header: &str, song: bool| {
+        let mut args = json!({"source": meter(name, header), "path": anchor, "at": [0.02, 0.5, 1.5, 2.2, 3, 3.9], "width": 100});
+        if song {
+            args["song"] = json!(score);
+        }
+        let (meta, media) = review(&mut server, "preview_video", args);
+        (meta, widths(&media))
+    };
+    let own = "audio=\"tide.lace\"";
+    for name in ["audio_rms", "audio_peak", "audio_bass", "audio_mid", "stem_lead", "stem_echo"] {
+        let (_, paired) = see(name, "", true);
+        let (_, linked) = see(name, own, false);
+        let near = paired.iter().zip(&linked).all(|(a, b)| a.abs_diff(*b) <= 2);
+        assert!(near, "{name}: {paired:?} with the song and {linked:?} with audio=");
+        assert!(paired.iter().max() > Some(&70), "{name} hardly moves: {paired:?}");
+    }
+
+    // A soundtrack of its own wins over the song.
+    let silent = LOUD_THEN_SILENT.replace("A3:1", "r:1").replace("C5:1", "r:1");
+    std::fs::write(dir.path().join("silent.lace"), silent).unwrap();
+    let (meta, both) = see("audio_rms", "audio=\"silent.lace\"", true);
+    assert_eq!(meta["soundtrack"], "document");
+    assert_eq!(both, [10; 6]);
+
+    let (meta, still) = see("stem_leed", "", true);
+    let note = meta["timeline"]["note"].as_str().unwrap();
+    assert!(note.contains("did you mean $stem_lead?") && note.contains("$stem_echo, $stem_lead"), "{note}");
+    assert_eq!(still, [10; 6]);
+}
+
+#[test]
+fn the_parts_of_a_song_are_moments_in_its_picture_also_when_it_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let score = dir.path().join("tide.lace");
+    let project = dir.path().join("tide.lvld");
+    std::fs::write(&score, LOUD_THEN_SILENT).unwrap();
+    let source = "documentsize 100x20
+shape card template=rectangle
+  fill #ff0000
+place bar shape=card at=0,0 size=10x20
+timeline duration=4bars
+  drop..drop+1beat bar size 10x20 -> 90x20 ease=linear
+";
+    let mut server = Server::start();
+    server.ok("write_video", json!({"song": score, "source": source, "save_to": project}));
+    let args = json!({"song": project, "at": [3.9, 5], "width": 100});
+    let (meta, media) = review(&mut server, "preview_video", args);
+    let parts = &meta["timeline"]["clock"]["sections"];
+    assert_eq!(*parts, json!([["calm", 0.0], ["drop", 4.0]]));
+    assert_eq!(widths(&media), [10, 90]);
+    let own = source.replace("4bars", "4bars audio=\"tide.lace\"");
+    let args = json!({"source": own, "path": dir.path().join("own.strok"), "at": []});
+    let (meta, _) = review(&mut server, "preview_video", args);
+    assert_eq!(meta["timeline"]["clock"]["sections"], *parts);
+    let error = server.error("write_video", json!({"song": score, "source": source.replace("drop", "outro"), "save_to": project, "overwrite": true}));
+    assert!(error.contains("There is calm, drop"), "{error}");
+}
+
+#[test]
+#[ignore = "requires ffmpeg and ffprobe"]
+fn an_exported_movie_moves_with_the_song_like_its_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let score = dir.path().join("tide.lace");
+    std::fs::write(&score, LOUD_THEN_SILENT).unwrap();
+    let out = dir.path().join("tide.mp4");
+    let mut server = Server::start();
+    let source = meter("stem_lead", "").replace("100x20", "200x40").replace("x20\n", "x40\n").replace("(10+80*", "(20+160*");
+    let (_, media) = review(&mut server, "preview_video", json!({"song": score, "source": source, "at": [1, 3], "width": 200}));
+    let result = server.ok_json("render_video", json!({"song": score, "source": source, "save_to": out}));
+    assert_eq!((&result["soundtrack"], &result["frames"]), (&json!("song"), &json!(80)));
+    check_streams(&out, 4.0);
+    for (at, seen) in ["1", "3"].iter().zip(widths(&media)) {
+        let png = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-ss", at, "-i"])
+            .arg(&out)
+            .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"])
+            .output()
+            .unwrap();
+        let frame = strok_render::decode_png(&png.stdout).unwrap();
+        let exported = (0..frame.width()).filter(|x| frame.get_pixel(*x, 10).0[0] > 127).count();
+        assert!(exported.abs_diff(seen) <= 2, "at {at}s: {exported} and {seen}");
+    }
+}

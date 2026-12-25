@@ -39,6 +39,9 @@ pub struct PreviewInfo {
     /// Whether the film has a room with depth. Ask for a low quality first, and
     /// for the full quality when the picture stands still.
     pub has_world: bool,
+    /// Whether the picture moves with the sound of the host's song. Prepare it
+    /// again when the song changes.
+    pub follows_song: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -190,7 +193,8 @@ impl Preview {
             has_audio: self.plan.track().path.is_some(),
             clock,
             shots,
-            note: self.plan.note().map(str::to_owned),
+            note: self.plan.note(),
+            follows_song: self.plan.track().follows_host(),
             has_world: self.plan.has_world(),
         }
     }
@@ -383,9 +387,12 @@ fn node_bounds(node: &SceneNode, boxes: &HashMap<String, Bounds>) -> Option<Boun
 mod tests {
     use super::*;
     use crate::soundtrack::Soundtrack;
-    use crate::{render_frames_dir, render_video, TempFileGuard};
+    use crate::{render_frames_dir, render_video, Heard, HostAudio, TempFileGuard, Wanted};
     use lovelace::audio::beat_map::BeatMap;
+    use lovelace::video::{analyze_mix, Mix, VideoSection};
     use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use strok_core::animate::TimeValue;
 
     const CARD: &str = "documentsize 64x32
@@ -458,6 +465,146 @@ timeline duration=2s
 
         let flat = Preview::new(CARD, None, &AnimateOptions::default()).unwrap();
         assert!(flat.room(0.0).unwrap().things.is_empty());
+    }
+
+    /// A host whose song is loud in its first second, with a kick in the other.
+    /// It counts how many times it had to listen.
+    fn host() -> (AnimateOptions, Arc<AtomicUsize>) {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&asked);
+        let listen = move |wanted: &Wanted| {
+            count.fetch_add(1, Ordering::Relaxed);
+            let rate = 8_000;
+            let samples: Vec<f32> = (0..2 * rate)
+                .map(|i| {
+                    if i < rate {
+                        (i as f32 * 0.4).sin()
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            let quiet_then_loud = (0..63).map(|i| if i < 32 { 0.0 } else { 0.5 }).collect();
+            let mix = Mix {
+                samples: &samples,
+                channels: 1,
+                sample_rate: rate as u32,
+                map: &BeatMap::new(f64::from(rate), 60.0, &[]),
+                beats_per_bar: 4.0,
+                sections: Vec::new(),
+                stems: [("kick".to_string(), quiet_then_loud)].into(),
+            };
+            Ok(Heard {
+                signals: Arc::new(analyze_mix(mix, wanted.fps)),
+                stems: vec!["kick".into(), "pad".into()],
+            })
+        };
+        let part = |name: &str, start_s, end_s| VideoSection {
+            name: name.into(),
+            start_s,
+            end_s,
+            start_beat: start_s,
+            end_beat: end_s,
+            tempo: 60.0,
+        };
+        let options = AnimateOptions {
+            fps: Some(10.0),
+            fallback_duration: Some(2.0),
+            host_clock: Some((BeatMap::new(48_000.0, 60.0, &[]), 4.0)),
+            host_sections: vec![part("calm", 0.0, 1.0), part("drop", 1.0, 2.0)],
+            host_audio: Some(HostAudio::new(listen)),
+            ..Default::default()
+        };
+        (options, asked)
+    }
+
+    fn meter(name: &str) -> String {
+        CARD.replace(
+            "at=5*$beat,2*$t size=8x8",
+            &format!("at=0,0 size=(8+40*${name})x8"),
+        )
+    }
+
+    #[test]
+    fn a_picture_without_a_soundtrack_follows_the_song_of_its_host() {
+        let (options, asked) = host();
+        let width = |preview: &Preview, t| preview.layers(t).unwrap()[0].bbox.unwrap()[2];
+        let loud = Preview::new(&meter("audio_rms"), None, &options).unwrap();
+        assert!(width(&loud, 0.5) > 40.0 && width(&loud, 1.8) < 12.0);
+        let kick = Preview::new(&meter("stem_kick"), None, &options).unwrap();
+        assert!(width(&kick, 0.5) < 9.0 && width(&kick, 1.8) > 40.0);
+        assert_eq!(asked.load(Ordering::Relaxed), 2);
+
+        // The host has the sound, so nothing here says that the document does.
+        let info = kick.info();
+        assert!(info.follows_song && !info.has_audio && info.note.is_none());
+        assert!(kick.soundtrack().is_none());
+        assert_eq!(info.duration, 2.0);
+
+        // What is exported is what was seen.
+        let dir = std::env::temp_dir().join(format!("strok-host-song-{}", std::process::id()));
+        render_frames_dir(&meter("audio_rms"), None, &options, &dir).unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|f| f.path())
+            .collect();
+        files.sort();
+        let frames: Vec<_> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(frames.len(), 20);
+        for i in [0, 5, 18] {
+            assert_eq!(
+                frames[i],
+                loud.frame(i as f64 / 10.0, 64).unwrap(),
+                "frame {i}"
+            );
+        }
+        assert_ne!(frames[5], frames[18]);
+    }
+
+    #[test]
+    fn a_host_is_not_asked_when_nobody_listens() {
+        let (options, asked) = host();
+        let quiet = Preview::new(CARD, None, &options).unwrap();
+        assert!(!quiet.info().follows_song);
+        // The parts of the song are known without any sound.
+        let timed =
+            format!("{CARD}timeline duration=2s\n  drop..2s moving at 0,0 -> 30,0 ease=linear\n");
+        let timed = Preview::new(&timed, None, &options).unwrap();
+        assert_eq!(
+            timed.layers(1.5).unwrap()[0].bbox,
+            Some([15.0, 0.0, 8.0, 8.0])
+        );
+
+        // A soundtrack of its own always wins.
+        let wav = std::env::temp_dir().join(format!("strok-own-sound-{}.wav", std::process::id()));
+        let _cleanup = TempFileGuard(wav.clone());
+        lovelace::write_wav(&wav, &vec![0.0; 16_000], 8_000, 1).unwrap();
+        let own = format!(
+            "{}timeline duration=2s audio=\"{}\"\n",
+            meter("audio_rms"),
+            wav.display()
+        );
+        let own = Preview::new(&own, None, &options).unwrap();
+        assert_eq!(own.layers(0.5).unwrap()[0].bbox.unwrap()[2], 8.0);
+        assert!(own.info().has_audio && !own.info().follows_song);
+        assert!(own.info().clock.sections.is_empty());
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_stem_that_does_not_exist_is_told_about() {
+        let (options, _) = host();
+        let note = |source: &str| Preview::new(source, None, &options).unwrap().info().note;
+        assert_eq!(note(&meter("stem_kick")), None);
+        assert_eq!(
+            note(&meter("stem_kik")).unwrap(),
+            "$stem_kik is always 0, because the song has no stem with that name \
+             (did you mean $stem_kick?). It has $stem_kick, $stem_pad."
+        );
+        let own = format!("let stem_size 4\n{}", meter("stem_size"));
+        assert_eq!(note(&own), None);
     }
 
     #[test]
@@ -605,7 +752,11 @@ timeline duration=2s
             host_clock: Some((BeatMap::new(48_000.0, 60.0, &[(3.0, 120.0)]), 3.0)),
             ..Default::default()
         };
-        let mut track = Soundtrack::load(None, 10.0, None, &options).unwrap();
+        let nothing = crate::soundtrack::Document {
+            source: "",
+            file: None,
+        };
+        let mut track = Soundtrack::load(nothing, None, 10.0, None, &options).unwrap();
         let clock = std::sync::Arc::make_mut(&mut track.timeline_clock);
         clock.sections = vec![("verse".into(), 1.0), ("chorus".into(), 3.0)];
         let time = track.shot_context(2.0, 0.5, 4.0, 10.0);

@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
-import type { VideoDocument } from "../types";
+import { createEffect, createMemo, createSignal, onCleanup, untrack, type Accessor } from "solid-js";
+import type { Session, VideoDocument } from "../types";
 
 export interface PreviewInfo {
   width: number;
@@ -11,6 +11,8 @@ export interface PreviewInfo {
   has_audio: boolean;
   /** The film has a room with depth, which takes a while to light. */
   has_world?: boolean;
+  /** The picture moves with the sound of the song, and changes when it does. */
+  follows_song?: boolean;
   clock?: { bpm: number; beats_per_bar: number; changes: [number, number][]; sections?: [string, number][] };
 }
 
@@ -49,6 +51,7 @@ const RESTING = [0.03, 0.2, 1];
  * worth of frames when the renderer is slower than the audio callback. */
 export function createVideoPreview(
   drawing: Accessor<Drawing>,
+  song: Accessor<Session>,
   time: Accessor<number>,
   playing: Accessor<boolean>,
   width: Accessor<number>,
@@ -69,9 +72,18 @@ export function createVideoPreview(
     // Closing the application can tear down IPC before the view unmounts.
   });
 
+  // A new note changes nothing for a picture that does not listen.
+  const heard = createMemo(() => ready()?.info.follows_song ? song() : undefined);
+  let sent: { input: Drawing; again: number; session: Session } | undefined;
+
   createEffect(() => {
     const input = drawing();
-    revision();
+    const again = revision();
+    const listened = heard();
+    const session = listened ?? untrack(song);
+    // This also runs when it turns out that the picture listens, or stops to.
+    if (sent?.input === input && sent.again === again && (!listened || listened === sent.session)) return;
+    sent = { input, again, session };
     if (!isTauri()) {
       setError("Open the desktop app for live Strøk rendering and movie export.");
       return;
@@ -84,7 +96,7 @@ export function createVideoPreview(
     pending = undefined;
     const timer = setTimeout(async () => {
       try {
-        const next = await invoke<Prepared>("video_prepare", { drawing: input });
+        const next = await invoke<Prepared>("video_prepare", { drawing: input, session });
         if (edit === generation) setReady(next);
         else release(next.id);
       } catch (e) {

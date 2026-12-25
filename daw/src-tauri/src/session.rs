@@ -1571,6 +1571,13 @@ impl Session {
         self.emit(false, false)
     }
 
+    /// The identifiers of the tracks and groups in [`Self::to_song_text`],
+    /// by track id.
+    pub(crate) fn song_text_idents(&self) -> Vec<(u32, String)> {
+        let ids = Idents::readable(self, self);
+        self.tracks.iter().map(|t| (t.id, ids.group(t.id).map_or_else(|| ids.track(t.id), str::to_string))).collect()
+    }
+
     /// The song as text for people and agents to read and edit. Tracks,
     /// synths and patterns are named after the names a person gave them
     /// (`track lead_vocal "Lead Vocal"`). It plays the same as [`Self::to_lace`],

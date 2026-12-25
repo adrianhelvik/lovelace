@@ -100,7 +100,7 @@ export default function VideoWorkspace(props: Props) {
     seekSong: (time) => props.seek(map().beatAt(time)), stopSong: () => props.stop(),
     soundtrack: (): number | undefined => info().has_audio ? preview.ready()?.id : undefined, warn,
   });
-  const preview = createVideoPreview(() => drawing(), clock.time, clock.playing, width);
+  const preview = createVideoPreview(() => drawing(), () => props.session, clock.time, clock.playing, width);
   const beatsPerBar = () => info().clock?.beats_per_bar ?? props.timing.time_signature[0];
   const secondsAt = createMemo(() => {
     const timing = info().clock;

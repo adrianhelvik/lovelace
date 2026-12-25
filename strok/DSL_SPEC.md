@@ -1341,6 +1341,13 @@ sequence fps=30 audio="./audio/score.lace"
     `$audio_mid`, `$audio_high`, `$audio_onset`
   - Isolated Lovelace stems (`0..1`): per-track `$stem_<track_name>`, cross-section group `$stem_<group_name>`, and post-FX mixing bus `$stem_<bus_name>`
 
+A picture that is shown with a song in Lovelace needs no `audio=`. The signals, the
+stems and the names of the sections then come from the mix of that song, and the
+picture changes when the song does. The stems have the names that the tracks have in
+the text of the song: a track called "Lead Vocal" is `$stem_lead_vocal`. An `audio=`
+of its own always wins. A stem that does not exist is 0, and the preview says which
+ones there are.
+
 ### 6. Shaders: pictures computed per pixel
 
 When a gradient is too plain, a `shader` computes the color of every pixel. It

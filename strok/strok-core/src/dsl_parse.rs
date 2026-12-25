@@ -3232,6 +3232,29 @@ pub fn parse_timeline_header(source: &str) -> Result<Option<TimelineHeader>> {
         .transpose()
 }
 
+/// The names that follow a song and are used in `source`, such as
+/// `audio_rms` and `stem_kick`. Comments do not count, and neither does a name
+/// that the source gives a value of its own.
+pub fn sound_names(source: &str) -> std::collections::BTreeSet<String> {
+    let mut used = std::collections::BTreeSet::new();
+    let mut own = std::collections::BTreeSet::new();
+    for line in source.lines() {
+        let line = &line[..find_comment_start(line).unwrap_or(line.len())];
+        let mut words = line.split_whitespace();
+        if let (Some("let" | "repeat"), Some(name)) = (words.next(), words.next()) {
+            own.insert(name.to_string());
+        }
+        for after in line.split('$').skip(1) {
+            let end = after.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            let name = &after[..end.unwrap_or(after.len())];
+            if name.starts_with("audio_") || name.starts_with("stem_") {
+                used.insert(name.to_string());
+            }
+        }
+    }
+    &used - &own
+}
+
 /// Whether the source contains a top-level sequence declaration.
 pub fn declares_sequence(source: &str) -> bool {
     find_top_level(&tokenize_lines(source), "sequence").is_some()

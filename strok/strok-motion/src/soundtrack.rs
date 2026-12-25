@@ -1,6 +1,7 @@
 //! One clock for the score, preview selections, shot timing and expressions.
 //! The musical clock is continuous across cuts. Each shot keeps its local $t.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,13 +13,65 @@ use lovelace::video::{VideoAudioBundle, VideoSection};
 use strok_core::animate::{
     AudioFrameSignals, TempoPoint, TimeContext, TimeValue, TimelineClock, Transition,
 };
+use strok_core::diagnostics::suggest;
 use strok_core::dsl_parse::{parse_timeline_header, TimelineHeader};
 
-use super::{load_audio_bundle, AnimateOptions};
+use super::{load_audio_bundle, watch, AnimateOptions};
+
+/// What a picture wants to know about the song that a host shows it with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wanted {
+    pub fps: f64,
+    /// The stems it follows, by the name after `$stem_`. The song may not have
+    /// all of them.
+    pub stems: BTreeSet<String>,
+}
+
+/// What a host heard in its song.
+#[derive(Debug, Clone)]
+pub struct Heard {
+    pub signals: Arc<VideoAudioBundle>,
+    /// Every stem that a picture could follow.
+    pub stems: Vec<String>,
+}
+
+type Listen = dyn Fn(&Wanted) -> Result<Heard, String> + Send + Sync;
+
+/// A host's way to listen to its song. It is only asked when a picture without
+/// a soundtrack of its own uses `$audio_…` or `$stem_…`, since a song takes far
+/// longer to render than a picture.
+#[derive(Clone)]
+pub struct HostAudio(Arc<Listen>);
+
+impl HostAudio {
+    pub fn new(listen: impl Fn(&Wanted) -> Result<Heard, String> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(listen))
+    }
+}
+
+impl std::fmt::Debug for HostAudio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostAudio")
+    }
+}
+
+/// The document that a soundtrack is for.
+#[derive(Clone, Copy)]
+pub(super) struct Document<'a> {
+    pub source: &'a str,
+    pub file: Option<&'a Path>,
+}
 
 pub(super) struct Soundtrack {
+    /// The document's own soundtrack.
     pub path: Option<PathBuf>,
     pub bundle: Option<Arc<VideoAudioBundle>>,
+    /// The signals of the host's song. They move the picture, and the host
+    /// takes care of the sound.
+    heard: Option<Arc<VideoAudioBundle>>,
+    sections: Vec<VideoSection>,
+    /// What is wrong with the names of stems in the document.
+    pub note: Option<String>,
     map: BeatMap,
     beats_per_bar: f64,
     pub timeline_clock: Arc<TimelineClock>,
@@ -26,6 +79,7 @@ pub(super) struct Soundtrack {
 
 impl Soundtrack {
     pub fn load(
+        document: Document<'_>,
         path: Option<PathBuf>,
         fps: f64,
         bpm: Option<f64>,
@@ -38,6 +92,35 @@ impl Soundtrack {
                 None => load_audio_bundle(file, fps, bpm)?,
             },
             None => None,
+        };
+        let host = opts.host_audio.as_ref().filter(|_| path.is_none());
+        let used = match bundle.is_some() || host.is_some() {
+            true => watch::sound_names(document.source, document.file),
+            false => BTreeSet::new(),
+        };
+        let stems: BTreeSet<String> = used
+            .iter()
+            .filter_map(|name| name.strip_prefix("stem_").map(str::to_owned))
+            .collect();
+        let mut note = None;
+        if let Some(first) = bundle.as_ref().and_then(|b| b.frames.first()) {
+            note = missing_stems(&stems, first.stems.keys().map(String::as_str).collect());
+        }
+        let mut heard = None;
+        if let Some(HostAudio(listen)) = host.filter(|_| !used.is_empty()) {
+            let wanted = Wanted { fps, stems };
+            let found =
+                listen(&wanted).map_err(|e| anyhow!("could not listen to the song: {e}"))?;
+            note = missing_stems(
+                &wanted.stems,
+                found.stems.iter().map(String::as_str).collect(),
+            );
+            heard = Some(found.signals);
+        }
+        let sections = match &bundle {
+            Some(bundle) => bundle.sections.clone(),
+            None if path.is_none() => opts.host_sections.clone(),
+            None => Vec::new(),
         };
         let (map, beats_per_bar) = if let Some(audio) = &bundle {
             (audio.beat_map(), audio.beats_per_bar)
@@ -65,13 +148,14 @@ impl Soundtrack {
             },
             None => clock_from_map(&map, beats_per_bar),
         };
-        if let Some(bundle) = &bundle {
-            let sections = bundle.sections.iter();
-            timeline_clock.sections = sections.map(|s| (s.name.clone(), s.start_s)).collect();
-        }
+        let starts = sections.iter().map(|s| (s.name.clone(), s.start_s));
+        timeline_clock.sections = starts.collect();
         Ok(Self {
             path,
             bundle,
+            heard,
+            sections,
+            note,
             map,
             beats_per_bar,
             timeline_clock: Arc::new(timeline_clock),
@@ -80,17 +164,18 @@ impl Soundtrack {
 
     pub fn for_timeline(
         header: Option<&TimelineHeader>,
-        file: Option<&Path>,
+        document: Document<'_>,
         fps: f64,
         opts: &AnimateOptions,
     ) -> Result<Self> {
-        let base_dir = file
+        let base_dir = document
+            .file
             .and_then(Path::parent)
             .unwrap_or_else(|| Path::new("."));
         let audio = header
             .and_then(|h| h.audio.as_ref())
             .map(|rel| base_dir.join(rel));
-        Self::load(audio, fps, header.and_then(|h| h.bpm), opts)
+        Self::load(document, audio, fps, header.and_then(|h| h.bpm), opts)
     }
 
     pub fn score_clock(&self) -> TimelineClock {
@@ -125,7 +210,12 @@ impl Soundtrack {
     }
 
     pub fn sections(&self) -> &[VideoSection] {
-        self.bundle.as_ref().map_or(&[], |b| &b.sections)
+        &self.sections
+    }
+
+    /// Whether the picture changes when the host's song sounds different.
+    pub fn follows_host(&self) -> bool {
+        self.heard.is_some()
     }
 
     pub fn seconds(&self, position: Position) -> f64 {
@@ -186,7 +276,8 @@ impl Soundtrack {
             beat_phase: beat.rem_euclid(1.0),
             ..Default::default()
         };
-        if let Some(f) = self.bundle.as_ref().and_then(|b| b.sample_at(t)) {
+        let heard = self.bundle.as_ref().or(self.heard.as_ref());
+        if let Some(f) = heard.and_then(|b| b.sample_at(t)) {
             signals.rms = f.rms;
             signals.peak = f.peak;
             signals.bass = f.bass;
@@ -207,6 +298,30 @@ impl Soundtrack {
     }
 }
 
+/// Tell which stems do not exist, and which ones do.
+fn missing_stems(used: &BTreeSet<String>, known: Vec<&str>) -> Option<String> {
+    let missing: Vec<&String> = used
+        .iter()
+        .filter(|name| !known.contains(&name.as_str()))
+        .collect();
+    let first = missing.first()?;
+    let list = |names: &mut dyn Iterator<Item = &str>| {
+        let names: Vec<String> = names.map(|name| format!("$stem_{name}")).collect();
+        names.join(", ")
+    };
+    let verb = if missing.len() == 1 { "is" } else { "are" };
+    let names = list(&mut missing.iter().map(|s| s.as_str()));
+    let mut note = format!("{names} {verb} always 0, because the song has no stem with that name");
+    if let Some(guess) = suggest(first, &known) {
+        note += &format!(" (did you mean $stem_{guess}?)");
+    }
+    note += &match known.is_empty() {
+        true => ". It has no stems at all.".to_owned(),
+        false => format!(". It has {}.", list(&mut known.iter().copied())),
+    };
+    Some(note)
+}
+
 fn clock_from_map(map: &BeatMap, beats_per_bar: f64) -> TimelineClock {
     TimelineClock {
         beats_per_bar,
@@ -222,6 +337,17 @@ fn clock_from_map(map: &BeatMap, beats_per_bar: f64) -> TimelineClock {
     }
 }
 
+/// The beginning of a host's song, with its clock and the names of its parts.
+/// A document that is shown with the song can use them.
+pub fn host_time(opts: &AnimateOptions) -> Result<TimeContext> {
+    let document = Document {
+        source: "",
+        file: None,
+    };
+    let track = Soundtrack::load(document, None, 30.0, None, opts)?;
+    Ok(track.timeline_context(0.0, 0.0, 30.0))
+}
+
 /// Resolve a standalone frame using the same clock as an animation export.
 pub fn frame_time(source: &str, file: Option<&Path>, position: Position) -> Result<TimeContext> {
     let header = parse_timeline_header(source)?;
@@ -229,7 +355,9 @@ pub fn frame_time(source: &str, file: Option<&Path>, position: Position) -> Resu
         .as_ref()
         .and_then(|header| header.fps)
         .unwrap_or(30.0);
-    let track = Soundtrack::for_timeline(header.as_ref(), file, fps, &AnimateOptions::default())?;
+    let document = Document { source, file };
+    let opts = AnimateOptions::default();
+    let track = Soundtrack::for_timeline(header.as_ref(), document, fps, &opts)?;
     let t = track.seconds(position);
     let duration = track.timeline_duration(header.as_ref()).unwrap_or(0.0);
     Ok(track.timeline_context(t, duration, fps))

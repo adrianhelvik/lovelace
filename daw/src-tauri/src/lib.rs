@@ -33,6 +33,7 @@ mod recording;
 mod recovery;
 mod resample;
 mod session;
+mod song_signals;
 mod song_text;
 mod sound_search;
 mod tempo_map;

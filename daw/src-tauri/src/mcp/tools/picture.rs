@@ -5,12 +5,14 @@ use std::io::Write;
 use std::path::Path;
 
 use serde_json::{json, Value};
-use strok_core::{animate, resolve, scene::Scene};
+use strok_core::{animate::{self, TimeContext}, dsl_parse, resolve, scene::Scene};
 
 use super::{
     compact, schema, song, Args, LoadedSong, Output, OPEN, OVERWRITE, PROJECT, PROJECT_SONG,
 };
 use crate::project_document::{ProjectDocument, VideoDocument};
+use crate::session::Session;
+use crate::video::{song_options, Sound};
 
 pub(super) fn definitions() -> Vec<Value> {
     let file = json!({"type": "string", "description": "Path to an existing .strok document."});
@@ -175,11 +177,11 @@ pub(super) fn read(args: &Args) -> Result<Output, String> {
     .into())
 }
 
-fn scene(source: &str, path: &Path, scheme: Option<&str>) -> Result<Scene, String> {
+fn scene(source: &str, path: &Path, scheme: Option<&str>, time: &TimeContext) -> Result<Scene, String> {
     if source.trim().is_empty() {
         return Err(format!("{} has no Strøk source.", path.display()));
     }
-    let parsed = animate::evaluate_source_at(source, Some(path), Default::default(), scheme)
+    let parsed = animate::evaluate_source_at(source, Some(path), time.clone(), scheme)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let size = &parsed.document_size;
     if !size.w.is_finite() || !size.h.is_finite() || size.w <= 0.0 || size.h <= 0.0 {
@@ -194,23 +196,30 @@ fn scene(source: &str, path: &Path, scheme: Option<&str>) -> Result<Scene, Strin
 
 /// Check the drawing and its dependencies without synthesizing a soundtrack
 /// or rasterizing a frame. Preview resolves the exact score and cut timing.
-fn validate(video: &VideoDocument, destination: &str) -> Result<(), String> {
+/// A picture without a soundtrack can use the sections of the song.
+fn validate(video: &VideoDocument, destination: &str, song: Option<&Session>) -> Result<(), String> {
     let path = Path::new(video.path.as_deref().unwrap_or(destination));
     let base = path.parent().unwrap_or(Path::new("."));
-    let root = scene(&video.source, path, None)?;
+    let own = dsl_parse::parse_timeline_header(&video.source).ok().flatten().is_some_and(|t| t.audio.is_some());
+    let time = match song.filter(|_| !own) {
+        Some(song) => strok_motion::host_time(&song_options(song, &Sound::default())).map_err(|e| format!("{e:#}"))?,
+        None => TimeContext::default(),
+    };
+    let has_sections = song.is_some_and(|song| !song.sections.is_empty());
+    let root = scene(&video.source, path, None, &time)?;
     let audio = if let Some(sequence) = root.sequence {
         for shot in sequence.shots {
             let path = base.join(&shot.path);
-            let child = scene(&read_source(&path)?, &path, shot.scheme.as_deref())?;
+            let child = scene(&read_source(&path)?, &path, shot.scheme.as_deref(), &TimeContext::default())?;
             if shot.section.is_none() && shot.duration.is_none() && child.timeline.is_none() {
                 return Err(format!(
                     "Shot {} needs a duration, a section or its own timeline.",
                     shot.path
                 ));
             }
-            if shot.section.is_some() && sequence.audio.is_none() {
+            if shot.section.is_some() && sequence.audio.is_none() && !has_sections {
                 return Err(format!(
-                    "Shot {} selects a section. Attach a .lace soundtrack to the sequence.",
+                    "Shot {} selects a section. Attach a .lace soundtrack to the sequence, or save it with a song that has sections.",
                     shot.path
                 ));
             }
@@ -247,7 +256,7 @@ pub(super) fn write(args: &Args) -> Result<Output, String> {
         }
         args.text("source")?;
         let video = drawing(args, None)?;
-        validate(&video, to)?;
+        validate(&video, to, None)?;
         save_source(to, &video.source, overwrite)
             .map_err(|e| format!("Could not save {to}: {e}"))?;
         return Ok(compact(&json!({"saved": to})).into());
@@ -258,7 +267,7 @@ pub(super) fn write(args: &Args) -> Result<Output, String> {
     }
     let loaded = load(args)?;
     let video = document(args, Some(&loaded), Some(to))?;
-    validate(&video, to)?;
+    validate(&video, to, Some(&loaded.session))?;
     let (mut project, id) = loaded.project.unwrap_or_else(|| {
         let project = ProjectDocument::from(loaded.session);
         let id = project.songs[0].id;

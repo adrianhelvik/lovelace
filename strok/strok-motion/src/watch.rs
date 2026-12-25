@@ -2,7 +2,7 @@
 //! good preview on disk. The soundtrack stays in memory across drawing edits.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{bail, Context, Result};
 use lovelace::lexer::{Lexer, TokenKind};
 use lovelace::video::VideoAudioBundle;
-use strok_core::{dsl_parse, stdlib};
+use strok_core::{dsl_parse, scene::Scene, stdlib};
 
 use super::{
     load_audio_bundle, load_score, render_filmstrip_png, render_video, AnimateOptions,
@@ -112,46 +112,82 @@ impl AudioCache {
     }
 }
 
+/// A file that could be read.
+struct Found<'a> {
+    text: &'a str,
+    scene: &'a Scene,
+}
+
+/// Go through a document with its shots and everything they import. `draft` is
+/// the text of the document when it has not been saved. A file that cannot be
+/// read has no text.
+fn walk(root: &Path, draft: Option<&str>, visit: &mut dyn FnMut(&Path, Option<Found<'_>>)) {
+    let mut seen = HashSet::new();
+    let mut pending = vec![(root.to_owned(), draft.map(str::to_owned))];
+    while let Some((path, draft)) = pending.pop() {
+        let known = path.canonicalize().ok();
+        let first = match &known {
+            Some(path) => seen.insert(path.clone()),
+            None => draft.is_some(),
+        };
+        let text = draft.or_else(|| fs::read_to_string(&path).ok());
+        let Some(text) = text.filter(|_| first) else {
+            visit(&path, None);
+            continue;
+        };
+        let (scene, _) = dsl_parse::parse_file_recover(&text);
+        let found = Found {
+            text: &text,
+            scene: &scene,
+        };
+        visit(&path, Some(found));
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let mut open = |file: &str| pending.push((dir.join(file), None));
+        for import in &scene.imports {
+            if stdlib::strip_std_prefix(&import.path).is_none() {
+                open(&import.path);
+            }
+        }
+        if path == root {
+            let shots = scene.sequence.iter().flat_map(|s| &s.shots);
+            shots.for_each(|shot| open(&shot.path));
+        }
+    }
+}
+
 /// Discover dependencies only when something changed. Keep missing paths
 /// in the snapshot so creating a missing shot or import can repair a preview.
 fn inputs(root: &Path, audio_override: Option<&Path>) -> BTreeMap<PathBuf, Stamp> {
     let mut files = BTreeMap::new();
-    let mut seen = HashSet::new();
-    let mut pending = vec![root.to_owned()];
-    while let Some(path) = pending.pop() {
-        files.insert(path.clone(), stamp(&path));
-        let Ok(canonical) = path.canonicalize() else {
-            continue;
+    walk(root, None, &mut |path, found| {
+        files.insert(path.to_owned(), stamp(path));
+        let Some(Found { scene, .. }) = found.filter(|_| path == root) else {
+            return;
         };
-        if !seen.insert(canonical) {
-            continue;
-        }
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
+        let audio = match (&scene.sequence, &scene.timeline) {
+            (Some(sequence), _) => sequence.audio.as_ref(),
+            (None, timeline) => timeline.as_ref().and_then(|tl| tl.audio.as_ref()),
         };
-        let (scene, _) = dsl_parse::parse_file_recover(&text);
         let dir = path.parent().unwrap_or(Path::new("."));
-        for import in scene.imports {
-            if stdlib::strip_std_prefix(&import.path).is_none() {
-                pending.push(dir.join(import.path));
-            }
+        let file = audio_override.map(Path::to_path_buf);
+        if let Some(file) = file.or_else(|| audio.map(|p| dir.join(p))) {
+            files.insert(file.clone(), stamp(&file));
         }
-        if path == root {
-            let audio = if let Some(sequence) = scene.sequence {
-                pending.extend(sequence.shots.into_iter().map(|shot| dir.join(shot.path)));
-                sequence.audio
-            } else {
-                scene.timeline.and_then(|tl| tl.audio)
-            };
-            if let Some(file) = audio_override
-                .map(Path::to_path_buf)
-                .or_else(|| audio.map(|p| dir.join(p)))
-            {
-                files.insert(file.clone(), stamp(&file));
-            }
-        }
-    }
+    });
     files
+}
+
+/// The signals of a song that a document uses, in any of its files. See
+/// [`dsl_parse::sound_names`].
+pub(super) fn sound_names(source: &str, file: Option<&Path>) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let root = file.unwrap_or(Path::new("untitled.strok"));
+    walk(root, Some(source), &mut |_, found| {
+        if let Some(found) = found {
+            names.extend(dsl_parse::sound_names(found.text));
+        }
+    });
+    names
 }
 
 pub fn watch_animation(
@@ -236,6 +272,41 @@ mod tests {
             "from \"std/osc\" import { saw }\nfrom \"./synth\" import { bell }"
         ));
         assert!(!self_contained(r#"sample voice = file("voice.wav")"#));
+    }
+
+    #[test]
+    fn sound_is_found_in_the_draft_its_shots_and_their_imports() {
+        let dir = std::env::temp_dir().join(format!("strok-sound-names-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let film = dir.join("film.strok");
+        let names = |source: &str, file| Vec::from_iter(sound_names(source, file));
+        let lines = "documentsize 32x32
+let stem_own 4
+# $audio_peak was too much
+shape dot template=ellipse
+place a shape=dot at=$stem_own,0 size=(8+8*$stem_kick)x8
+";
+        assert_eq!(names(lines, None), ["stem_kick"]);
+
+        // The saved film is another version than the draft.
+        fs::write(
+            &film,
+            "documentsize 32x32\nplace a shape=dot at=$audio_mid,0\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("shot.strok"),
+            "documentsize 32x32\nuse \"art.strok\"\nuse \"shot.strok\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("art.strok"),
+            "shape dot template=ellipse\n  opacity $audio_rms\n",
+        )
+        .unwrap();
+        let draft = "documentsize 32x32\nsequence fps=8\n  shot \"shot.strok\" duration=1s\n  shot \"gone.strok\" duration=1s\n";
+        assert_eq!(names(draft, Some(&film)), ["audio_rms"]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

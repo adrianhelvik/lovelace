@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createSignal } from "solid-js";
 import App from "./App";
+import type { Session } from "./types";
 import { moveLayer } from "./video/Stage";
+import VideoWorkspace from "./video/VideoWorkspace";
 import { parseVideoSource } from "./video/model";
+import type { SongTiming } from "./tempoMap";
 
 const tauri = await vi.hoisted(async () => (await import("./testing/fakeTauri")).createFakeTauri());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke, isTauri: () => true }));
@@ -93,6 +97,42 @@ it("imports relative to the original drawing, steps the song clock and keeps a v
   expect(button("Export MP4").hasAttribute("disabled")).toBe(true);
   fireEvent.input(source(), { target: { value: title } });
   await waitFor(() => expect(button("Export MP4").hasAttribute("disabled")).toBe(false));
+});
+
+it("prepares a picture again when the song it follows changes, and leaves the others alone", async () => {
+  const prepared = () => tauri.calls("video_prepare").map(([, args]) => args as { drawing: { source: string }; session: Session });
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 200));
+  tauri.respond("video_prepare", ({ drawing }: { drawing: { source: string } }) => ({
+    id: prepared().length,
+    info: { width: 1280, height: 720, duration: 12, fps: 30, shots: [], has_audio: false, follows_song: drawing.source.includes("$audio_rms") },
+  }));
+  const timing: SongTiming = { bpm: 120, time_signature: [4, 4], tempo_changes: [] };
+  const song = (title: string) => ({ ...timing, tracks: [], title }) as unknown as Session;
+  const [session, change] = createSignal(song("One"));
+  const [video, draw] = createSignal({ source: title });
+  render(() => (
+    <VideoWorkspace video={video()} session={session()} timing={timing} beat={0} playing={false} projectPath={null}
+      seek={() => {}} stop={() => {}} change={() => {}} notify={() => {}} close={() => {}} />
+  ));
+  await screen.findByAltText("Strøk preview");
+  expect(prepared().map((p) => p.session.title)).toEqual(["One"]);
+  change(song("Two"));
+  await settled();
+  expect(prepared()).toHaveLength(1);
+
+  draw({ source: title.replace("96x96", "(96*$audio_rms)x96") });
+  await waitFor(() => expect(prepared().map((p) => p.session.title)).toEqual(["One", "Two"]));
+  await settled();
+  expect(prepared()).toHaveLength(2);
+  change(song("Three"));
+  await waitFor(() => expect(prepared().map((p) => p.session.title)).toEqual(["One", "Two", "Three"]));
+
+  draw({ source: title });
+  await waitFor(() => expect(prepared()).toHaveLength(4));
+  await settled();
+  change(song("Four"));
+  await settled();
+  expect(prepared()).toHaveLength(4);
 });
 
 it("moves an animated object and its entire path together without changing timing or easing", () => {

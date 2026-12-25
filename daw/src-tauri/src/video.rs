@@ -12,6 +12,17 @@ use strok_motion::{AnimateOptions, AudioCache, Layer, Preview, PreviewInfo, Vide
 use tauri::{async_runtime::spawn_blocking, ipc::Response, State};
 
 use crate::session::Session;
+use crate::song_signals::{self, SongSignals};
+
+/// What is kept from one preview to the next, so that an edit of the picture
+/// does not render its music again.
+#[derive(Default)]
+pub(crate) struct Sound {
+    /// The soundtrack that a picture brings along.
+    track: AudioCache,
+    /// The song that a picture is shown with.
+    song: SongSignals,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,10 +36,12 @@ pub struct Drawing {
 }
 
 impl Drawing {
-    fn options(&self) -> AnimateOptions {
+    fn options(&self, session: Option<&Session>, sound: &Sound) -> AnimateOptions {
         let map = BeatMap::new(44_100.0, self.bpm, &self.changes);
         AnimateOptions {
             host_clock: Some((map, self.beats_per_bar)),
+            host_sections: session.map(song_signals::sections).unwrap_or_default(),
+            host_audio: session.and_then(|session| sound.song.of(session)),
             fallback_duration: Some(self.duration),
             ..Default::default()
         }
@@ -36,14 +49,9 @@ impl Drawing {
 }
 
 /// Use the same bar grid and fallback duration as VideoWorkspace.
-pub(crate) fn song_options(session: &Session) -> AnimateOptions {
+pub(crate) fn song_options(session: &Session, sound: &Sound) -> AnimateOptions {
     let beats_per_bar = f64::from(session.time_signature.0);
-    let changes: Vec<_> = session
-        .tempo_changes
-        .iter()
-        .map(|c| (c.bar.round().max(0.) * beats_per_bar, c.bpm))
-        .collect();
-    let map = BeatMap::new(44_100., session.bpm, &changes);
+    let map = song_signals::beat_map(session);
     let bars = session
         .tracks
         .iter()
@@ -53,6 +61,8 @@ pub(crate) fn song_options(session: &Session) -> AnimateOptions {
     AnimateOptions {
         fallback_duration: Some(map.seconds_at(bars * beats_per_bar)),
         host_clock: Some((map, beats_per_bar)),
+        host_sections: song_signals::sections(session),
+        host_audio: sound.song.of(session),
         ..Default::default()
     }
 }
@@ -61,11 +71,11 @@ pub(crate) fn prepare_preview(
     source: &str,
     path: Option<&Path>,
     mut options: AnimateOptions,
-    cache: &mut AudioCache,
+    sound: &mut Sound,
 ) -> Result<Preview, String> {
-    options.audio_cache = Some(std::mem::take(cache));
+    options.audio_cache = Some(std::mem::take(&mut sound.track));
     let result = Preview::new(source, path, &options);
-    *cache = options.audio_cache.take().unwrap_or_default();
+    sound.track = options.audio_cache.take().unwrap_or_default();
     result.map_err(|e| format!("{e:#}"))
 }
 
@@ -84,7 +94,7 @@ pub struct Ready {
 struct Studio {
     latest: AtomicU64,
     current: Mutex<Option<Arc<Prepared>>>,
-    audio: Mutex<AudioCache>,
+    sound: Mutex<Sound>,
 }
 
 #[derive(Default)]
@@ -105,28 +115,24 @@ impl Studio {
 
     fn release(&self, id: u64) -> Result<(), String> {
         // The next song might have been opened before the old view closed.
-        let mut cache = self.audio.lock().map_err(|e| e.to_string())?;
+        let mut sound = self.sound.lock().map_err(|e| e.to_string())?;
         let mut current = self.current.lock().map_err(|e| e.to_string())?;
         if current.as_ref().is_some_and(|plan| plan.id == id) {
             *current = None;
-            *cache = AudioCache::default();
+            *sound = Sound::default();
         }
         Ok(())
     }
 
-    fn prepare(&self, id: u64, drawing: Drawing) -> Result<Ready, String> {
+    fn prepare(&self, id: u64, drawing: Drawing, session: Option<&Session>) -> Result<Ready, String> {
         // Serialise expensive score loads. Check the generation on both sides
         // of the work so a queue of keystrokes can't build obsolete plans.
-        let mut cache = self.audio.lock().map_err(|e| e.to_string())?;
+        let mut sound = self.sound.lock().map_err(|e| e.to_string())?;
         if self.latest.load(Ordering::Acquire) != id {
             return Err(SUPERSEDED.into());
         }
-        let preview = prepare_preview(
-            &drawing.source,
-            drawing.path.as_deref(),
-            drawing.options(),
-            &mut cache,
-        )?;
+        let options = drawing.options(session, &sound);
+        let preview = prepare_preview(&drawing.source, drawing.path.as_deref(), options, &mut sound)?;
         let info = preview.info();
         let mut current = self.current.lock().map_err(|e| e.to_string())?;
         if self.latest.load(Ordering::Acquire) != id {
@@ -147,10 +153,11 @@ async fn offline<T: Send + 'static>(
 pub async fn video_prepare(
     state: State<'_, VideoState>,
     drawing: Drawing,
+    session: Option<Session>,
 ) -> Result<Ready, String> {
     let studio = Arc::clone(&state.0);
     let id = studio.latest.fetch_add(1, Ordering::AcqRel) + 1;
-    offline(move || studio.prepare(id, drawing)).await
+    offline(move || studio.prepare(id, drawing, session.as_ref())).await
 }
 
 #[tauri::command]
@@ -350,7 +357,7 @@ mod tests {
     fn new_edits_replace_only_the_matching_generation() {
         let studio = Studio::default();
         let source = include_str!("../../src/video/afterlight.strok");
-        let info = studio.prepare(0, drawing(source)).unwrap().info;
+        let info = studio.prepare(0, drawing(source), None).unwrap().info;
         assert_eq!((info.width, info.height, info.duration), (1280., 720., 12.));
         let plan = studio.get(0).unwrap();
         let image = plan.preview.frame(0., 320).unwrap();
@@ -363,15 +370,70 @@ mod tests {
             .iter()
             .any(|layer| layer.name == "boat" && layer.bbox.is_some()));
         studio.latest.store(1, Ordering::Release);
-        assert!(studio.prepare(1, drawing("bad drawing")).is_err());
-        assert!(studio.prepare(0, drawing(source)).is_err());
+        assert!(studio.prepare(1, drawing("bad drawing"), None).is_err());
+        assert!(studio.prepare(0, drawing(source), None).is_err());
         assert!(studio.get(0).is_ok());
-        studio.prepare(1, drawing("documentsize 128x72")).unwrap();
+        studio.prepare(1, drawing("documentsize 128x72"), None).unwrap();
         assert!(studio.get(0).is_err());
         studio.release(0).unwrap();
         assert_eq!(studio.get(1).unwrap().preview.info().duration, 8.);
         studio.release(1).unwrap();
         assert!(studio.get(1).is_err());
+    }
+
+    /// A bar that follows the sound, shown with the demo song.
+    fn meter(name: &str) -> Drawing {
+        let song = crate::demo_project_session();
+        let source = format!(
+            "documentsize 100x20\nshape card template=rectangle\n  fill #ff0000\n\
+             place bar shape=card at=0,0 size=(10+80*${name})x20\n"
+        );
+        Drawing {
+            bpm: song.bpm,
+            beats_per_bar: f64::from(song.time_signature.0),
+            changes: Vec::new(),
+            ..drawing(&source)
+        }
+    }
+
+    #[test]
+    fn the_app_and_an_agent_see_the_same_picture_of_a_song() {
+        let song = crate::demo_project_session();
+        assert!(song.tempo_changes.is_empty());
+        let studio = Studio::default();
+        let ready = studio.prepare(0, meter("audio_rms"), Some(&song)).unwrap();
+        assert!(ready.info.follows_song && !ready.info.has_audio);
+        let app = studio.get(0).unwrap();
+
+        let mut sound = Sound::default();
+        let options = song_options(&song, &sound);
+        let agent = prepare_preview(&meter("audio_rms").source, None, options, &mut sound).unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for t in [0.0, 0.4, 1.1, 2.3] {
+            let frame = app.preview.frame(t, 100).unwrap();
+            assert_eq!(frame, agent.frame(t, 100).unwrap(), "at {t}s");
+            seen.insert(frame);
+        }
+        assert!(seen.len() > 1, "the picture stands still");
+    }
+
+    #[test]
+    fn the_mix_is_only_rendered_for_a_picture_that_listens() {
+        let mut song = crate::demo_project_session();
+        let studio = Studio::default();
+        let renders = || studio.sound.lock().unwrap().song.renders();
+        let still = drawing("documentsize 100x20\n# $audio_rms\n");
+        assert!(!studio.prepare(0, still, Some(&song)).unwrap().info.follows_song);
+        assert_eq!(renders(), 0);
+
+        studio.prepare(0, meter("audio_rms"), Some(&song)).unwrap();
+        let mut edited = meter("audio_rms");
+        edited.source.push_str("place second shape=card at=0,0 size=5x5\n");
+        studio.prepare(0, edited, Some(&song)).unwrap();
+        assert_eq!(renders(), 1);
+        song.tracks[0].volume *= 0.5;
+        studio.prepare(0, meter("audio_rms"), Some(&song)).unwrap();
+        assert_eq!(renders(), 2);
     }
 
     #[test]
@@ -382,7 +444,7 @@ mod tests {
         let mut film = drawing(&std::fs::read_to_string(&path).unwrap());
         film.path = Some(path);
         let studio = Studio::default();
-        let info = studio.prepare(0, film).unwrap().info;
+        let info = studio.prepare(0, film, None).unwrap().info;
         assert_eq!(info.shots.len(), 9);
         assert_eq!(info.shots[1].start, 10.0);
         let plan = studio.get(0).unwrap();
@@ -404,6 +466,7 @@ mod tests {
             .prepare(
                 0,
                 drawing("documentsize 128x72\ntimeline duration=1s fps=4"),
+                None,
             )
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
