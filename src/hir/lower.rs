@@ -2477,7 +2477,20 @@ fn synth_chain_paths<'a>(
             let (signal, envelope) = if is_envelope_call(&right.node) { (left, right) } else { (right, left) };
             then(synth_chain_paths(signal, bindings, depth), vec![vec![&**envelope]])
         }
-        // Arithmetic on a chain continues the chain: `(saw -> adsr) * 0.5`
+        // Each part of a sum is a path of its own to the stages after the sum.
+        // What a part does is not a stage after the other part.
+        HirExpr::Binary { op: BinaryOp::Add | BinaryOp::Sub, left, right }
+            if is_chain(&left.node, bindings) || is_chain(&right.node, bindings) =>
+        {
+            let mut paths = synth_chain_paths(left, bindings, depth);
+            paths.extend(synth_chain_paths(right, bindings, depth));
+            paths.truncate(MAX_CHAIN_PATHS);
+            paths
+        }
+        HirExpr::Unary { op: UnaryOp::Neg, operand } if is_chain(&operand.node, bindings) => {
+            synth_chain_paths(operand, bindings, depth)
+        }
+        // Scaling a chain continues the chain: `(saw -> adsr) * 0.5`
         // is the chain's stages and then the other operand.
         HirExpr::Binary { left, right, .. } if is_chain(&left.node, bindings) || is_chain(&right.node, bindings) => {
             let (chain, other) = if is_chain(&left.node, bindings) { (left, right) } else { (right, left) };
@@ -2508,6 +2521,7 @@ fn is_chain(expr: &HirExpr, bindings: &std::collections::HashMap<DefId, &HirNode
         HirExpr::Arrow { .. } => true,
         HirExpr::Var(id) => bindings.contains_key(id),
         HirExpr::Binary { left, right, .. } => is_chain(&left.node, bindings) || is_chain(&right.node, bindings),
+        HirExpr::Unary { op: UnaryOp::Neg, operand } => is_chain(&operand.node, bindings),
         _ => false,
     }
 }

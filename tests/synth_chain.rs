@@ -1049,3 +1049,278 @@ fn effects_on_a_track_bus_and_master_still_build() {
         assert!(samples.iter().any(|s| s.abs() > 0.01), "`{routing}` must sound");
     }
 }
+
+// ── Arithmetic on sounds ───────────────────────────────────────────────────
+
+const ENVELOPE: &str = "adsr(0.01, 0.1, 1, 0.1)";
+
+/// `got` must sound like `expected`, and `expected` must make sound.
+fn assert_sounds_like(got: &str, expected: &str, pattern: &str) {
+    let reference = render(expected, pattern, 1.0);
+    assert!(compute_rms(&reference) > 0.001, "`{expected}` must sound");
+    let difference = largest_difference(&render(got, pattern, 1.0), &reference);
+    assert!(difference < 1e-4, "`{got}` must sound like `{expected}`, difference {difference}");
+}
+
+/// The error of a synth whose chain is `chain`.
+fn chain_error(chain: &str) -> String {
+    render_error(&song(chain, "C4:4"))
+}
+
+/// Every one of `words` must be in the error of `chain`.
+fn assert_error_says(chain: &str, words: &[&str]) {
+    let message = chain_error(chain);
+    for word in words {
+        assert!(message.contains(word), "the error of `{chain}` must say `{word}`: {message}");
+    }
+}
+
+#[test]
+fn a_gain_sounds_the_same_before_and_after_the_adsr() {
+    let reference = format!("sine(@pitch) -> amp(0.5) -> {ENVELOPE}");
+    for chain in [
+        format!("sine(@pitch) * 0.5 -> {ENVELOPE}"),
+        format!("(sine(@pitch) -> {ENVELOPE}) * 0.5"),
+        format!("0.5 * (sine(@pitch) -> {ENVELOPE})"),
+        format!("(sine(@pitch) -> {ENVELOPE}) / 2"),
+        format!("(sine(@pitch) * {ENVELOPE}) * 0.5"),
+        format!("sine(@pitch) * {ENVELOPE} * 0.5"),
+        format!("sine(@pitch) -> {ENVELOPE} -> amp(-0.5) * -1"),
+        format!("-(sine(@pitch) -> {ENVELOPE}) * -0.5"),
+    ] {
+        assert_sounds_like(&chain, &reference, "C4:4 >> E4:4");
+    }
+}
+
+#[test]
+fn an_envelope_multiplies_a_sound_as_an_arrow_does() {
+    let reference = format!("sine(220hz) -> lpf(900) -> {ENVELOPE}");
+    for chain in [
+        format!("(sine(220hz) -> lpf(900)) * {ENVELOPE}"),
+        format!("{ENVELOPE} * (sine(220hz) -> lpf(900))"),
+        format!("sine(220hz) * (lpf(900) -> {ENVELOPE})"),
+    ] {
+        assert_sounds_like(&chain, &reference, "C4:4");
+    }
+    let file = saw_wav("multiplied.wav");
+    let sample = format!("file(\"{}\")", file.display());
+    assert_sounds_like(&format!("{sample} * {ENVELOPE}"), &format!("{sample} -> {ENVELOPE}"), "C4:4");
+}
+
+#[test]
+fn velocity_scales_a_sound_before_the_adsr() {
+    let pattern = "C4:4(velocity: 0.25) >> E4:4(velocity: 1.0)";
+    for (chain, gain) in [
+        ("sine(@pitch) * @velocity", "@velocity"),
+        ("@velocity * sine(@pitch)", "@velocity"),
+        ("sine(@pitch) * (0.2 + @velocity * 0.8)", "0.2 + @velocity * 0.8"),
+        ("sine(@pitch) * -6db * @velocity", "@velocity * 0.5011872"),
+        ("-6db * @velocity * sine(@pitch)", "@velocity * 0.5011872"),
+    ] {
+        assert_sounds_like(&format!("{chain} -> {ENVELOPE}"), &format!("sine(@pitch) -> amp({gain}) -> {ENVELOPE}"), pattern);
+    }
+    // The gain follows each note: the first note is played softer.
+    let plain = render(&format!("sine(@pitch) -> {ENVELOPE}"), pattern, 1.0);
+    let scaled = render(&format!("sine(@pitch) * @velocity -> {ENVELOPE}"), pattern, 1.0);
+    let ratio = |start, end| rms_between(&scaled, start, end) / rms_between(&plain, start, end);
+    assert!((ratio(0.2, 0.4) - 0.25).abs() < 0.01, "the soft note must play at 0.25 of its level, got {}", ratio(0.2, 0.4));
+    assert!((ratio(0.7, 0.9) - 1.0).abs() < 0.01, "the loud note must keep its level, got {}", ratio(0.7, 0.9));
+}
+
+#[test]
+fn velocity_that_scales_a_sound_after_the_adsr_is_an_error() {
+    for chain in [
+        format!("(sine(@pitch) -> {ENVELOPE}) * @velocity"),
+        format!("@velocity * (sine(@pitch) -> {ENVELOPE})"),
+        format!("-(sine(@pitch) -> {ENVELOPE}) * @velocity"),
+        format!("(sine(@pitch) + saw(@pitch) -> {ENVELOPE}) * @velocity"),
+        format!("{{ let s = sine(@pitch) -> {ENVELOPE}\n s * @velocity }}"),
+        format!("{{ let s = sine(@pitch) -> {ENVELOPE}\n s + s * @velocity }}"),
+    ] {
+        assert_error_says(&chain, &["@velocity", "before"]);
+    }
+}
+
+#[test]
+fn a_sum_can_share_one_envelope() {
+    let expected = format!("sine(@pitch) -> {ENVELOPE} -> amp(1.5)");
+    assert_sounds_like(&format!("{{ let v = sine(@pitch) -> {ENVELOPE}\n v + v * 0.5 }}"), &expected, "C4:4");
+    let nodes = |out: &str| graph_song(&format!("node v = sine(@pitch) -> {ENVELOPE}\n out = {out}"), "C4:4");
+    let got = render_to_samples(&nodes("v + (v -> amp(0.5))"), 1.0);
+    let difference = largest_difference(&got, &render(&expected, "C4:4", 1.0));
+    assert!(difference < 1e-4, "a node beside its own effect must play both, difference {difference}");
+}
+
+#[test]
+fn a_sum_with_an_envelope_on_one_part_says_where_the_envelope_goes() {
+    let voice = |source: &str| format!("({source} -> {ENVELOPE})");
+    for chain in [
+        format!("{} + {}", voice("saw(@pitch)"), voice("sine(@pitch)")),
+        format!("{} - {}", voice("saw(@pitch)"), voice("sine(@pitch)")),
+        format!("{} + sine(@pitch)", voice("saw(@pitch)")),
+        format!("sine(@pitch) + {}", voice("saw(@pitch)")),
+        format!("{} + noise()", voice("saw(@pitch)")),
+        format!("noise() + {}", voice("saw(@pitch)")),
+        format!("{} + {} -> lpf(800)", voice("saw(@pitch)"), voice("sine(@pitch)")),
+        format!("mix({}, {})", voice("saw(@pitch)"), voice("sine(@pitch)")),
+        format!("mix(saw(@pitch), sine(@pitch), {})", voice("noise()")),
+        format!("band_merge({}, sine(@pitch))", voice("saw(@pitch)")),
+    ] {
+        assert_error_says(&chain, &["A synth has one envelope. Put adsr after the sum, or use two tracks."]);
+        assert!(!chain_error(&chain).contains("@pitch"), "@pitch is not the mistake in `{chain}`: {}", chain_error(&chain));
+    }
+}
+
+#[test]
+fn a_sound_times_a_sound_names_the_effects_that_do_it() {
+    for chain in ["sine(@pitch) * sine(5hz)".to_string(), format!("(sine(@pitch) -> {ENVELOPE}) * sine(5hz)")] {
+        assert_error_says(&chain, &["tremolo", "fm", "adsr"]);
+    }
+    assert_error_says("sine(@pitch) / sine(5hz)", &["divide", "tremolo"]);
+    assert_error_says("2 / sine(@pitch)", &["divide"]);
+}
+
+#[test]
+fn a_number_plus_a_sound_names_the_stage_that_moves_a_filter() {
+    for chain in [
+        "saw(@pitch) -> lpf(600 + sine(3hz) * 400)",
+        "saw(@pitch) -> lpf(sine(3hz) * 400 + 600)",
+        "saw(@pitch) -> lpf(600hz - sine(3hz))",
+        "saw(@pitch) + @velocity",
+        "sine(@pitch + sine(5hz))",
+    ] {
+        assert_error_says(chain, &["lpf_mod(600, sine(3hz), 400)"]);
+    }
+}
+
+#[test]
+fn an_envelope_that_is_added_or_scaled_alone_is_told_to_follow_a_sound() {
+    for chain in [
+        format!("{ENVELOPE} + saw(@pitch)"),
+        format!("saw(@pitch) + {ENVELOPE}"),
+        format!("saw(@pitch) - {ENVELOPE}"),
+        format!("1 + {ENVELOPE}"),
+        format!("saw(@pitch) -> {ENVELOPE} * 0.5"),
+        format!("saw(@pitch) -> 0.5 * {ENVELOPE}"),
+        format!("saw(@pitch) -> {ENVELOPE} / 2"),
+        format!("saw(@pitch) -> -{ENVELOPE}"),
+    ] {
+        assert_error_says(&chain, &["envelope", "after the sound", "-> adsr("]);
+    }
+}
+
+#[test]
+fn a_gain_that_is_not_a_level_is_an_error() {
+    assert_error_says("440hz * sine(@pitch)", &["Frequency", "0.5", "-6db", "@velocity"]);
+    assert_error_says("sine(@pitch) * 440hz", &["Frequency", "0.5", "-6db", "@velocity"]);
+    assert_error_says("sine(@pitch) * @pitch", &["@pitch", "0.5", "-6db", "@velocity"]);
+    assert_error_says("sine(@pitch) * \"loud\"", &["string", "0.5", "-6db", "@velocity"]);
+    assert_error_says("sine(@pitch) / @velocity", &["divide", "@velocity"]);
+    for zero in ["0", "0.0"] {
+        assert_error_says(&format!("sine(@pitch) / {zero}"), &["division by zero"]);
+    }
+    // A curve is a list of values, not a sound.
+    assert_error_says("saw(@pitch) -> lpf(line { 0: 200, 1: 800 } * 2)", &["line", "values"]);
+}
+
+#[test]
+fn a_drum_or_a_sample_in_a_sum_is_an_error_and_not_silence() {
+    for chain in ["kick() + sine(@pitch)", "sine(@pitch) + (kick() -> lpf(800))", "mix(kick() -> lpf(800), sine(@pitch))"] {
+        assert_error_says(chain, &["drum", "own track"]);
+    }
+    let file = saw_wav("summed.wav");
+    assert_error_says(&format!("file(\"{}\") + sine(@pitch)", file.display()), &["sample", "own track"]);
+}
+
+#[test]
+fn an_arrow_into_a_sum_of_effects_is_an_error_and_not_a_bypass() {
+    for chain in [
+        format!("saw(@pitch) -> lpf(300) + hpf(9000) -> {ENVELOPE}"),
+        format!("saw(@pitch) -> lpf(300) + sine(@pitch) -> {ENVELOPE}"),
+        format!("saw(@pitch) -> lpf_mod(600, sine(3hz), 400) + sine(@pitch) -> {ENVELOPE}"),
+        format!("saw(@pitch) -> {ENVELOPE} -> mix(lpf(300), hpf(9000))"),
+        "kick() -> lpf(300) + hpf(9000)".to_string(),
+    ] {
+        assert_error_says(&chain, &["pf", "gets no sound", "(x -> lpf(800)) + (x -> hpf(2000))"]);
+    }
+    for routing in [
+        "track t { S plays p -> lpf(300) + hpf(9000) }",
+        "track t { S plays p }\nmaster { mix [t: 0db]\n -> lpf(300) + hpf(9000) }",
+    ] {
+        let message = render_error(&routed_song(routing));
+        assert!(message.contains("gets no sound"), "`{routing}` must say which effect gets no sound: {message}");
+    }
+}
+
+#[test]
+fn effects_after_a_drum_can_be_scaled() {
+    assert_sounds_like("(kick() -> lpf(800)) * 0.5", "kick() -> lpf(800) -> amp(0.5)", "C2:4");
+}
+
+#[test]
+fn the_dry_sound_and_its_own_reverb_share_one_envelope() {
+    let chain = "{\n let dry = saw(@pitch) -> adsr(0.01, 0.2, 0.6, 0.3)\n dry + (dry -> reverb(0.7, 0.3, 1.0)) * -9db\n}";
+    let samples = render(chain, "C4:8", 1.5);
+    let tail = rms_between(&samples, 0.8, 1.2);
+    assert!(tail > 0.0005, "the reverb must ring out after the note, rms={tail:.5}");
+}
+
+#[test]
+fn mix_takes_two_to_sixteen_sounds() {
+    assert_error_says("mix(sine(@pitch))", &["mix()", "2 to 16"]);
+    assert_error_says("mix(sine(@pitch), 3)", &["mix()", "2 to 16", "int"]);
+    // An arrow into a mix adds a sound to it.
+    let mix_of = |count: usize| format!("mix({})", vec!["sine(@pitch) -> amp(0.05)"; count].join(", "));
+    assert_sounds_like(&format!("sine(@pitch) -> amp(0.05) -> {}", mix_of(15)), "sine(@pitch) -> amp(0.8)", "C4:4 >> E4:4");
+    assert_error_says(&format!("saw(@pitch) -> {}", mix_of(16)), &["mix of 16 sounds", "`+`"]);
+}
+
+#[test]
+fn arithmetic_on_numbers_pitches_and_drums_is_unchanged() {
+    assert_sounds_like("sine(@pitch * 2 / 2 + 0hz)", "sine(@pitch)", "C4:4");
+    assert_sounds_like("sine(100hz) -> amp((1 + 3) * 0.25 / 2 - 0.25)", "sine(100hz) -> amp(0.25)", "C4:4");
+    assert_error_says("kick() * 0.5", &["cannot multiply DrumSynth and float"]);
+}
+
+#[test]
+fn a_pattern_can_be_piped_into_a_function() {
+    let source = |pipe: &str| {
+        format!(
+            "synth S = sine(@pitch)\npattern p {{ C4:4 }}\npattern q = p{pipe}\ntrack t {{ S plays q }}\n\
+             section m {{ t }}\nsong s {{ section m {{ t }} }}\nplay(s)"
+        )
+    };
+    let expected = render_to_samples(&source(" |> transpose(12)"), 1.0);
+    let got = render_to_samples(&source(" |> fn(x) { x |> transpose(12) }"), 1.0);
+    assert!(compute_rms(&expected) > 0.001, "the pattern must sound");
+    assert!(largest_difference(&got, &expected) < 1e-6, "the function must transpose the pattern");
+}
+
+// ── A keyword used as a name ────────────────────────────────────────────────
+
+#[test]
+fn a_keyword_used_as_a_name_is_named_in_the_error_with_another_name() {
+    for keyword in ["drums", "layer", "master", "audio", "over", "pattern", "sample", "at", "track"] {
+        for source in [
+            format!("synth {keyword} = saw(@pitch)"),
+            format!("synth S = saw(@pitch)\npattern p {{ C4:4 }}\ntrack {keyword} {{ S plays p }}"),
+            format!("let {keyword} = 1"),
+        ] {
+            let message = render_error(&source);
+            let says = format!("`{keyword}` is a keyword; use another name, such as `");
+            let Some((_, rest)) = message.split_once(&says) else {
+                panic!("the error must say `{says}…`: {message}\n{source}")
+            };
+            let suggestion = rest.split('`').next().unwrap();
+            assert!(
+                lovelace::debug::render_to_samples(&format!("let {suggestion} = 1"), 0.1).is_ok(),
+                "the suggested name `{suggestion}` must work"
+            );
+        }
+    }
+    let message = render_error("synth drums = saw(@pitch)");
+    assert!(message.contains("`drums` is a keyword; use another name, such as `kit`"), "{message}");
+    // A missing name is still a missing name.
+    let message = render_error("synth = saw(@pitch)");
+    assert!(message.contains("expected identifier"), "{message}");
+}

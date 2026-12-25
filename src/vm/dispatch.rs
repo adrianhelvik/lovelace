@@ -645,12 +645,36 @@ pub struct VM {
     /// input: `@pitch` or `@velocity`. Such a stage follows each note only
     /// when it runs per note, so the summed part of a synth refuses it.
     per_note_nodes: HashMap<u32, &'static str>,
+    /// Graph nodes made by a native whose name ends in `_mod`, such as
+    /// `lpf_mod`. Their first input is the modulation, not audio.
+    modulated_nodes: HashSet<u32>,
     /// How many native calls are running, one inside another.
     native_depth: usize,
     /// The node ids handed out while a closure ran inside a native call, one
     /// range per closure call. A native that calls back, such as `map`, did
     /// not build the nodes its callback built.
     callback_node_ranges: Vec<std::ops::Range<u32>>,
+}
+
+/// The gain a value stands for, as `(base, vel)` in `base + vel * velocity`:
+/// a number or a ratio as it is, and decibels as the gain they are, so `-6db`
+/// is 0.501. `None` for a value that is not a level.
+fn gain_of(value: &Value) -> Option<(f64, f64)> {
+    match value {
+        Value::Int(_) | Value::Float(_) | Value::NoteParam { .. } => value.as_affine(),
+        Value::Ratio { denom: 0, .. } => None,
+        Value::Ratio { .. } => value.as_float().map(|gain| (gain, 0.0)),
+        Value::Decibel(db) => Some((10f64.powf(db / 20.0), 0.0)),
+        _ => None,
+    }
+}
+
+/// The error for an `adsr` or `ar` that arithmetic uses as if it were a sound.
+fn envelope_is_no_sound() -> RuntimeError {
+    RuntimeError::new(
+        "An adsr or ar envelope shapes a sound and makes none itself, so it cannot be added or scaled. \
+         Put it after the sound, as in `saw(@pitch) -> adsr(0.01, 0.1, 0.8, 0.2)`.",
+    )
 }
 
 /// The error for an edit that changes the time of a sample inside `warp`.
@@ -694,6 +718,7 @@ impl VM {
             drum_chain_heads: HashMap::new(),
             chain_inputs: HashMap::new(),
             per_note_nodes: HashMap::new(),
+            modulated_nodes: HashSet::new(),
             native_depth: 0,
             callback_node_ranges: Vec::new(),
         };
@@ -1813,6 +1838,71 @@ impl VM {
         stages
     }
 
+    /// The inputs of `node` that carry audio. The others only control it, such
+    /// as the modulation of `lpf_mod`.
+    fn audio_inputs(&self, node: u32) -> Vec<u32> {
+        use crate::audio::graph::InputKind;
+        let Some(node) = self.audio.as_ref().and_then(|audio| audio.graph.get_node(crate::audio::NodeId(node))) else {
+            return Vec::new();
+        };
+        let controls = usize::from(self.modulated_nodes.contains(&node.id.0));
+        let count = node.inputs.len();
+        (controls..count)
+            .filter(|&i| node.processor.input_kind(i, count) == InputKind::Audio)
+            .map(|i| node.inputs[i].0)
+            .collect()
+    }
+
+    /// Every node whose audio reaches the output of `tail`, with `tail`, on
+    /// the paths that do not pass a node of `stop`.
+    fn audio_upstream(&self, tail: u32, stop: &[crate::audio::NodeId]) -> HashSet<u32> {
+        let mut reached = HashSet::new();
+        let mut at = vec![tail];
+        while let Some(node) = at.pop() {
+            if !stop.contains(&crate::audio::NodeId(node)) && reached.insert(node) {
+                at.extend(self.audio_inputs(node));
+            }
+        }
+        reached
+    }
+
+    /// Whether `node` makes its own sound, such as an oscillator.
+    fn is_source(&self, node: u32) -> bool {
+        self.audio
+            .as_ref()
+            .and_then(|audio| audio.graph.get_node(crate::audio::NodeId(node)))
+            .is_some_and(|n| !n.processor.takes_input())
+    }
+
+    /// The nodes of `nodes` that process audio and are not given any yet, in
+    /// the order they were made.
+    fn waiting_for_audio(&self, nodes: HashSet<u32>) -> Vec<u32> {
+        let mut waiting: Vec<u32> =
+            nodes.into_iter().filter(|&node| !self.is_source(node) && self.audio_inputs(node).is_empty()).collect();
+        waiting.sort_unstable();
+        waiting
+    }
+
+    /// Check that audio led into `head`, the first stage of the chain that
+    /// ends at `tail`, reaches every part of the chain. In `x -> lpf(300) +
+    /// hpf(9000)` the audio arrives at the sum, and the filters get none.
+    /// Parts that branch off `from`, which feeds the chain, do get it.
+    fn check_parts_get_sound(&self, tail: u32, head: u32, from: Option<u32>) -> Result<(), RuntimeError> {
+        let waiting = self.waiting_for_audio(self.audio_upstream(tail, &[]));
+        if waiting.iter().all(|&node| node == head) {
+            return Ok(());
+        }
+        let fed = from.map(|from| self.audio_upstream(from, &[])).unwrap_or_default();
+        match waiting.iter().find(|node| **node != head && !fed.contains(node)) {
+            Some(&node) => Err(RuntimeError::new(format!(
+                "An arrow leads into a sum, not into its parts, so `{}` gets no sound. \
+                 Give each part the sound: with `let x = saw(@pitch)`, write `(x -> lpf(800)) + (x -> hpf(2000))`.",
+                self.stage_name(node)
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Connect `from` into the first stage of a copy of the chain that ends
     /// at `to`, and return the copy's last stage. `from -> chain` plays every
     /// stage of the chain, the same as the stages written after `from`.
@@ -1826,10 +1916,16 @@ impl VM {
         if self.audio.is_none() {
             return Ok(to);
         }
-        self.chain_head(to)?;
+        self.check_parts_get_sound(to, self.chain_head(to)?, Some(from))?;
         let to = self.copy_chain(to).unwrap_or(to);
         let head = self.chain_head(to)?;
+        const MAX_INPUTS: usize = crate::audio::graph::MAX_NODE_INPUTS;
         let audio = self.audio.as_mut().unwrap();
+        if audio.graph.node_inputs(crate::audio::NodeId(head)).is_some_and(|inputs| inputs.len() >= MAX_INPUTS) {
+            return Err(RuntimeError::new(format!(
+                "An arrow into a mix of {MAX_INPUTS} sounds would add one more than a mix takes. Add the sound with `+` instead."
+            )));
+        }
         audio.graph.connect(crate::audio::NodeId(from), crate::audio::NodeId(head));
         let connected = audio
             .graph
@@ -1876,6 +1972,9 @@ impl VM {
             if let Some(input) = self.per_note_nodes.get(&original).copied() {
                 self.per_note_nodes.insert(copy, input);
             }
+            if self.modulated_nodes.contains(&original) {
+                self.modulated_nodes.insert(copy);
+            }
             if let Some(drum) = self.drum_chain_heads.get(&original).cloned() {
                 self.drum_chain_heads.insert(copy, drum);
             }
@@ -1920,14 +2019,14 @@ impl VM {
     /// such as an oscillator, would replace the audio with its own sound.
     fn check_effects_take_input(&self, chain: &[crate::audio::NodeId], what: &str) -> Result<(), RuntimeError> {
         let Some(audio) = self.audio.as_ref() else { return Ok(()) };
-        let Some(&head) = chain.first() else { return Ok(()) };
+        let (Some(&head), Some(&tail)) = (chain.first(), chain.last()) else { return Ok(()) };
         match audio.graph.get_node(head) {
             Some(node) if !node.processor.takes_input() => Err(RuntimeError::new(format!(
                 "{what} start with `{}`, which makes its own sound and would replace the audio. \
                  Start the effects with a stage that takes audio in, such as `lpf`, or play the sound on its own track.",
                 self.stage_name(head.0)
             ))),
-            _ => Ok(()),
+            _ => self.check_parts_get_sound(tail.0, head.0, None),
         }
     }
 
@@ -1969,8 +2068,143 @@ impl VM {
         Ok(Value::Signal(SignalId(node_id.0)))
     }
 
-    fn is_envelope_stage(stages: &HashMap<u32, Envelope>, value: &Value) -> bool {
-        matches!(value, Value::Signal(id) if stages.contains_key(&id.0))
+    /// Whether `value` is a chain that ends with an envelope and still waits
+    /// for its sound, such as a bare `adsr(...)`.
+    fn is_waiting_envelope(&self, value: &Value) -> bool {
+        match value {
+            Value::Signal(id) if self.amp_envelope_stages.contains_key(&id.0) => {
+                !self.waiting_for_audio(self.arrow_chain(id.0).into_iter().collect()).is_empty()
+            }
+            _ => false,
+        }
+    }
+
+    /// `+`, `-`, `*` and `/` when a side is a signal. They are short for
+    /// stages of the graph, with no change of level of their own:
+    ///
+    /// - `a + b` is `mix(a, b)`, and `a - b` is `mix(a, b -> amp(-1))`
+    /// - `s * k` and `k * s` are `s -> amp(k)`, and `s / k` is `s -> amp(1 / k)`
+    /// - `s * adsr(...)` is `s -> adsr(...)`
+    fn signal_arithmetic(&mut self, op: OpCode, a: Value, b: Value) -> Result<Value, RuntimeError> {
+        let verb = match op {
+            OpCode::Add => "add",
+            OpCode::Sub => "subtract",
+            OpCode::Mul => "multiply",
+            _ => "divide",
+        };
+        let is_drum = |v: &Value| matches!(v, Value::DrumSynth { .. } | Value::DrumKit { .. } | Value::Kit(_));
+        let is_sample = |v: &Value| matches!(v, Value::Sample(_));
+        if op == OpCode::Mul {
+            let is_sound = |v: &Value| matches!(v, Value::Signal(_)) || is_drum(v) || is_sample(v);
+            if self.is_waiting_envelope(&b) && is_sound(&a) {
+                return self.chain(a, b);
+            }
+            if self.is_waiting_envelope(&a) && is_sound(&b) {
+                return self.chain(b, a);
+            }
+        }
+        for side in [&a, &b] {
+            self.check_is_sound(side)?;
+        }
+        match (op, &a, &b) {
+            (OpCode::Add, Value::Signal(_), Value::Signal(_)) => self.mix_signals(a, b),
+            (OpCode::Sub, Value::Signal(_), Value::Signal(_)) => {
+                let b = self.gain_signal(b, Value::Int(-1))?;
+                self.mix_signals(a, b)
+            }
+            (OpCode::Mul | OpCode::Div, Value::Signal(_), Value::Signal(_)) => Err(RuntimeError::new(format!(
+                "cannot {verb} a sound by a sound. To pulse the level of a sound, write `-> tremolo(5hz, 0.5)`. For a \
+                 metallic tone, write `fm(sine(@pitch), sine(@pitch * 2), 300)`. To shape each note, write \
+                 `-> adsr(0.01, 0.1, 0.8, 0.2)`."
+            ))),
+            (OpCode::Mul, Value::Signal(_), _) => self.gain_signal(a, b),
+            (OpCode::Mul, _, _) => self.gain_signal(b, a),
+            (OpCode::Div, Value::Signal(_), _) => match gain_of(&b) {
+                Some((_, vel)) if vel != 0.0 => {
+                    Err(RuntimeError::new("cannot divide a sound by @velocity. Multiply by a level, as in `saw(@pitch) * (1 - @velocity * 0.5)`."))
+                }
+                Some((0.0, _)) => Err(RuntimeError::new("division by zero")),
+                Some((gain, _)) => self.gain_signal(a, Value::Float(1.0 / gain)),
+                None => self.gain_signal(a, b),
+            },
+            (OpCode::Div, _, _) => {
+                Err(RuntimeError::new(format!("cannot divide {} by a sound. Only a sound can be divided, as in `saw(@pitch) / 2`.", a.type_name())))
+            }
+            _ => {
+                let other = if matches!(a, Value::Signal(_)) { &b } else { &a };
+                Err(RuntimeError::new(if is_drum(other) || is_sample(other) {
+                    let kind = if is_sample(other) { "sample" } else { "drum" };
+                    format!("cannot {verb} a {kind} and a sound. A {kind} plays on its own track, so use two tracks.")
+                } else if gain_of(other).is_some()
+                    || matches!(other, Value::Frequency(_) | Value::NotePitch { .. } | Value::Pitch { .. })
+                {
+                    format!(
+                        "cannot {verb} a number and a sound. To move a filter with a sound, write \
+                         `lpf_mod(600, sine(3hz), 400)`: the cutoff moves up to 400 Hz around 600 Hz."
+                    )
+                } else {
+                    format!("cannot {verb} {} and {}", a.type_name(), b.type_name())
+                }))
+            }
+        }
+    }
+
+    /// Check that arithmetic can use `value` as a sound, when it is a signal:
+    /// a bare envelope and a curve are signals and make none.
+    fn check_is_sound(&self, value: &Value) -> Result<(), RuntimeError> {
+        if matches!(value, Value::Signal(id) if !self.chain_inputs.contains_key(&id.0)) && self.is_waiting_envelope(value) {
+            return Err(envelope_is_no_sound());
+        }
+        if self.extract_envelope_points(value).is_some() {
+            return Err(RuntimeError::new(
+                "A line or curve holds values, not a sound, so arithmetic cannot change it. \
+                 Write the values you want in it, such as `line { 0: 400, 4bars: 1600 }`.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// `s -> amp(k)`.
+    fn gain_signal(&mut self, s: Value, k: Value) -> Result<Value, RuntimeError> {
+        if gain_of(&k).is_none() {
+            return Err(RuntimeError::new(format!(
+                "cannot scale a sound by {}. Scale it by a number, decibels or @velocity, as in \
+                 `saw(@pitch) * 0.5`, `saw(@pitch) * -6db` or `saw(@pitch) * @velocity`.",
+                k.type_name()
+            )));
+        }
+        let amp = self.natives["amp"];
+        let gain = self.call_native(&amp, &[k])?;
+        self.chain(s, gain)
+    }
+
+    /// `mix(a, b)`.
+    fn mix_signals(&mut self, a: Value, b: Value) -> Result<Value, RuntimeError> {
+        let mix = self.natives["mix"];
+        self.call_native(&mix, &[a, b])
+    }
+
+    /// Lead every signal of `inputs` into `sum`, a stage that adds its inputs.
+    ///
+    /// The graph connects two nodes once, so a signal that is there twice
+    /// goes through a wire of its own the second time.
+    ///
+    /// The chain of a synth follows the last input. A part with a reverb or
+    /// a delay goes there, so the order of a sum does not change which stages
+    /// run on the sum of the notes.
+    fn connect_sum(&mut self, inputs: &[SignalId], sum: crate::audio::NodeId) {
+        let mut inputs: Vec<u32> = inputs.iter().map(|id| id.0).collect();
+        inputs.sort_by_key(|&id| self.audio_upstream(id, &[]).iter().any(|node| self.summed_effect_nodes.contains(node)));
+        let Some(audio) = self.audio.as_mut() else { return };
+        for (i, &input) in inputs.iter().enumerate() {
+            let mut from = crate::audio::NodeId(input);
+            if inputs[..i].contains(&input) {
+                let wire = audio.graph.add_node(Box::new(crate::audio::graph::PassThrough));
+                audio.graph.connect(from, wire);
+                from = wire;
+            }
+            audio.graph.connect(from, sum);
+        }
     }
 
     /// The envelope of a signal made by `adsr(...)` or `ar(...)`.
@@ -4294,14 +4528,15 @@ impl VM {
 
         // Amplitude scaler for the signal chain: amp(x).
         //
-        // `x` may be a plain number (constant gain) or a per-note affine value
+        // `x` may be a plain number (constant gain), decibels (`amp(-6db)` is
+        // a gain of 0.501) or a per-note affine value
         // referencing @velocity. `amp(@velocity)` scales each note by its own
         // velocity; `amp(0.2 + @velocity*0.8)` floors the gain at 0.2. The
         // velocity coefficient is wired into a VelGain node whose gain is
         // recomputed at note-on via the voice's set_param("velocity"). This is
         // the general-mechanism replacement for a dedicated `gain_vel` native.
         self.define_native("amp", 1, |vm, args| {
-            let (base, vel) = args[0].as_affine().unwrap_or((1.0, 0.0));
+            let (base, vel) = gain_of(&args[0]).or_else(|| args[0].as_affine()).unwrap_or((1.0, 0.0));
             let processor = Box::new(crate::audio::VelGain::new(base as f32, vel as f32));
 
             let audio = vm.audio.as_mut()
@@ -5120,11 +5355,8 @@ impl VM {
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
             let merge_node = audio.graph.add_node(Box::new(BandMerge));
-            for arg in args {
-                if let Value::Signal(id) = arg {
-                    audio.graph.connect(crate::audio::NodeId(id.0), merge_node);
-                }
-            }
+            let signals: Vec<SignalId> = args.iter().filter_map(Value::as_signal).collect();
+            vm.connect_sum(&signals, merge_node);
             Ok(Value::Signal(SignalId(merge_node.0)))
         });
 
@@ -5944,28 +6176,33 @@ impl VM {
             Ok(Value::Object(gc))
         });
 
-        self.define_native_variadic("mix", 1, 2, |vm, args| {
+        const MAX_MIX_INPUTS: usize = crate::audio::graph::MAX_NODE_INPUTS;
+        self.define_native_variadic("mix", 1, MAX_MIX_INPUTS as u8, |vm, args| {
             // Master declaration path: mix [bus_a: -1db, ...]
             if let Value::Object(obj) = &args[0] {
                 return Ok(Value::Object(*obj));
             }
 
-            // Signal path: mix(signal_a, signal_b)
-            let a = args[0].as_signal().ok_or_else(|| {
-                RuntimeError::new("mix() requires an object config or two signals")
-            })?;
-            let b = args[1].as_signal().ok_or_else(|| {
-                RuntimeError::new("mix() requires an object config or two signals")
-            })?;
+            // Signal path: mix(signal_a, signal_b, ...)
+            let wrong = |got: &str| {
+                RuntimeError::new(format!(
+                    "mix() takes 2 to {MAX_MIX_INPUTS} sounds, such as mix(saw(@pitch), sine(@pitch * 2)). It got {got}."
+                ))
+            };
+            let signals = args[..Self::provided_arg_count(args)]
+                .iter()
+                .map(|arg| arg.as_signal().ok_or_else(|| wrong(arg.type_name())))
+                .collect::<Result<Vec<_>, _>>()?;
+            if signals.len() < 2 {
+                return Err(wrong("one"));
+            }
 
             let audio = vm
                 .audio
                 .as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
             let node_id = audio.graph.add_node(Box::new(crate::stdlib::Mixer::new()));
-            use crate::audio::NodeId;
-            audio.graph.connect(NodeId(a.0), node_id);
-            audio.graph.connect(NodeId(b.0), node_id);
+            vm.connect_sum(&signals, node_id);
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
@@ -7053,6 +7290,7 @@ impl VM {
             return Ok(VoiceRecipe::Drums { drums, effects });
         }
 
+        self.check_sums(output_node, &chain, &synth_name)?;
         let envelope_positions: Vec<usize> = chain
             .iter()
             .enumerate()
@@ -7072,9 +7310,8 @@ impl VM {
         let (per_note, summed) = match envelope_positions.first() {
             Some(&i) => (&chain[..i], &chain[i + 1..]),
             None => {
-                let split = chain
-                    .iter()
-                    .position(|id| self.summed_effect_nodes.contains(&id.0))
+                let split = (0..chain.len())
+                    .find(|&i| self.summed_effect_nodes.contains(&chain[i].0) && !self.source_joins_after(&chain, i))
                     .unwrap_or(chain.len());
                 (&chain[..split], &chain[split..])
             }
@@ -7641,6 +7878,16 @@ impl VM {
                     self.stack.push(found.unwrap_or(Value::None));
                 }
 
+                OpCode::Add | OpCode::Sub | OpCode::Mul | OpCode::Div
+                    if matches!(self.stack.peek_at(0), Value::Signal(_))
+                        || matches!(self.stack.peek_at(1), Value::Signal(_)) =>
+                {
+                    let b = self.stack.pop();
+                    let a = self.stack.pop();
+                    let result = self.signal_arithmetic(op, a, b)?;
+                    self.stack.push(result);
+                }
+
                 OpCode::Add => {
                     // Peek at stack to check for Track+Track (parallel composition)
                     // before using binary_op, since we need heap access for arrays.
@@ -7748,40 +7995,15 @@ impl VM {
                     ))),
                 })?,
 
-                // `signal * adsr(...)` places the envelope after the signal,
-                // the same as `signal -> adsr(...)`.
-                OpCode::Mul
-                    if Self::is_envelope_stage(&self.amp_envelope_stages, self.stack.peek_at(0))
-                        || Self::is_envelope_stage(&self.amp_envelope_stages, self.stack.peek_at(1)) =>
-                {
-                    let b = self.stack.pop();
-                    let a = self.stack.pop();
-                    match (&a, &b) {
-                        (Value::Signal(x), Value::Signal(y)) => {
-                            let (from, to) = if Self::is_envelope_stage(&self.amp_envelope_stages, &b) {
-                                (x.0, y.0)
-                            } else {
-                                (y.0, x.0)
-                            };
-                            let tail = self.connect_stage(from, to)?;
-                            self.stack.push(Value::Signal(SignalId(tail)));
-                        }
-                        _ => {
-                            return Err(RuntimeError::new(format!(
-                                "An adsr or ar envelope can only multiply a signal. It got {} * {}.",
-                                a.type_name(),
-                                b.type_name()
-                            )))
-                        }
-                    }
-                }
-
                 OpCode::Mul => self.binary_op(|a, b| match (a, b) {
                     (a, b) if Self::is_note_pitch_operand(a, b) => {
                         Self::note_pitch_arithmetic('*', a, b)
                     }
                     (a, b) if a.is_note_param() || b.is_note_param() => {
-                        match (a.as_affine(), b.as_affine()) {
+                        // Decibels scale as the gain they are, so
+                        // `-6db * @velocity` is a level like `@velocity * 0.5`.
+                        let affine = |v: &Value| gain_of(v).or_else(|| v.as_affine());
+                        match (affine(a), affine(b)) {
                             (Some((ab, av)), Some((bb, bv))) => {
                                 if av != 0.0 && bv != 0.0 {
                                     // Nonlinear (velocity·velocity): the affine form
@@ -7878,6 +8100,10 @@ impl VM {
                 OpCode::Neg => {
                     let value = self.stack.pop();
                     let result = match value {
+                        Value::Signal(_) => {
+                            self.check_is_sound(&value)?;
+                            self.gain_signal(value, Value::Int(-1))?
+                        }
                         Value::Int(n) => Value::Int(-n),
                         Value::Float(f) => Value::Float(-f),
                         Value::Frequency(hz) => Value::Frequency(-hz),
@@ -8035,204 +8261,17 @@ impl VM {
                 }
 
                 OpCode::Arrow | OpCode::Pipe => {
-                    // Signal connection: from -> to (connects output of from to input of to)
                     let right = self.stack.pop();
                     let left = self.stack.pop();
-
-                    match (&left, &right) {
-                        (Value::Signal(from_id), Value::Signal(to_id)) => {
-                            // The left side feeds the first stage of the right
-                            // side's chain, and the arrow's value is the
-                            // chain's last stage.
-                            let tail = self.connect_stage(from_id.0, to_id.0)?;
-                            self.stack.push(Value::Signal(SignalId(tail)));
-                        }
-                        // A drum has its own envelope, so an `adsr` or `ar`
-                        // stage after it is an error.
-                        (Value::DrumSynth { .. } | Value::DrumKit { .. } | Value::Kit(_), Value::Signal(_))
-                            if self.amp_envelope_of(&right).is_some() =>
-                        {
-                            return Err(RuntimeError::new(format!(
-                                "An adsr stage cannot follow {}. A drum has its own envelope. Remove the adsr stage.",
-                                drum_description(&left)
-                            )));
-                        }
-                        // Effects after a drum: the drum heads a chain whose
-                        // stages run on the drum's track.
-                        (Value::DrumSynth { .. } | Value::DrumKit { .. } | Value::Kit(_), Value::Signal(head)) => {
-                            self.chain_head(head.0)?;
-                            // The drum heads its own copy of the chain.
-                            let tail = self.copy_chain(head.0).unwrap_or(head.0);
-                            let first = self.chain_head(tail)?;
-                            self.drum_chain_heads.insert(first, left.clone());
-                            self.stack.push(Value::Signal(SignalId(tail)));
-                        }
-                        // A chain after a sample: each stage becomes an
-                        // insert of the sample, in order, however the chain
-                        // was made. An `adsr` or `ar` stage sets the envelope
-                        // of a synth built on the sample. The inserts before
-                        // it run per note, the ones after it on the sum of the
-                        // notes.
-                        (Value::Sample(sample), Value::Signal(node_id)) => {
-                            let mut new_sample = (**sample).clone();
-                            // The sample lists the chain's stages. Each clip
-                            // or note copies them when it is built, so a chain
-                            // listed twice runs twice.
-                            for stage in self.chain_stages(node_id.0)? {
-                                match self.amp_envelope_stages.get(&stage).copied() {
-                                    Some(_) if new_sample.strip.envelope.is_some() => {
-                                        return Err(RuntimeError::new(
-                                            "A sample has more than one adsr stage after it. Keep one.",
-                                        ));
-                                    }
-                                    Some(envelope) => {
-                                        new_sample.strip.envelope = Some((envelope, new_sample.strip.inserts.len()));
-                                    }
-                                    None => new_sample.strip.inserts.push(SignalId(stage)),
-                                }
-                            }
-                            self.stack.push(Value::Sample(self.heap.alloc(new_sample)));
-                        }
-                        (_, Value::Signal(_)) if self.amp_envelope_of(&right).is_some() => {
-                            self.stack.push(left);
-                        }
-                        // Track |> Transform
-                        (Value::Track(track), Value::Object(transform_obj)) => {
-                            if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
-                                let result = self.apply_track_transform(*track, transform_obj, transform_type)?;
-                                self.stack.push(result);
-                            } else {
-                                // Not a transform object, just push left
-                                self.stack.push(left);
-                            }
-                        }
-                        // Track |> reverse — a transform written without arguments.
-                        (Value::Track(track), Value::NativeFunction(native)) if native.min_arity == 0 => {
-                            let result = self.call_native(native, &[])?;
-                            let transform = match &result {
-                                Value::Object(fields) => match fields.get("__transform__") {
-                                    Some(Value::String(kind)) => Some((*fields, kind.clone())),
-                                    _ => None,
-                                },
-                                _ => None,
-                            };
-                            let played = match transform {
-                                Some((fields, kind)) => self.apply_track_transform(*track, &fields, &kind)?,
-                                None => result,
-                            };
-                            self.stack.push(played);
-                        }
-                        // Track |> fader(…) — the track's level after its effects.
-                        (Value::Track(track), Value::Signal(sid))
-                            if self.fader_at(*sid).is_some() =>
-                        {
-                            let mut new_track = (**track).clone();
-                            new_track.fader = self.fader_at(*sid);
-                            self.stack.push(Value::Track(self.heap.alloc(new_track)));
-                        }
-                        // Pattern |> Transform
-                        (Value::Pattern(pattern), Value::Object(transform_obj)) => {
-                            if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
-                                let result = self.apply_pattern_transform(*pattern, transform_obj, transform_type)?;
-                                self.stack.push(result);
-                            } else {
-                                // Not a transform object, just push left
-                                self.stack.push(left);
-                            }
-                        }
-                        // Pattern |> Closure (call closure with pattern as argument)
-                        (Value::Pattern(_), Value::Closure(closure)) => {
-                            // Push pattern, then call closure
-                            self.stack.push(left);
-                            self.stack.push(Value::Closure(*closure));
-                            self.call_value(1)?;
-                        }
-                        // Pattern |> NativeFunction
-                        //
-                        // Two cases:
-                        //  1. The native is a zero-argument transform factory (e.g.
-                        //     `reverse`) — it returns a transform Object; apply it.
-                        //  2. The native takes the pattern as its argument (generic
-                        //     call-with-pattern semantics) — push the result directly.
-                        (Value::Pattern(pattern), Value::NativeFunction(native)) => {
-                            // Call with 0 args first (transform factory style).
-                            // If arity allows it and the result is a transform object,
-                            // apply the transform to the pattern.
-                            let try_factory = native.min_arity == 0;
-                            let result = if try_factory {
-                                self.call_native(native, &[])?
-                            } else {
-                                self.call_native(native, std::slice::from_ref(&left))?
-                            };
-
-                            if try_factory {
-                                if let Value::Object(ref transform_obj) = result {
-                                    if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
-                                        let applied = self.apply_pattern_transform(
-                                            *pattern,
-                                            transform_obj,
-                                            transform_type,
-                                        )?;
-                                        self.stack.push(applied);
-                                        continue;
-                                    }
-                                }
-                                // Not a transform object — push the raw result.
-                                self.stack.push(result);
-                            } else {
-                                self.stack.push(result);
-                            }
-                        }
-                        // Sample |> volume/pan Transform — accumulate a per-clip
-                        // channel strip on the sample so a later `at beat(n)`
-                        // one-shot placement is routed through it (its owning
-                        // track's volume + pan). Non-strip transform objects
-                        // (e.g. a stray pattern transform) leave the sample
-                        // untouched. See DAW sprint 565.
-                        (Value::Sample(sample), Value::Object(transform_obj)) => {
-                            let mut new_sample = (**sample).clone();
-                            match transform_obj.get("__transform__") {
-                                Some(Value::String(t)) if &**t == "volume" => {
-                                    if let Some(level) =
-                                        transform_obj.get("level").and_then(Value::as_float)
-                                    {
-                                        new_sample.strip.volume *= level as f32;
-                                    }
-                                }
-                                Some(Value::String(t)) if &**t == "pan" => {
-                                    if let Some(pos) =
-                                        transform_obj.get("position").and_then(Value::as_float)
-                                    {
-                                        new_sample.strip.pan = (pos as f32).clamp(-1.0, 1.0);
-                                    }
-                                }
-                                _ => {}
-                            }
-                            self.stack.push(Value::Sample(self.heap.alloc(new_sample)));
-                        }
-                        // General function application: value |> fn → fn(value)
-                        (_, Value::Closure(_)) => {
-                            self.stack.push(right); // callee first
-                            self.stack.push(left);  // then argument
-                            self.call_value(1)?;
-                        }
-                        (_, Value::NativeFunction(native)) => {
-                            let result = self.call_native(native, &[left])?;
-                            self.stack.push(result);
-                        }
-                        // A `None` operand is transparent, so the live operand
-                        // passes through. `adsr` and `ar` return `None` when no
-                        // audio engine runs.
-                        (_, Value::None) => {
-                            self.stack.push(left);
-                        }
-                        (Value::None, _) => {
-                            self.stack.push(right);
-                        }
-                        _ => {
-                            // Non-signal, non-callable pipe — push right
-                            self.stack.push(right);
-                        }
+                    if let Value::Closure(_) = right {
+                        // Function application: value |> fn → fn(value). The
+                        // call's frame gives the result.
+                        self.stack.push(right); // callee first
+                        self.stack.push(left);  // then argument
+                        self.call_value(1)?;
+                    } else {
+                        let result = self.chain(left, right)?;
+                        self.stack.push(result);
                     }
                 }
 
@@ -9425,6 +9464,181 @@ impl VM {
         result
     }
 
+    /// The value of `left -> right` and `left |> right`: the right side with
+    /// the left side led into it. A closure on the right is called by the
+    /// opcode, which gives it a frame.
+    fn chain(&mut self, left: Value, right: Value) -> Result<Value, RuntimeError> {
+        Ok(match (&left, &right) {
+            (Value::Signal(from_id), Value::Signal(to_id)) => {
+                // The left side feeds the first stage of the right
+                // side's chain, and the arrow's value is the
+                // chain's last stage.
+                let tail = self.connect_stage(from_id.0, to_id.0)?;
+                Value::Signal(SignalId(tail))
+            }
+            // A drum has its own envelope, so an `adsr` or `ar`
+            // stage after it is an error.
+            (Value::DrumSynth { .. } | Value::DrumKit { .. } | Value::Kit(_), Value::Signal(_))
+                if self.amp_envelope_of(&right).is_some() =>
+            {
+                return Err(RuntimeError::new(format!(
+                    "An adsr stage cannot follow {}. A drum has its own envelope. Remove the adsr stage.",
+                    drum_description(&left)
+                )));
+            }
+            // Effects after a drum: the drum heads a chain whose
+            // stages run on the drum's track.
+            (Value::DrumSynth { .. } | Value::DrumKit { .. } | Value::Kit(_), Value::Signal(head)) => {
+                self.check_parts_get_sound(head.0, self.chain_head(head.0)?, None)?;
+                // The drum heads its own copy of the chain.
+                let tail = self.copy_chain(head.0).unwrap_or(head.0);
+                let first = self.chain_head(tail)?;
+                self.drum_chain_heads.insert(first, left.clone());
+                Value::Signal(SignalId(tail))
+            }
+            // A chain after a sample: each stage becomes an
+            // insert of the sample, in order, however the chain
+            // was made. An `adsr` or `ar` stage sets the envelope
+            // of a synth built on the sample. The inserts before
+            // it run per note, the ones after it on the sum of the
+            // notes.
+            (Value::Sample(sample), Value::Signal(node_id)) => {
+                let mut new_sample = (**sample).clone();
+                // The sample lists the chain's stages. Each clip
+                // or note copies them when it is built, so a chain
+                // listed twice runs twice.
+                let stages = self.chain_stages(node_id.0)?;
+                self.check_parts_get_sound(node_id.0, stages[0], None)?;
+                for stage in stages {
+                    match self.amp_envelope_stages.get(&stage).copied() {
+                        Some(_) if new_sample.strip.envelope.is_some() => {
+                            return Err(RuntimeError::new(
+                                "A sample has more than one adsr stage after it. Keep one.",
+                            ));
+                        }
+                        Some(envelope) => {
+                            new_sample.strip.envelope = Some((envelope, new_sample.strip.inserts.len()));
+                        }
+                        None => new_sample.strip.inserts.push(SignalId(stage)),
+                    }
+                }
+                Value::Sample(self.heap.alloc(new_sample))
+            }
+            (_, Value::Signal(_)) if self.amp_envelope_of(&right).is_some() => left,
+            // Track |> Transform
+            (Value::Track(track), Value::Object(transform_obj)) => {
+                if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
+                    self.apply_track_transform(*track, transform_obj, transform_type)?
+                } else {
+                    // Not a transform object: the left side
+                    left
+                }
+            }
+            // Track |> reverse — a transform written without arguments.
+            (Value::Track(track), Value::NativeFunction(native)) if native.min_arity == 0 => {
+                let result = self.call_native(native, &[])?;
+                let transform = match &result {
+                    Value::Object(fields) => match fields.get("__transform__") {
+                        Some(Value::String(kind)) => Some((*fields, kind.clone())),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                match transform {
+                    Some((fields, kind)) => self.apply_track_transform(*track, &fields, &kind)?,
+                    None => result,
+                }
+            }
+            // Track |> fader(…) — the track's level after its effects.
+            (Value::Track(track), Value::Signal(sid))
+                if self.fader_at(*sid).is_some() =>
+            {
+                let mut new_track = (**track).clone();
+                new_track.fader = self.fader_at(*sid);
+                Value::Track(self.heap.alloc(new_track))
+            }
+            // Pattern |> Transform
+            (Value::Pattern(pattern), Value::Object(transform_obj)) => {
+                if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
+                    self.apply_pattern_transform(*pattern, transform_obj, transform_type)?
+                } else {
+                    // Not a transform object: the left side
+                    left
+                }
+            }
+            // Pattern |> NativeFunction
+            //
+            // Two cases:
+            //  1. The native is a zero-argument transform factory (e.g.
+            //     `reverse`) — it returns a transform Object; apply it.
+            //  2. The native takes the pattern as its argument (generic
+            //     call-with-pattern semantics); its result is the value.
+            (Value::Pattern(pattern), Value::NativeFunction(native)) => {
+                // Call with 0 args first (transform factory style).
+                // If arity allows it and the result is a transform object,
+                // apply the transform to the pattern.
+                let try_factory = native.min_arity == 0;
+                let result = if try_factory {
+                    self.call_native(native, &[])?
+                } else {
+                    self.call_native(native, std::slice::from_ref(&left))?
+                };
+
+                if try_factory {
+                    if let Value::Object(ref transform_obj) = result {
+                        if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
+                            let applied = self.apply_pattern_transform(
+                                *pattern,
+                                transform_obj,
+                                transform_type,
+                            )?;
+                            return Ok(applied);
+                        }
+                    }
+                }
+                // Not a transform object: the raw result.
+                result
+            }
+            // Sample |> volume/pan Transform — accumulate a per-clip
+            // channel strip on the sample so a later `at beat(n)`
+            // one-shot placement is routed through it (its owning
+            // track's volume + pan). Non-strip transform objects
+            // (e.g. a stray pattern transform) leave the sample
+            // untouched. See DAW sprint 565.
+            (Value::Sample(sample), Value::Object(transform_obj)) => {
+                let mut new_sample = (**sample).clone();
+                match transform_obj.get("__transform__") {
+                    Some(Value::String(t)) if &**t == "volume" => {
+                        if let Some(level) =
+                            transform_obj.get("level").and_then(Value::as_float)
+                        {
+                            new_sample.strip.volume *= level as f32;
+                        }
+                    }
+                    Some(Value::String(t)) if &**t == "pan" => {
+                        if let Some(pos) =
+                            transform_obj.get("position").and_then(Value::as_float)
+                        {
+                            new_sample.strip.pan = (pos as f32).clamp(-1.0, 1.0);
+                        }
+                    }
+                    _ => {}
+                }
+                Value::Sample(self.heap.alloc(new_sample))
+            }
+            (_, Value::NativeFunction(native)) => self.call_native(native, &[left])?,
+            // A `None` operand is transparent, so the live operand
+            // passes through. `adsr` and `ar` return `None` when no
+            // audio engine runs.
+            (_, Value::None) => left,
+            (Value::None, _) => right,
+            _ => {
+                // Non-signal, non-callable pipe: the right side
+                right
+            }
+        })
+    }
+
     /// Call a native function. When an argument carries a per-note input,
     /// every graph node the native builds itself is recorded in
     /// `per_note_nodes`. The nodes that a closure it calls builds are not:
@@ -9446,6 +9660,9 @@ impl VM {
         // Most calls build no node, and their arguments are not looked at.
         if crate::audio::graph::next_node_id() == first_new {
             return Ok(result);
+        }
+        if let (true, Value::Signal(stage)) = (native.name.ends_with("_mod"), &result) {
+            self.modulated_nodes.insert(stage.0);
         }
         let mut seen = HashSet::new();
         let Some(input) = args.iter().find_map(|arg| per_note_input(arg, &mut seen)) else {
@@ -9645,6 +9862,53 @@ impl VM {
             Some(field) => format!("{field} of {slot}"),
             None => slot,
         }
+    }
+
+    /// Refuse a sum in synth `synth_name` that would lose a part of it: an
+    /// envelope that some parts have and others do not, or a drum, which the
+    /// graph does not play. `chain` is the path of the synth's notes to
+    /// `output`.
+    fn check_sums(
+        &self,
+        output: crate::audio::NodeId,
+        chain: &[crate::audio::NodeId],
+        synth_name: &str,
+    ) -> Result<(), RuntimeError> {
+        let nodes = self.audio_upstream(output.0, &[]);
+        if nodes.iter().any(|node| self.drum_chain_heads.contains_key(node)) {
+            return Err(RuntimeError::new(format!(
+                "Synth `{synth_name}` adds a drum to a sound. A drum plays on its own track, so use two tracks."
+            )));
+        }
+        let envelopes = |node: u32| -> std::collections::BTreeSet<u32> {
+            self.audio_upstream(node, &[]).into_iter().filter(|id| self.amp_envelope_stages.contains_key(id)).collect()
+        };
+        let all = envelopes(output.0);
+        let differ = |node: &u32| {
+            let parts = self.audio_inputs(*node);
+            // An arrow into a sum adds the chain before it to the parts.
+            !self.chain_inputs.contains_key(node) && parts.windows(2).any(|w| envelopes(w[0]) != envelopes(w[1]))
+        };
+        if all.iter().any(|id| !chain.contains(&crate::audio::NodeId(*id))) || (!all.is_empty() && nodes.iter().any(differ)) {
+            return Err(RuntimeError::new(format!(
+                "Synth `{synth_name}` adds sounds that do not share an envelope. \
+                 A synth has one envelope. Put adsr after the sum, or use two tracks."
+            )));
+        }
+        Ok(())
+    }
+
+    /// Whether a sum after `chain[at]` adds a sound that does not come from
+    /// the chain before it. In `(saw(@pitch) -> reverb(0.5)) + sine(@pitch)`
+    /// the sine plays with each note, so the reverb cannot start the part that
+    /// runs on the sum of the notes. A chain led into a sum by an arrow says
+    /// itself that the sum comes after it.
+    fn source_joins_after(&self, chain: &[crate::audio::NodeId], at: usize) -> bool {
+        let trunk = &chain[at.saturating_sub(1)..];
+        chain[at + 1..].iter().filter(|stage| !self.chain_inputs.contains_key(&stage.0)).any(|stage| {
+            let parts = self.audio_inputs(stage.0);
+            parts.into_iter().any(|part| self.audio_upstream(part, trunk).into_iter().any(|node| self.is_source(node)))
+        })
     }
 
     /// Refuse a stage built from a per-note input in `summed`, the part of
@@ -10721,8 +10985,8 @@ mod tests {
         assert_eq!(native.arity, 2);
 
         let native = vm.natives.get("mix").expect("mix should exist");
-        assert_eq!(native.min_arity, 1);
-        assert_eq!(native.arity, 2);
+        assert_eq!(native.min_arity, 1); // the master's record of levels, or 2 to 16 sounds
+        assert_eq!(native.arity, 16);
 
         let native = vm.natives.get("kick").expect("kick should exist");
         assert_eq!(native.min_arity, 0);

@@ -1,5 +1,5 @@
 mod cursor;
-mod keywords;
+pub(crate) mod keywords;
 mod phrase;
 pub mod token;
 

@@ -390,11 +390,7 @@ impl<'a> Parser<'a> {
                         self.span_from(start_span, end_token.span),
                     ))
                 } else {
-                    Err(ParseError::unexpected_token(
-                        vec!["identifier".to_string()],
-                        self.token_to_string(self.peek()),
-                        self.peek().span,
-                    ))
+                    Err(self.expected_identifier())
                 }
             }
             TokenKind::Tilde => {
@@ -407,11 +403,7 @@ impl<'a> Parser<'a> {
                         self.span_from(start_span, end_token.span),
                     ))
                 } else {
-                    Err(ParseError::unexpected_token(
-                        vec!["identifier".to_string()],
-                        self.token_to_string(self.peek()),
-                        self.peek().span,
-                    ))
+                    Err(self.expected_identifier())
                 }
             }
 
@@ -653,13 +645,7 @@ impl<'a> Parser<'a> {
             TokenKind::Out => {
                 Ok(self.advance())
             }
-            _ => {
-                Err(ParseError::unexpected_token(
-                    vec!["identifier".to_string()],
-                    self.token_to_string(&token),
-                    token.span,
-                ))
-            }
+            _ => Err(self.expected_identifier()),
         }
     }
 

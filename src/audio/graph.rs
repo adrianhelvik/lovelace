@@ -801,7 +801,7 @@ impl Processor for VelGain {
     fn reset(&mut self) {}
 
     fn debug_name(&self) -> &'static str {
-        "VelGain"
+        "Amp"
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
@@ -1988,7 +1988,7 @@ impl SeriesChain {
 }
 
 /// Most inputs a node copied out of the graph can have.
-const MAX_NODE_INPUTS: usize = 16;
+pub(crate) const MAX_NODE_INPUTS: usize = 16;
 
 /// Where a node of a chain copy reads one of its inputs.
 #[derive(Clone, Copy, PartialEq)]
@@ -2019,10 +2019,15 @@ impl CopyPlan {
         // The inputs a node reads in the copy. The first stage reads the
         // audio the copy receives, in place of `first_input`, or after its
         // graph inputs when `first_input` is none of them. A later stage
-        // reads the stage before it, as a graph input or after them.
+        // reads the stage before it, as a graph input or after them. Any node
+        // that reads `first_input` reads the received audio too, such as the
+        // sum of a sound and its own delay in `v + (v -> delay(0.2))`.
         let inputs_of = |id: NodeId| -> Option<Vec<PlanInput>> {
             let graph_inputs = &graph.nodes.get(&id)?.inputs;
-            let mut inputs: Vec<PlanInput> = graph_inputs.iter().map(|&input| PlanInput::Node(input)).collect();
+            let mut inputs: Vec<PlanInput> = graph_inputs
+                .iter()
+                .map(|&input| if Some(input) == first_input { PlanInput::Outside } else { PlanInput::Node(input) })
+                .collect();
             let main = match position.get(&id) {
                 Some(0) => Some((first_input, PlanInput::Outside)),
                 Some(&k) => Some((Some(stages[k - 1]), PlanInput::Node(stages[k - 1]))),
@@ -2079,7 +2084,8 @@ enum CopiedInput {
     /// mono signal that meets a stereo one there (see
     /// [`CopiedGraph::mono_in_stereo`]).
     Node { from: usize, edge: Option<usize> },
-    /// The audio the copy receives, which the chain's first stage reads.
+    /// The audio the copy receives. The chain's first stage reads it, and so
+    /// does every node beside it that reads the same signal.
     Outside,
 }
 

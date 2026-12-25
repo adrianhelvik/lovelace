@@ -55,6 +55,28 @@ pub fn lookup_keyword(name: &str) -> Option<TokenKind> {
     }
 }
 
+/// A name to use in place of `keyword`, for the error that says it is taken.
+pub fn other_name(keyword: &str) -> String {
+    match keyword {
+        "drums" => "kit",
+        "synth" | "instrument" => "lead",
+        "track" => "melody",
+        "pattern" => "riff",
+        "section" => "verse",
+        "song" | "piece" => "tune",
+        "layer" => "texture",
+        "bus" => "group_fx",
+        "master" => "main_mix",
+        "audio" => "sound",
+        "sample" => "clip",
+        "effect" => "fx",
+        "over" => "overlay",
+        "out" => "output",
+        _ => return format!("my_{keyword}"),
+    }
+    .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,5 +96,13 @@ mod tests {
         assert_eq!(lookup_keyword("foo"), None);
         assert_eq!(lookup_keyword("Function"), None);
         assert_eq!(lookup_keyword("LET"), None);
+    }
+
+    #[test]
+    fn the_other_name_of_a_keyword_is_not_a_keyword() {
+        for keyword in ["drums", "synth", "instrument", "track", "pattern", "section", "song", "layer", "bus", "master", "audio", "sample", "effect", "over", "out", "at"] {
+            assert!(lookup_keyword(keyword).is_some(), "`{keyword}` is a keyword");
+            assert_eq!(lookup_keyword(&other_name(keyword)), None, "the other name of `{keyword}` must be free");
+        }
     }
 }

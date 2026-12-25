@@ -340,3 +340,39 @@ fn a_chain_with_branches_plays_every_branch_on_a_track_and_a_clip() {
     let expected = "sample v = file(\"tone.wav\")\nsong s { section m { (v |> volume(0.3)) at beat(0)\n (v |> lpf(800) |> volume(0.3)) at beat(0)\n (v |> hpf(2000) |> volume(0.3)) at beat(0) } }\nplay(s)";
     assert_same("clip", &got, expected);
 }
+
+// ── Arithmetic on one sound used twice ─────────────────────────────────────
+
+#[test]
+fn a_sound_added_to_itself_is_twice_as_loud() {
+    for (name, sum, gain) in [
+        ("two", "s + s", 2),
+        ("three", "s + s + s", 3),
+        ("two in a mix", "mix(s, s)", 2),
+        ("three in a mix", "mix(s, s, s)", 3),
+        ("both scaled", "s * 0.5 + s * 1.5", 2),
+        ("a sum added to itself", "{ let two = s + s\n two + two }", 4),
+    ] {
+        for source in ["saw(@pitch)", "supersaw(@pitch, 7, 25, 0.8)", "saw(@pitch) -> lpf(500 + @velocity * 4000)"] {
+            let got = song(&format!("{{ let s = {source}\n {sum} }} -> {ENVELOPE} -> amp(0.1)"), "", "");
+            let expected = song(&format!("{source} -> amp({gain}) -> {ENVELOPE} -> amp(0.1)"), "", "");
+            assert_same(name, &got, &expected);
+        }
+    }
+}
+
+#[test]
+fn a_function_can_add_effects_beside_the_sound_it_is_given() {
+    let functions = "fn wide(s) { s + (s -> delay(0.15, 0.4, 1)) * 0.5 }\n\
+                     fn split() { let a = amp(1)\n a -> (a -> lpf(800)) + (a -> hpf(2000)) }\n";
+    let got = format!("{functions}{}", song(&format!("wide(saw(@pitch) -> {ENVELOPE}) -> amp(0.2)"), "", ""));
+    let expected = song(
+        &format!("{{ let s = saw(@pitch) -> {ENVELOPE}\n mix(s, s -> delay(0.15, 0.4, 1) -> amp(0.5)) }} -> amp(0.2)"),
+        "",
+        "",
+    );
+    assert_same("dry and wet", &got, &expected);
+    let got = format!("{functions}{}", song(&format!("saw(@pitch) -> split() -> {ENVELOPE} -> amp(0.2)"), "", ""));
+    let expected = song(&format!("{{ let a = saw(@pitch)\n {} }} -> {ENVELOPE} -> amp(0.2)", split_inline("a")), "", "");
+    assert_same("split", &got, &expected);
+}

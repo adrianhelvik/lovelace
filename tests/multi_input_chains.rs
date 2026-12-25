@@ -46,7 +46,9 @@ fn assert_sounds_like_sum(synth: &str, parts: [&str; 2]) {
     let a = render(parts[0]);
     let b = render(parts[1]);
     assert!(peak(&a) > 0.01 && peak(&b) > 0.01, "both parts must make sound");
-    let sum: Vec<f32> = a.iter().zip(&b).map(|(x, y)| x + y).collect();
+    // A part without an effect that rings out ends sooner, and is silent then.
+    let at = |part: &[f32], i: usize| part.get(i).copied().unwrap_or(0.0);
+    let sum: Vec<f32> = (0..a.len().max(b.len())).map(|i| at(&a, i) + at(&b, i)).collect();
     let difference = largest_difference(&got, &sum);
     assert!(difference < 1e-4, "`{synth}` must sound like the sum of its parts, the largest difference is {difference}");
 }
@@ -288,5 +290,148 @@ fn a_mono_source_keeps_its_level_beside_a_stereo_source() {
         let sum: Vec<f32> = alone.iter().zip(&wide_alone).map(|(a, b)| a + b).collect();
         let difference = largest_difference(&render(&format!("mix({wide}, {narrow})")), &sum);
         assert!(difference < 1e-4, "the mix in {channels} channels must be the sum of both sources alone, difference {difference}");
+    }
+}
+
+// ── Arithmetic on sounds ───────────────────────────────────────────────────
+
+/// The gain of -6 dB.
+const MINUS_6_DB: f64 = 0.501_187_233_627_272_2;
+
+/// A synth of `body`, with one envelope and a level that leaves headroom.
+fn enveloped(body: &str) -> String {
+    format!("({body}) -> {ENVELOPE} -> amp(0.2)")
+}
+
+#[test]
+fn a_sum_of_sounds_plays_both() {
+    let (saw, sine) = (enveloped("saw(@pitch)"), enveloped("sine(@pitch * 2)"));
+    let parts = [saw.as_str(), sine.as_str()];
+    assert_sounds_like_sum(&enveloped("saw(@pitch) + sine(@pitch * 2)"), parts);
+    assert_sounds_like_sum(&enveloped("sine(@pitch * 2) + saw(@pitch)"), parts);
+    assert_sounds_like(&enveloped("saw(@pitch) + sine(@pitch * 2)"), &enveloped("mix(saw(@pitch), sine(@pitch * 2))"));
+}
+
+#[test]
+fn a_difference_of_sounds_turns_the_second_one_over() {
+    assert_sounds_like_sum(
+        &enveloped("saw(@pitch) - sine(@pitch * 2)"),
+        [&enveloped("saw(@pitch)"), &enveloped("sine(@pitch * 2) -> amp(-1)")],
+    );
+    let silence = render(&enveloped("{ let s = saw(@pitch)\n s - s }"));
+    assert!(peak(&silence) < 1e-6, "a sound minus itself must be silent, peak {}", peak(&silence));
+}
+
+#[test]
+fn a_number_or_decibels_scale_a_sound() {
+    for (scaled, gain) in [
+        ("saw(@pitch) * 0.5", 0.5),
+        ("0.5 * saw(@pitch)", 0.5),
+        ("saw(@pitch) * 2", 2.0),
+        ("saw(@pitch) / 2", 0.5),
+        ("saw(@pitch) / 0.5", 2.0),
+        ("saw(@pitch) * 1/4", 0.25),
+        ("-saw(@pitch)", -1.0),
+        ("saw(@pitch) * -6db", MINUS_6_DB),
+        ("-6db * saw(@pitch)", MINUS_6_DB),
+        ("saw(@pitch) * 0db", 1.0),
+        ("saw(@pitch) / -6db", 1.0 / MINUS_6_DB),
+        ("-(saw(@pitch) * 0.5) * 3 / 2", -0.75),
+    ] {
+        assert_sounds_like(&enveloped(scaled), &enveloped(&format!("saw(@pitch) -> amp({gain})")));
+    }
+}
+
+#[test]
+fn amp_reads_decibels_and_ratios_as_a_gain() {
+    // Measured against the plain saw, so the test does not rest on `amp`.
+    let plain = render(&format!("saw(@pitch) -> {ENVELOPE}"));
+    assert!(peak(&plain) > 0.01, "the saw must sound");
+    for (amp, gain) in [("-6db", MINUS_6_DB), ("0db", 1.0), ("-20db", 0.1), ("1/2", 0.5)] {
+        let got = render(&format!("saw(@pitch) -> amp({amp}) -> {ENVELOPE}"));
+        let expected: Vec<f32> = plain.iter().map(|s| s * gain as f32).collect();
+        let difference = largest_difference(&got, &expected);
+        assert!(difference < 1e-4, "amp({amp}) must be a gain of {gain}, the largest difference is {difference}");
+    }
+}
+
+#[test]
+fn a_longer_sum_and_a_mix_of_many_play_every_sound() {
+    let nested = enveloped("mix(mix(saw(@pitch), sine(@pitch * 2)), triangle(@pitch * 3))");
+    assert_sounds_like(&enveloped("saw(@pitch) + sine(@pitch * 2) + triangle(@pitch * 3)"), &nested);
+    assert_sounds_like(&enveloped("saw(@pitch) + (sine(@pitch * 2) + triangle(@pitch * 3))"), &nested);
+    assert_sounds_like(&enveloped("mix(saw(@pitch), sine(@pitch * 2), triangle(@pitch * 3))"), &nested);
+    assert_sounds_like(
+        &enveloped("saw(@pitch) * 0.5 + 0.3 * sine(@pitch * 2) - triangle(@pitch * 3) / 4"),
+        &enveloped("mix(saw(@pitch) -> amp(0.5), sine(@pitch * 2) -> amp(0.3), triangle(@pitch * 3) -> amp(-0.25))"),
+    );
+    // Sixteen sounds, the most one stage reads.
+    let sixteen = vec!["sine(@pitch) -> amp(0.0625)"; 16].join(", ");
+    assert_sounds_like(&enveloped(&format!("mix({sixteen})")), &enveloped("sine(@pitch)"));
+}
+
+#[test]
+fn a_sum_feeds_the_stages_after_it() {
+    // `+` binds tighter than `->`, so the filter hears the whole sum.
+    for effect in ["lpf(900, 0.3)", "lpf_mod(600, sine(3hz), 400, 0.3)", "drive(3)"] {
+        assert_sounds_like(
+            &format!("saw(@pitch) + sine(@pitch * 2) -> {effect} -> {ENVELOPE} -> amp(0.2)"),
+            &format!("mix(saw(@pitch), sine(@pitch * 2)) -> {effect} -> {ENVELOPE} -> amp(0.2)"),
+        );
+        assert_sounds_like(
+            &format!("saw(@pitch) + sine(@pitch * 2) -> {ENVELOPE} -> {effect} -> amp(0.2)"),
+            &format!("mix(saw(@pitch), sine(@pitch * 2)) -> {ENVELOPE} -> {effect} -> amp(0.2)"),
+        );
+    }
+}
+
+#[test]
+fn a_scaled_effect_is_the_effect_and_then_the_gain() {
+    assert_sounds_like(
+        &format!("saw(@pitch) -> lpf(800) * 0.5 -> {ENVELOPE}"),
+        &format!("saw(@pitch) -> lpf(800) -> amp(0.5) -> {ENVELOPE}"),
+    );
+}
+
+#[test]
+fn every_note_of_a_chord_plays_the_whole_sum() {
+    let chord = |notes: &str, synth: &str| {
+        let source = song(synth).replace("C4:1 >> E4:1 >> G3:2", notes);
+        render_to_samples(&source, 1.0).unwrap_or_else(|e| panic!("`{synth}` must build: {e:?}"))
+    };
+    let synth = enveloped("saw(@pitch) + sine(@pitch * 2) * 0.5");
+    let together = chord("[C4 E4 G4]:1", &synth);
+    let mut apart = vec![0.0f32; together.len()];
+    for note in ["C4:1", "E4:1", "G4:1"] {
+        let alone = chord(note, &synth);
+        assert!(peak(&alone) > 0.01, "{note} must sound");
+        apart.iter_mut().zip(&alone).for_each(|(sum, s)| *sum += s);
+    }
+    let difference = largest_difference(&together, &apart);
+    assert!(difference < 1e-4, "a chord must be the sum of its notes, the largest difference is {difference}");
+    let mixed = chord("[C4 E4 G4]:1", &enveloped("mix(saw(@pitch), sine(@pitch * 2) -> amp(0.5))"));
+    let difference = largest_difference(&together, &mixed);
+    assert!(difference < 1e-4, "a chord must play like the same `mix`, the largest difference is {difference}");
+}
+
+#[test]
+fn the_order_of_a_sum_with_a_reverb_or_a_delay_does_not_matter() {
+    for effect in ["reverb(0.5, 0.3, 0.5)", "delay(0.1, 0.4, 0.5)"] {
+        // Another sound beside the effect plays with each note.
+        for other in ["sine(@pitch * 2)", "sine(110hz)"] {
+            assert_sounds_like(
+                &format!("({other} + (saw(@pitch) -> {effect})) -> amp(0.2)"),
+                &format!("((saw(@pitch) -> {effect}) + {other}) -> amp(0.2)"),
+            );
+        }
+        // The dry sound beside its own effect: both run on all notes together.
+        assert_sounds_like(
+            &format!("{{ let v = saw(@pitch)\n (v -> {effect}) + v }} -> amp(0.2)"),
+            &format!("{{ let v = saw(@pitch)\n v + (v -> {effect}) }} -> amp(0.2)"),
+        );
+        assert_sounds_like_sum(
+            &format!("{{ let v = saw(@pitch) -> {ENVELOPE}\n (v -> {effect}) + v }} -> amp(0.2)"),
+            [&format!("saw(@pitch) -> {ENVELOPE} -> {effect} -> amp(0.2)"), &format!("saw(@pitch) -> {ENVELOPE} -> amp(0.2)")],
+        );
     }
 }

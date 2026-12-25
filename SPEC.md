@@ -1727,6 +1727,8 @@ a + b          // parallel (a and b simultaneously)
 a >> b         // sequential (a then b)
 ```
 
+Between two sounds, `+` mixes them. See 6.1.1a.
+
 #### `->` (Signal Routing)
 
 Routes audio or control signals through processors. Right side must be a signal processor:
@@ -1883,7 +1885,7 @@ chain is written: inside arithmetic, as in `(saw(@pitch) -> fx) * adsr(...)`,
 and inside the arguments of a call, as in `lpf_mod(600, sine(3hz) -> fx,
 400)`.
 
-Arithmetic on a chain continues it for the per-note rule: in
+Scaling a chain continues it for the per-note rule: in
 `(saw(@pitch) -> adsr(...)) * (0.5 + @velocity * 0.5)` the multiplication
 comes after the `adsr`, so its use of `@velocity` is a compile error. The
 check also sees through a block and a conditional to the chain they yield.
@@ -1926,6 +1928,70 @@ A binding that is also read as a value, for example as an argument of another
 call, keeps one instance. It can be a stage once. Using it as a stage more
 than once, or as a stage on the right of an arrow when it holds a chain, is a
 compile error, and so is a binding that uses itself as a stage.
+
+#### 6.1.1a Arithmetic on Sounds
+
+`+`, `-`, `*` and `/` work on sounds. Each is short for stages you could
+write yourself. Levels are what you write: a sum is not turned down to make
+room for its parts.
+
+| Write | Same as |
+|---|---|
+| `a + b` | `mix(a, b)` |
+| `a - b` | `mix(a, b -> amp(-1))` |
+| `s * k`, `k * s` | `s -> amp(k)` |
+| `s / k` | `s -> amp(1 / k)` |
+| `-s` | `s -> amp(-1)` |
+| `s * adsr(...)` | `s -> adsr(...)` |
+
+```lovelace
+// Three layers, one filter, one envelope.
+synth pad = saw(@pitch) + sine(@pitch / 2) * 0.5 + noise() * -24db
+  -> lpf(1200)
+  -> adsr(0.3, 0.4, 0.6, 1.0)
+```
+
+`+` and `*` bind tighter than `->`, so the filter above gets the whole sum. To
+add a sound that has its own stages, use parentheses:
+`(saw(@pitch) -> lpf(800)) + sine(@pitch)`.
+
+The level `k` is a number, a ratio such as `1/2`, decibels or `@velocity`.
+Decibels are the gain they stand for: `s * -6db` and `s -> amp(-6db)` both
+play at 0.501 of the level. `s * @velocity` follows each note, so it goes
+before the `adsr`, as `amp(@velocity)` does (6.1.2). Dividing by zero or by
+`@velocity` is an error.
+
+`mix` takes 2 to 16 sounds: `mix(a, b, c)` is `a + b + c`. A sound can be in a
+sum twice, so `s + s` is `s * 2`.
+
+A synth has one envelope, so the parts of a sum share it. Put the `adsr` after
+the sum, or add effects of one enveloped sound:
+
+```lovelace
+synth keys = {
+  let dry = saw(@pitch) -> adsr(0.01, 0.2, 0.6, 0.3)
+  dry + (dry -> reverb(0.7, 0.3, 1.0)) * -9db
+}
+```
+
+A sum where only some parts have the envelope is an error. For sounds with
+envelopes of their own, use one track for each. In a synth without an `adsr`,
+a `reverb` or a `delay` on one part of a sum runs per note when another part
+brings a sound of its own.
+
+An arrow leads into a sum, not into its parts. In `saw(@pitch) -> lpf(300) +
+hpf(9000)` the filters would get no sound, so it is an error. Give each part
+the sound: with `let x = saw(@pitch)`, write `(x -> lpf(300)) + (x ->
+hpf(9000))`.
+
+These are errors that name the stage to use:
+
+- **A sound times a sound.** Use `tremolo`, `fm` or `adsr`.
+- **A number plus a sound**, as in `lpf(600 + sine(3hz) * 400)`. Use
+  `lpf_mod(600, sine(3hz), 400)`.
+- **A frequency times a sound**, or an `adsr` that is added or scaled alone.
+- **A drum or a sample in a sum.** Each plays on its own track. Effects after
+  a drum can be scaled: `(kick() -> lpf(800)) * 0.5`.
 
 #### 6.1.2 Per-Note and Summed Stages
 

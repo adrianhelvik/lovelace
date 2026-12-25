@@ -1929,12 +1929,22 @@ impl<'a> Parser<'a> {
         if matches!(self.peek().kind, TokenKind::Ident(_)) {
             Ok(self.advance())
         } else {
-            Err(ParseError::unexpected_token(
-                vec!["identifier".to_string()],
-                self.token_to_string(self.peek()),
-                self.peek().span,
-            ))
+            Err(self.expected_identifier())
         }
+    }
+
+    /// The error for a next token that is not the name it should be. A
+    /// keyword there is most often meant as a name, so the error says that the
+    /// word is taken and gives another one.
+    pub(crate) fn expected_identifier(&self) -> ParseError {
+        let token = self.peek();
+        let found = self.token_to_string(token);
+        let mut error = ParseError::unexpected_token(vec!["identifier".to_string()], found.clone(), token.span);
+        if token.kind.is_keyword() {
+            let other = crate::lexer::keywords::other_name(&found);
+            error.message = format!("`{found}` is a keyword; use another name, such as `{other}`");
+        }
+        error
     }
 
     /// Read the optional name string after a declaration's identifier:
