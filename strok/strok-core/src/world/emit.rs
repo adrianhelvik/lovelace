@@ -183,6 +183,9 @@ pub fn emit_world(world: &World) -> String {
         if thing.rotation != [0.0; 3] {
             out += &format!(" rotation={}", triple(thing.rotation));
         }
+        if !thing.visible {
+            out += " visible=false";
+        }
         out += &material(&thing.material, "material");
         out.push('\n');
         out += &material_body(&thing.material, "    ");

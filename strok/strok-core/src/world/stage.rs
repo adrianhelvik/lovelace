@@ -65,7 +65,7 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
         None if solid_floor => Backdrop::Color(STUDIO_GRAY),
         None => Backdrop::Clear,
     };
-    let floor = world.floor.as_ref().map(|floor| {
+    let mut floor = world.floor.as_ref().map(|floor| {
         let plain = floor.material.base.is_none() && floor.material.fill.is_none();
         let mut material = props.material(&[&floor.material], None, 1.0);
         if plain {
@@ -90,7 +90,12 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
         aspect: area.w / area.h.max(1e-9),
     };
     let shot = set.shot();
-    let still: Vec<Vec3> = set.rest.iter().flat_map(corners).collect();
+    let still: Vec<Vec3> = set
+        .rest
+        .iter()
+        .filter(|p| p.visible)
+        .flat_map(corners)
+        .collect();
     let (middle, reach) = extent(&still);
     let room = Set {
         placed: set.rest,
@@ -108,8 +113,17 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
     };
     let seen = placed
         .iter()
+        .filter(|p| p.visible)
         .filter_map(|p| Some((p.thing.name.clone(), project(&lens, world.at, area, p)?)))
         .collect();
+    let mut things: Vec<Thing> = placed
+        .into_iter()
+        .filter(|p| p.visible)
+        .map(|p| p.thing)
+        .collect();
+    let materials = things.iter_mut().map(|t| &mut t.material);
+    let materials = materials.chain(floor.as_mut().map(|f| &mut f.material));
+    let pictures = in_use(props.pictures, materials);
     Stage {
         job: WorldJob {
             width: area.w,
@@ -123,14 +137,32 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
             light,
             backdrop,
             floor,
-            things: placed.into_iter().map(|p| p.thing).collect(),
+            things,
             middle,
             reach,
             room,
-            pictures: props.pictures,
+            pictures,
         },
         seen,
     }
+}
+
+/// The pictures that a material refers to, which then does so by a new number.
+fn in_use<'a>(
+    pictures: Vec<Picture>,
+    materials: impl Iterator<Item = &'a mut Material>,
+) -> Vec<Picture> {
+    let mut old = Vec::new();
+    for picture in materials.filter_map(|m| m.picture.as_mut()) {
+        *picture = old.iter().position(|i| i == picture).unwrap_or_else(|| {
+            old.push(*picture);
+            old.len() - 1
+        });
+    }
+    let mut pictures: Vec<Option<Picture>> = pictures.into_iter().map(Some).collect();
+    old.into_iter()
+        .filter_map(|i| pictures.get_mut(i)?.take())
+        .collect()
 }
 
 fn light(scene: &Scene, spec: Option<&LightSpec>) -> Light {
@@ -500,6 +532,7 @@ struct Placed {
     /// How far it reaches up and down from its center.
     reach: f64,
     flat: bool,
+    visible: bool,
 }
 
 /// Width, height and depth, where open sides follow the ones that are given.
@@ -637,6 +670,7 @@ impl Props<'_> {
             half,
             reach,
             flat,
+            visible: spec.visible,
         })
     }
 
@@ -901,7 +935,13 @@ impl Set<'_> {
                 let name = &found.thing.name;
                 self.rest.iter().filter(|p| p.thing.name == *name).collect()
             }
-            None => self.rest.iter().collect(),
+            None => {
+                let shown: Vec<&Placed> = self.rest.iter().filter(|p| p.visible).collect();
+                match shown.is_empty() {
+                    true => self.rest.iter().collect(),
+                    false => shown,
+                }
+            }
         };
         let framed: Vec<Vec3> = aimed.iter().flat_map(|p| corners(p)).collect();
         let (still, _) = extent(&framed);

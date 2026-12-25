@@ -25,7 +25,7 @@ const SOLID_KEYS: &[&str] = &[
 ];
 const THING_KEYS: &[&str] = &[
     "solid", "shape", "at", "center", "on", "size", "width", "height", "depth", "radius",
-    "rotation", "scale",
+    "rotation", "scale", "visible",
 ];
 const FLOOR_KEYS: &[&str] = &["shadow", "height"];
 const CAMERA_KEYS: &[&str] = &[
@@ -119,6 +119,23 @@ fn vector(line: &Line, key: &str, raw: &str, env: &Env) -> Result<Vec3> {
         Ok(value)
     } else {
         Err(parse_err(line, &format!("{key}= is not a position")))
+    }
+}
+
+/// `true` or `false`, or a number, where 0 is false.
+fn visible(line: &Line, raw: &str, env: &Env) -> Result<bool> {
+    match raw {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ if raw.contains(|c: char| c == '$' || c.is_ascii_digit()) => {
+            Ok(eval_scalar_l(line, raw, env)? != 0.0)
+        }
+        _ => Err(parse_err(
+            line,
+            &format!(
+                "visible= is true or false, or a number that is 0 when it is hidden, not '{raw}'"
+            ),
+        )),
     }
 }
 
@@ -607,6 +624,10 @@ fn parse_thing(line: &Line, body: &[Line], env: &Env) -> Result<ThingSpec> {
             Some(raw) => turn(line, raw, env)?,
             None => [0.0; 3],
         },
+        visible: match attrs.get("visible") {
+            Some(raw) => visible(line, raw, env)?,
+            None => true,
+        },
         material: material(line, &attrs, body, "material", env)?,
     })
 }
@@ -658,6 +679,7 @@ pub(super) fn parse_world_value(
     match prop {
         WorldProp::At => vector(line, "at", raw, env),
         WorldProp::Rotation => turn(line, raw, env),
+        WorldProp::Visible => Ok([f64::from(u8::from(visible(line, raw, env)?)), 0.0, 0.0]),
         _ => Ok([eval_scalar_l(line, raw, env)?, 0.0, 0.0]),
     }
 }
@@ -675,6 +697,7 @@ pub(super) fn parse_world_prop(line: &Line, thing: &str, raw: &str) -> Result<Wo
             WorldProp::Rotation,
             WorldProp::Scale,
             WorldProp::Glow,
+            WorldProp::Visible,
         ];
         (
             props.into_iter().find(|p| p.name() == raw),

@@ -3543,6 +3543,13 @@ fn parse_timeline_track(
         return Err(expected());
     }
 
+    if easing.is_some() && matches!(what, [target, "visible"] if in_world(target)) {
+        return Err(parse_err(
+            line,
+            "ease= has no meaning for visible, which changes when the line ends",
+        ));
+    }
+
     let mut tracks = Vec::new();
     let each = (end - start) / stops.len() as f64;
     let mut from = first;

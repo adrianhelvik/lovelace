@@ -421,6 +421,9 @@ pub struct ThingSpec {
     pub scale: f64,
     /// Degrees around `x`, `y` and `z`.
     pub rotation: Vec3,
+    /// A hidden thing keeps its place, so others can stand on it and cameras
+    /// can look at it.
+    pub visible: bool,
     pub material: MaterialSpec,
 }
 
@@ -503,6 +506,8 @@ pub enum WorldProp {
     Rotation,
     Scale,
     Glow,
+    /// 1 or 0. It changes from one moment to the next, when the line ends.
+    Visible,
     Light(LightValue),
     Exposure,
 }
@@ -514,6 +519,7 @@ impl WorldProp {
             Self::Rotation => "rotation",
             Self::Scale => "scale",
             Self::Glow => "glow",
+            Self::Visible => "visible",
             Self::Light(value) => value.name(),
             Self::Exposure => "exposure",
         }
@@ -522,5 +528,14 @@ impl WorldProp {
     /// Properties with three numbers. The others have one.
     pub fn is_vector(self) -> bool {
         matches!(self, Self::At | Self::Rotation)
+    }
+
+    /// The value `u` of the way from one end to the other.
+    pub fn between(self, from: Vec3, to: Vec3, u: f64) -> Vec3 {
+        match self {
+            Self::Visible if u < 1.0 => from,
+            Self::Visible => to,
+            _ => std::array::from_fn(|i| from[i] + (to[i] - from[i]) * u),
+        }
     }
 }

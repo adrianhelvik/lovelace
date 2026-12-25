@@ -987,6 +987,9 @@ fn emit_skew(sx: f64, sy: f64) -> String {
 }
 
 fn world_value(prop: crate::world::model::WorldProp, value: &[f64; 3]) -> String {
+    if prop == crate::world::model::WorldProp::Visible {
+        return (value[0] != 0.0).to_string();
+    }
     match prop.is_vector() {
         true => value.map(fmt_num).join(","),
         false => fmt_num(value[0]),

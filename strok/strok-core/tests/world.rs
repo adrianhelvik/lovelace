@@ -95,7 +95,7 @@ world room at=10,20 size=300x150 opacity=0.5 blend=screen samples=64 exposure=0.
   place mug solid=vase at=0,0,0 rotation=30
   place ball solid=sphere at=0,0,0 on=mug size=0.1
     material rust
-  place float solid=crate center=1,2,3 rotation=10,20,30 scale=2
+  place float solid=crate center=1,2,3 rotation=10,20,30 scale=2 visible=false
   place page shape=page at=0,0.6,-1 size=1.6x0.9
   camera flat fit=page
   camera wide from=2,1.4,3 look=mug lens=35 aperture=2.8 focus=ball roll=3 exposure=-0.5
@@ -105,6 +105,7 @@ timeline duration=4s
   0s..2s room.mug at 0,0,0 -> 0,1,0
   0s..2s room.mug rotation 0 -> 360
   1s..2s room.ball glow 0 -> 3
+  2s..2s room.float visible false -> true
   0s..4s room.light sun 7 -> 40
 "
     );
@@ -580,4 +581,202 @@ place mark shape=dot at=room.ball.top size=4x4
     };
     assert_eq!(drawn("0,0.1,3"), (true, true));
     assert_eq!(drawn("0,0.1,0.02"), (false, false));
+}
+
+// ── visible ───────────────────────────────────────────────────────────
+
+fn names(stage: &Stage) -> Vec<&str> {
+    stage.job.things.iter().map(|t| t.name.as_str()).collect()
+}
+
+#[test]
+fn a_thing_can_be_hidden_and_says_so_only_then() {
+    let shown = |value: &str| {
+        let scene = scene(&format!(
+            "let on 1\nworld room\n  place a solid=box{value}\n"
+        ));
+        let text = emit_scene(&scene);
+        assert_eq!(parse_file(&text).unwrap().nodes, scene.nodes, "{text}");
+        let visible = world(&scene).things[0].visible;
+        assert_eq!(text.contains("visible=false"), !visible, "{text}");
+        assert!(!text.contains("visible=true"), "{text}");
+        visible
+    };
+    assert!(shown(""));
+    assert!(shown(" visible=true"));
+    assert!(!shown(" visible=false"));
+    assert!(shown(" visible=$on"));
+    assert!(shown(" visible=-0.5"));
+    assert!(!shown(" visible=$on-1"));
+    let thing = |value: &str| error(&format!("world room\n  place a solid=box {value}\n"));
+    mentions(&thing("visible=yes"), &["visible=", "true or false"]);
+    mentions(&thing("visible"), &["visible=", "true or false"]);
+    mentions(&thing("visble=false"), &["visble", "visible"]);
+}
+
+#[test]
+fn a_timeline_shows_and_hides_a_thing_from_one_frame_to_the_next() {
+    let film = |line: &str, frame: u32| {
+        let source = format!(
+            "world room\n  place mug solid=box\n  place cup solid=box at=2,0,0\ntimeline duration=6s\n  {line}\n"
+        );
+        names(&at(&source, f64::from(frame) / 30.0)).contains(&"mug")
+    };
+    let line = "3s..3s room.mug visible false -> true";
+    assert!(!film(line, 0) && !film(line, 89));
+    assert!(film(line, 90) && film(line, 179));
+    // On the way it is still what it was, and changes when the line ends.
+    let line = "1s..3s room.mug visible -> false";
+    assert!(film(line, 0) && film(line, 60) && film(line, 89));
+    assert!(!film(line, 90));
+    let line = "0s..4s room.mug visible true -> false -> true";
+    assert!(film(line, 59) && !film(line, 60) && !film(line, 119) && film(line, 120));
+
+    let source = format!(
+        "{CARDS}world room\n  place mug solid=box\ntimeline duration=6s\n  1s..3s room.mug visible false -> true -> false\n  4s..4s room.mug visible -> true\n"
+    );
+    let scene = parse_file(&source).unwrap();
+    let text = emit_scene(&scene);
+    assert!(
+        text.contains("1s..3s room.mug visible false -> true -> false"),
+        "{text}"
+    );
+    assert!(text.contains("4s..4s room.mug visible -> true"), "{text}");
+    assert_eq!(parse_file(&text).unwrap().timeline, scene.timeline);
+
+    let wrong = |line: &str| {
+        error(&format!(
+            "world room\n  place mug solid=box\ntimeline duration=6s\n  {line}\n"
+        ))
+    };
+    mentions(
+        &wrong("0s..1s room.mug visible no -> true"),
+        &["true or false"],
+    );
+    mentions(
+        &wrong("0s..1s room.mug visible false -> true ease=in-out"),
+        &["ease=", "visible"],
+    );
+    mentions(&wrong("0s..1s room.mug visble false -> true"), &["visible"]);
+}
+
+#[test]
+fn a_hidden_thing_leaves_the_picture_as_if_it_was_never_there() {
+    let room = |hidden: &str| {
+        staged(&format!(
+            "world room
+{hidden}  place ball solid=sphere at=0.5,0,0 size=0.2
+  place page shape=page at=-1,0,0 size=1
+  floor oak
+    fill linear(top, bottom, #ff0000, #0000ff)
+  camera main from=0,1,3 look=0,0.2,0
+"
+        ))
+    };
+    let without = room("");
+    // It has a picture of its own, which nobody needs now.
+    let hidden = room("  place wall shape=profile at=6,0,-9 size=5 visible=false\n");
+    assert_eq!(hidden.job, without.job);
+    assert_eq!(hidden.seen.len(), 2);
+    let shown = room("  place wall shape=profile at=6,0,-9 size=5\n");
+    assert_ne!(shown.job, without.job);
+}
+
+#[test]
+fn what_stands_on_a_hidden_thing_stays_in_its_place() {
+    let room = |visible: bool| {
+        staged(&format!(
+            "world room
+  place ball solid=sphere on=table at=0.1,0,0 size=0.2
+  place table solid=box at=1,0,2 size=1x0.7x1 visible={visible}
+"
+        ))
+    };
+    let (shown, hidden) = (room(true), room(false));
+    assert_eq!(names(&hidden), ["ball"]);
+    assert_eq!(hidden.job.things[0], shown.job.things[0]);
+}
+
+#[test]
+fn a_camera_does_not_jump_when_its_target_is_hidden() {
+    for camera in [
+        "camera main look=mug",
+        "camera main from=1,1,4 look=mug aperture=2",
+        "camera main from=1,1,4 look=cup focus=mug",
+        "camera main fit=page",
+        // Nothing said about the camera: it shows all there will be to see.
+        "camera main lens=35",
+    ] {
+        let film = format!(
+            "world room
+  place mug solid=cylinder at=0.4,0,0 size=0.3 rotation=20
+  place cup solid=box at=-1,0,0 size=0.2
+  place page shape=page at=0,0,-1
+  {camera}
+timeline duration=4s
+  1s..1s room.* visible true -> false
+  3s..3s room.* visible -> true
+"
+        );
+        let [before, during, after] = [0.0, 2.0, 3.5].map(|t| at(&film, t));
+        assert_eq!(names(&before).len(), 3);
+        assert_eq!(names(&during).len(), 0);
+        assert!(during.seen.is_empty());
+        assert_eq!(before.job.lens, during.job.lens, "{camera}");
+        assert_eq!(before.job, after.job, "{camera}");
+        let lamps = |s: &Stage| (s.job.middle, s.job.reach, s.job.room);
+        assert_eq!(lamps(&before), lamps(&during), "{camera}");
+    }
+}
+
+#[test]
+fn a_thing_that_comes_later_has_room_in_the_picture_from_the_start() {
+    let film = "world room
+  place mug solid=box size=0.2
+  place tower solid=box at=2,0,0 size=0.2x2x0.2 visible=false
+timeline duration=4s
+  2s..2s room.tower visible -> true
+";
+    let [before, after] = [0.0, 3.0].map(|t| at(film, t));
+    assert_eq!(names(&before), ["mug"]);
+    assert_eq!(names(&after), ["mug", "tower"]);
+    assert_eq!(before.job.lens, after.job.lens);
+    assert_eq!(before.job.middle, after.job.middle);
+}
+
+#[test]
+fn a_thing_is_seen_when_it_is_visible_and_has_entered() {
+    let film = |line: &str, t: f64| {
+        let source = format!(
+            "world room\n  place mug solid=box\n  place cup solid=box at=2,0,0\ntimeline duration=6s\n  1s..2s room.mug enter pop\n  4s..5s room.mug leave rise\n  {line}\n"
+        );
+        names(&at(&source, t)).contains(&"mug")
+    };
+    let always = "0s..0s room.mug visible true -> true";
+    let gap = "0s..3s room.mug visible true -> true -> false";
+    let never = "0s..0s room.mug visible false -> false";
+    for (t, entered) in [
+        (0.5, false),
+        (1.5, true),
+        (2.5, true),
+        (3.5, true),
+        (5.5, false),
+    ] {
+        assert_eq!(film(always, t), entered, "{t}");
+        assert_eq!(film(gap, t), entered && t < 3.0, "{t}");
+        assert!(!film(never, t), "{t}");
+    }
+}
+
+#[test]
+fn a_label_goes_away_with_the_thing_it_points_at() {
+    let svg = |visible: bool| {
+        let scene = scene(&format!(
+            "world room\n  place ball solid=sphere visible={visible}\nplace mark shape=red at=room.ball.top size=4x4\n"
+        ));
+        validate_references(&scene).unwrap();
+        strok_core::resolve::resolve_scene(&scene)
+    };
+    assert!(svg(true).contains("id=\"mark\""));
+    assert!(!svg(false).contains("id=\"mark\""));
 }

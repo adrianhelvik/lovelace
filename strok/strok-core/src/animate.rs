@@ -1259,7 +1259,7 @@ fn apply_world_track(
         }
         TrackKind::WorldProp { from, to, .. } => {
             let from = from.unwrap_or(*to);
-            let value: [f64; 3] = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * u);
+            let value = prop.unwrap_or(WorldProp::Exposure).between(from, *to, u);
             match prop {
                 Some(WorldProp::Exposure) => found.exposure = Some(value[0]),
                 Some(WorldProp::Light(which)) => {
@@ -1278,6 +1278,11 @@ fn apply_world_track(
                     light.values.push((which, value[0]));
                 }
                 Some(prop) => {
+                    if prop == WorldProp::Visible {
+                        // Cameras and lamps leave room for what comes later.
+                        let rest = found.rest.iter_mut().find(|t| t.name == thing);
+                        rest.into_iter().for_each(|t| t.visible = true);
+                    }
                     let names: Vec<String> = found.things.iter().map(|t| t.name.clone()).collect();
                     let Some(thing) = found.things.iter_mut().find(|t| t.name == thing) else {
                         let names: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -1295,6 +1300,7 @@ fn apply_world_track(
                             thing.material.values.retain(|(v, _)| *v != glow);
                             thing.material.values.push((glow, value[0]));
                         }
+                        WorldProp::Visible => thing.visible = value[0] != 0.0,
                         WorldProp::Light(_) | WorldProp::Exposure => {}
                     }
                 }

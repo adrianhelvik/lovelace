@@ -461,3 +461,47 @@ component screen
     let (pixels, _) = apart(&draw(&source, 1.0 / 32.0), &draw(&source, 1.0));
     assert!(pixels < 1.0, "pixels are off by {pixels:.2}");
 }
+
+#[test]
+fn a_hidden_thing_is_gone_with_its_shadow_and_its_picture() {
+    if !available() {
+        return;
+    }
+    let room = |things: &str| {
+        draw(
+            &format!(
+                "documentsize 160x90
+shape sign template=rectangle
+  fill linear(top, bottom, #ff0000, #00ff00)
+world room
+  light noon
+  floor plaster
+{things}  camera c from=0,0.8,3 look=0,0.2,0
+"
+            ),
+            0.1,
+        )
+    };
+    let ball = "  place ball solid=sphere at=0.6,0,0 size=0.4 material=oak\n";
+    let without = room(ball);
+    let sign = "  place sign shape=sign at=-0.4,0,0.5 size=0.5";
+    assert!(room(&format!("{sign}\n{ball}")) != without);
+    assert!(room(&format!("{sign} visible=false\n{ball}")) == without);
+    // With nothing left there is still a floor and a sky.
+    let empty = room("  place sign shape=sign visible=false\n");
+    assert!(empty.pixels().all(|p| p.0[3] == 255));
+    let floor = empty.get_pixel(80, 80).0;
+    assert!(floor[0] > 60, "{floor:?}");
+}
+
+#[test]
+fn a_world_where_everything_is_hidden_is_an_empty_picture() {
+    if !available() {
+        return;
+    }
+    let empty = draw(
+        "documentsize 80x45\nworld room\n  place ball solid=sphere visible=false\n",
+        0.1,
+    );
+    assert!(empty.pixels().all(|p| p.0[3] == 0));
+}

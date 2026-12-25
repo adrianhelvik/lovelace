@@ -549,10 +549,7 @@ impl TrackKind {
             }
             Self::NodeProp { from, to, .. } => *to = from.as_ref()?.lerp(to, u),
             Self::Camera { from, to, .. } => *to = from.as_ref()?.lerp(to, u),
-            Self::WorldProp { from, to, .. } => {
-                let from = (*from)?;
-                *to = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * u);
-            }
+            Self::WorldProp { prop, from, to, .. } => *to = prop.between((*from)?, *to, u),
             Self::Show { .. } => return None,
         }
         Some(still)
@@ -638,6 +635,7 @@ fn at_rest(scene: &Scene, kind: &TrackKind) -> Result<TrackKind> {
                         WorldProp::At => Some(thing.at),
                         WorldProp::Rotation => Some(thing.rotation),
                         WorldProp::Scale => Some([thing.scale, 0.0, 0.0]),
+                        WorldProp::Visible => Some([f64::from(u8::from(thing.visible)), 0.0, 0.0]),
                         _ => Some([glow_of(scene, thing), 0.0, 0.0]),
                     })
                 }
@@ -930,8 +928,9 @@ impl Showing {
         let found = world.things.iter_mut().find(|t| t.name == thing);
         let found = found.ok_or_else(missing)?;
         if self.seen <= 1e-6 {
-            // As good as nothing, and other things can still stand on it.
+            // As low as nothing, for the things that stand on it.
             found.scale *= 1e-6;
+            found.visible = false;
         } else if self.look == Look::Pop {
             found.scale *= self.seen;
         } else {

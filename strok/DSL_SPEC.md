@@ -996,6 +996,9 @@ world outside
   `solid` line of its own.
 - `rotation=30` around the upright axis, or `rotation=x,y,z`.
 - `scale=`, and any material attribute.
+- `visible=false` to leave it out of the picture, together with its shadow. It keeps
+  its place: what stands `on=` it stays there, and a camera that looks at it does not
+  move. A number works too, where 0 is hidden.
 
 `shape=` stands a flat drawing up in the room, like a poster or a screen. A
 component works too, with everything that moves in it. It is as large as the page,
@@ -1263,6 +1266,7 @@ does.
 | In a world | |
 |---|---|
 | `room.mug at`, `rotation`, `scale`, `glow` | moves or lights up one thing |
+| `room.mug visible false -> true` | changes when the line ends, with nothing in between. `3s..3s` is a cut |
 | `room.mug enter pop` | solid things use `pop`, `rise`, `fall`, `left` and `right` |
 | `room.camera flat -> wide` | goes from one camera to another |
 | `room.light sun`, `heading`, `haze`, `clouds`, `strength`, `eye` | changes the light |
