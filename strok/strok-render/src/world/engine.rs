@@ -220,6 +220,14 @@ pub fn run(
 }
 
 impl Kept {
+    /// Whether the pictures here come from the same files as those of `painter`.
+    fn knows_the_media_of(&self, painter: &Painter<'_>) -> bool {
+        match (&self.media, &painter.media) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+
     /// The picture from an earlier frame, if it looks just the same.
     fn finished(
         &mut self,
@@ -228,11 +236,7 @@ impl Kept {
         size: [u32; 2],
         painter: &Painter<'_>,
     ) -> Option<Arc<Vec<u8>>> {
-        let same = match (&self.media, &painter.media) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (a, b) => a.is_none() && b.is_none(),
-        };
-        if !same {
+        if !self.knows_the_media_of(painter) {
             self.finished.clear();
             self.pictures.clear();
             self.drawings = None;
@@ -485,10 +489,6 @@ impl Engine {
                 wgpu::AccelerationStructureInstanceFlags::empty(),
             ));
         }
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.build_acceleration_structures([], [&scene]);
-        self.gpu.queue.submit([encoder.finish()]);
-
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("world light"),
             layout: &self.trace.get_bind_group_layout(0),
@@ -509,6 +509,19 @@ impl Engine {
                 whole(10, &canvas.wanted),
             ],
         });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.build_acceleration_structures([], [&scene]);
+        // Building the tree over all things reads the trees of their meshes.
+        // wgpu only keeps those in the card's memory for work that builds them
+        // or binds the tree over them. Without this pass, macOS may have moved
+        // them out since the last frame, and the things would be missing.
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.trace);
+            pass.set_bind_group(0, &bindings, &[]);
+            pass.dispatch_workgroups(0, 0, 0);
+        }
+        self.gpu.queue.submit([encoder.finish()]);
         let mut shot = Shot {
             frame,
             wanted: Vec::new(),
@@ -779,7 +792,9 @@ impl Engine {
             let key = (picture.svg.clone(), w, h, picture.cut_out);
             let known = {
                 let kept = self.kept.lock().map_err(|e| e.to_string())?;
-                kept.pictures.get(&key).filter(|_| lasting(&key.0)).cloned()
+                // Another film may have used the card since this one began.
+                let usable = lasting(&key.0) && kept.knows_the_media_of(painter);
+                kept.pictures.get(&key).filter(|_| usable).cloned()
             };
             let drawn = match known {
                 Some(drawn) => drawn,
@@ -1094,7 +1109,7 @@ mod tests {
     use super::*;
     use strok_core::world::materials::named;
     use strok_core::world::vector::rotation;
-    use strok_core::world::{Backdrop, Form, Lens, Light, Material, Thing};
+    use strok_core::world::{Backdrop, Form, Lens, Light, Material, Picture, Thing};
 
     fn ball(material: Material) -> WorldJob {
         WorldJob {
@@ -1290,5 +1305,66 @@ mod tests {
             let expected = if x < 200 { 2.0 } else { 5.0 };
             assert!(sums[20] == expected, "pixel {x} got {} samples", sums[20]);
         }
+    }
+
+    /// macOS moves what has not been used for about a second out of the
+    /// card's memory. In a film, that long can pass between two pictures.
+    #[test]
+    fn things_are_still_there_after_a_pause() {
+        if engine().is_err() {
+            return;
+        }
+        let engine = engine().unwrap();
+        let job = ball(named("rubber").unwrap());
+        let fonts = Arc::new(fontdb::Database::new());
+        let mut kept = engine.kept.lock().unwrap();
+        let mut picture = || {
+            let layout = scene::lay_out(&job);
+            engine
+                .run(&mut kept, &job, layout, 1, [64, 64], &fonts, vec![])
+                .unwrap()
+        };
+        let before = picture();
+        for pause in 1..=2 {
+            std::thread::sleep(Duration::from_secs(2));
+            assert!(picture() == before, "pause {pause} changed the picture");
+        }
+    }
+
+    /// Two films can be drawn at the same time, and have different files
+    /// behind the same name.
+    #[test]
+    fn a_film_never_gets_the_pictures_of_another() {
+        if engine().is_err() {
+            return;
+        }
+        let engine = engine().unwrap();
+        let mut job = ball(Material {
+            picture: Some(0),
+            ..Material::default()
+        });
+        job.pictures.push(Picture {
+            svg: "<svg><image href=\"strok-a-film-of-its-own\"/></svg>".into(),
+            width: 1.0,
+            height: 1.0,
+            cut_out: false,
+        });
+        let media = || -> Option<MediaResolver> { Some(Arc::new(|_| None)) };
+        let (white, black) = (media(), media());
+        let draw = |shade: u8, media: &Option<MediaResolver>| {
+            let painter = Painter {
+                rasterize: &|_, w, h| Ok(vec![shade; (w * h * 4) as usize]),
+                media: media.clone(),
+            };
+            engine.draw_pictures(&job, [64, 64], &painter).unwrap()
+        };
+        // The black film was the last one to use the card.
+        let pictures = draw(0, &black).into_iter().collect();
+        {
+            let mut kept = engine.kept.lock().unwrap();
+            kept.media.clone_from(&black);
+            kept.pictures = pictures;
+        }
+        assert_eq!(draw(255, &white)[0].1.texels[0], u32::MAX);
     }
 }
