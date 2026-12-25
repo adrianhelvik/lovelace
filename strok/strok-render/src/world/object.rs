@@ -149,13 +149,7 @@ fn key(form: &Form) -> String {
 
 /// Stand a part on `y = 0`, in the size it has in the world.
 fn mesh(part: &Part, object: &Object, size: Vec3) -> Mesh {
-    let (low, whole) = (object.low, object.size());
-    // A flat thing has no depth to stretch.
-    let by: Vec3 = std::array::from_fn(|i| match whole[i] > 1e-9 {
-        true => size[i] / whole[i],
-        false => 1.0,
-    });
-    let foot = [low[0] + whole[0] / 2.0, low[1], low[2] + whole[2] / 2.0];
+    let foot = object.foot();
     let corners = part.positions.iter().zip(&part.normals).zip(&part.uvs);
     let vertices = corners.map(|((p, n), uv)| Vertex {
         position: std::array::from_fn(|i| (p[i] - foot[i]) as f32),
@@ -167,7 +161,7 @@ fn mesh(part: &Part, object: &Object, size: Vec3) -> Mesh {
         vertices: vertices.collect(),
         indices: part.indices.clone(),
     };
-    mesh.stretched(by)
+    mesh.stretched(object.stretch(size))
 }
 
 /// How many pixels a picture on a thing needs to look sharp.

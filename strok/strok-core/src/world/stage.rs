@@ -39,19 +39,7 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
         pictures: Vec::new(),
         drawings: HashMap::new(),
     };
-    let ground = world.floor.as_ref().map_or(0.0, |floor| floor.height);
-    let placed = props.place_all(&world.things, ground);
-    let rest = if world.rest == world.things {
-        None
-    } else {
-        // Only their places matter, so their pictures are thrown away.
-        let mut props = Props {
-            scene,
-            pictures: Vec::new(),
-            drawings: std::mem::take(&mut props.drawings),
-        };
-        Some(props.place_all(&world.rest, ground))
-    };
+    let (placed, rest) = props.arrange(world);
 
     let light = light(scene, world.light.as_ref());
     let studio = matches!(light, Light::Studio { .. } | Light::Dark);
@@ -89,7 +77,7 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
         rest: rest.as_deref().unwrap_or(&placed),
         aspect: area.w / area.h.max(1e-9),
     };
-    let shot = set.shot();
+    let lens = set.shot().lens(world);
     let still: Vec<Vec3> = set
         .rest
         .iter()
@@ -102,15 +90,6 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
         ..set
     }
     .farthest_camera(middle);
-    let lens = Lens {
-        eye: shot.eye(),
-        forward: shot.forward,
-        up: shot.up,
-        half_width: shot.half_width,
-        opening: shot.opening,
-        focus: shot.distance,
-        exposure: shot.exposure + world.exposure.unwrap_or(0.0),
-    };
     let seen = placed
         .iter()
         .filter(|p| p.visible)
@@ -145,6 +124,49 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
         },
         seen,
     }
+}
+
+/// A thing where it stands, whether it is seen or not.
+pub(super) struct Standing<'a> {
+    pub spec: &'a ThingSpec,
+    pub form: Form,
+    pub turn: [Vec3; 3],
+    /// The point under its middle that it stands on.
+    pub at: Vec3,
+    pub center: Vec3,
+    /// Width, height and depth along its own axes.
+    pub size: Vec3,
+}
+
+/// The things of a world in their places, with where the camera is and the
+/// point it looks at.
+pub(super) fn arranged<'a>(scene: &Scene, world: &'a World) -> (Vec<Standing<'a>>, Vec3, Vec3) {
+    let area = world.size.unwrap_or(scene.document_size);
+    let mut props = Props {
+        scene,
+        pictures: Vec::new(),
+        drawings: HashMap::new(),
+    };
+    let (placed, rest) = props.arrange(world);
+    let shot = Set {
+        world,
+        placed: &placed,
+        rest: rest.as_deref().unwrap_or(&placed),
+        aspect: area.w / area.h.max(1e-9),
+    }
+    .shot();
+    let (eye, look) = (shot.eye(), shot.look());
+    let standing = placed.into_iter().filter_map(|p| {
+        Some(Standing {
+            spec: world.things.iter().find(|t| t.name == p.thing.name)?,
+            form: p.thing.form,
+            turn: p.thing.turn,
+            at: sub(p.center, [0.0, p.reach, 0.0]),
+            center: p.center,
+            size: p.size,
+        })
+    });
+    (standing.collect(), eye, look)
 }
 
 /// The pictures that a material refers to, which then does so by a new number.
@@ -527,6 +549,7 @@ fn room_around(shape: &Shape) -> f64 {
 struct Placed {
     thing: Thing,
     center: Vec3,
+    size: Vec3,
     /// Half its size, along its own axes.
     half: Vec3,
     /// How far it reaches up and down from its center.
@@ -566,6 +589,23 @@ fn reach(form: &Form, turn: &[Vec3; 3], half: Vec3) -> f64 {
 }
 
 impl Props<'_> {
+    /// The things of a world as they are now, and at rest when that is
+    /// something else.
+    fn arrange(&mut self, world: &World) -> (Vec<Placed>, Option<Vec<Placed>>) {
+        let ground = world.floor.as_ref().map_or(0.0, |floor| floor.height);
+        let placed = self.place_all(&world.things, ground);
+        if world.rest == world.things {
+            return (placed, None);
+        }
+        // Only their places matter, so their pictures are thrown away.
+        let mut still = Props {
+            scene: self.scene,
+            pictures: Vec::new(),
+            drawings: std::mem::take(&mut self.drawings),
+        };
+        (placed, Some(still.place_all(&world.rest, ground)))
+    }
+
     /// Everything in its place. Things stand on the `ground` when nothing else
     /// is below them.
     fn place_all(&mut self, things: &[ThingSpec], ground: f64) -> Vec<Placed> {
@@ -667,6 +707,7 @@ impl Props<'_> {
                 at: [0.0; 3],
             },
             center: [0.0; 3],
+            size,
             half,
             reach,
             flat,
@@ -798,12 +839,31 @@ struct Shot {
     forward: Vec3,
     up: Vec3,
     distance: f64,
+    /// How far away the point is that the camera looks at. It can focus on
+    /// something else.
+    gaze: f64,
     half_width: f64,
     opening: f64,
     exposure: f64,
 }
 
 impl Shot {
+    fn lens(&self, world: &World) -> Lens {
+        Lens {
+            eye: self.eye(),
+            forward: self.forward,
+            up: self.up,
+            half_width: self.half_width,
+            opening: self.opening,
+            focus: self.distance,
+            exposure: self.exposure + world.exposure.unwrap_or(0.0),
+        }
+    }
+
+    fn look(&self) -> Vec3 {
+        add(self.eye(), scale(self.forward, self.gaze))
+    }
+
     fn eye(&self) -> Vec3 {
         sub(self.pivot, scale(self.forward, self.distance))
     }
@@ -821,6 +881,7 @@ impl Shot {
             forward,
             up,
             distance: share(self.distance, to.distance),
+            gaze: share(self.gaze, to.gaze),
             half_width: share(self.half_width, to.half_width),
             opening: number(self.opening, to.opening).max(0.0),
             exposure: number(self.exposure, to.exposure),
@@ -918,6 +979,7 @@ impl Set<'_> {
                 forward: scale(page.thing.turn[2], -1.0),
                 up: page.thing.turn[1],
                 distance,
+                gaze: distance.max(1e-6),
                 half_width,
                 opening: camera.aperture.map_or(0.0, |f| opening(distance, lens, f)),
                 exposure,
@@ -1014,6 +1076,7 @@ impl Set<'_> {
             forward,
             up,
             distance: focus,
+            gaze: distance.max(1e-6),
             half_width,
             opening: opening(focus, lens, camera.aperture.unwrap_or(8.0)),
             exposure,

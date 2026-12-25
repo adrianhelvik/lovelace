@@ -6,7 +6,8 @@ use lovelace::audition::{Passage, Position};
 use serde::Serialize;
 use strok_core::animate::TimelineClock;
 use strok_core::resolve::element_bboxes;
-use strok_core::scene::SceneNode;
+use strok_core::scene::{Scene, SceneNode};
+use strok_core::world::survey::{self, survey, Extent, Extremes};
 use strok_render::{target_dimensions, RenderContext, RenderOptions};
 
 use crate::{evaluate_frame, media::VideoMediaCache, AnimateOptions, RenderPlan};
@@ -80,6 +81,52 @@ pub struct Layer {
     pub kind: String,
     /// Bounds as [x, y, width, height] in document coordinates.
     pub bbox: Option<[f64; 4]>,
+}
+
+/// What stands in the worlds of a scene, and where they are filmed from.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Room {
+    pub things: Vec<Thing>,
+    pub cameras: Vec<survey::Camera>,
+}
+
+/// A thing in a world, on the page and in the room.
+#[derive(Debug, Clone, Serialize)]
+pub struct Thing {
+    pub name: String,
+    pub kind: &'static str,
+    pub visible: bool,
+    /// Bounds as [x, y, width, height] in document coordinates. A thing that is
+    /// hidden or behind the camera has none.
+    pub bbox: Option<[f64; 4]>,
+    pub world: Extent,
+}
+
+/// A micrometer when a unit is a meter. Models are stored in single precision,
+/// which would otherwise fill the reply with digits that mean nothing.
+fn tidy<const N: usize>(values: [f64; N]) -> [f64; N] {
+    // Adding zero turns -0 into 0.
+    values.map(|v| (v * 1e6).round() / 1e6 + 0.0)
+}
+
+fn tidy_extent(extent: &Extent) -> Extent {
+    let far = &extent.extremes;
+    Extent {
+        at: tidy(extent.at),
+        center: tidy(extent.center),
+        size: tidy(extent.size),
+        rotation: tidy(extent.rotation),
+        min: tidy(extent.min),
+        max: tidy(extent.max),
+        extremes: Extremes {
+            min_x: tidy(far.min_x),
+            max_x: tidy(far.max_x),
+            min_y: tidy(far.min_y),
+            max_y: tidy(far.max_y),
+            min_z: tidy(far.min_z),
+            max_z: tidy(far.max_z),
+        },
+    }
 }
 
 impl Preview {
@@ -225,8 +272,8 @@ impl Preview {
         Ok(png)
     }
 
-    /// Return visible document nodes in paint order for single-scene previews.
-    pub fn layers(&self, time: f64) -> Result<Vec<Layer>> {
+    /// The scene as it is at one moment. A sequence has no scene of its own.
+    fn scene_at(&self, time: f64) -> Result<Option<Scene>> {
         let time = self.clamped_time(time)?;
         let RenderPlan::Single {
             source,
@@ -237,15 +284,45 @@ impl Preview {
             ..
         } = &self.plan
         else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         let context = track.timeline_context(time, *duration, *fps);
-        let scene = evaluate_frame(
-            source,
-            file_path.as_deref(),
-            context,
-            self.scheme.as_deref(),
-        )?;
+        let scheme = self.scheme.as_deref();
+        evaluate_frame(source, file_path.as_deref(), context, scheme).map(Some)
+    }
+
+    /// Return what stands in the worlds of a single scene, in the order it is
+    /// written.
+    pub fn room(&self, time: f64) -> Result<Room> {
+        let Some(scene) = self.scene_at(time)? else {
+            return Ok(Room::default());
+        };
+        let found = survey(&scene);
+        let things = found.things.into_iter().map(|thing| Thing {
+            name: thing.name,
+            kind: thing.kind,
+            visible: thing.visible,
+            bbox: thing
+                .bbox
+                .map(|(x0, y0, x1, y1)| tidy([x0, y0, x1 - x0, y1 - y0])),
+            world: tidy_extent(&thing.world),
+        });
+        let cameras = found.cameras.into_iter().map(|camera| survey::Camera {
+            eye: tidy(camera.eye),
+            look: tidy(camera.look),
+            ..camera
+        });
+        Ok(Room {
+            things: things.collect(),
+            cameras: cameras.collect(),
+        })
+    }
+
+    /// Return visible document nodes in paint order for single-scene previews.
+    pub fn layers(&self, time: f64) -> Result<Vec<Layer>> {
+        let Some(scene) = self.scene_at(time)? else {
+            return Ok(Vec::new());
+        };
         let boxes = element_bboxes(&scene);
         Ok(scene
             .nodes
@@ -334,6 +411,53 @@ group fixed at=30,4
         assert!(has_world(&format!(
             "documentsize 64x32\ncomponent stage\n  {inside}\ninstance one from=stage\n"
         )));
+    }
+
+    #[test]
+    fn a_room_is_measured_beside_the_layers() {
+        let source = "documentsize 64x32
+world room
+  place mug solid=box at=0,0,0 size=0.3
+  place lid solid=box on=mug size=0.1 visible=false
+  camera a from=0,0.6,3 look=0,0.3,0
+timeline duration=2s
+  0s..2s room.mug at 0,0,0 -> 0.1,0,0 ease=linear
+";
+        let preview = Preview::new(source, None, &AnimateOptions::default()).unwrap();
+        let layers = preview.layers(1.0).unwrap();
+        // The things are not layers, since a person cannot drag them on the page.
+        assert_eq!(layers.len(), 1);
+        assert_eq!((&*layers[0].name, &*layers[0].kind), ("room", "world"));
+
+        let room = preview.room(1.0).unwrap();
+        let said = serde_json::to_value(&room).unwrap();
+        assert_eq!(
+            said["things"][0]["world"],
+            serde_json::json!({
+                "at": [0.05, 0.0, 0.0],
+                "center": [0.05, 0.15, 0.0],
+                "size": [0.3, 0.3, 0.3],
+                "rotation": [0.0, 0.0, 0.0],
+                "min": [-0.1, 0.0, -0.15],
+                "max": [0.2, 0.3, 0.15],
+                "extremes": {
+                    "min_x": [-0.1, 0.15, 0.0], "max_x": [0.2, 0.15, 0.0],
+                    "min_y": [0.05, 0.0, 0.0], "max_y": [0.05, 0.3, 0.0],
+                    "min_z": [0.05, 0.15, -0.15], "max_z": [0.05, 0.15, 0.15],
+                },
+            })
+        );
+        let [x, y, w, h] = room.things[0].bbox.unwrap();
+        assert!(x > 0.0 && y > 0.0 && x + w < 64.0 && y + h < 32.0);
+        assert!(!room.things[1].visible && room.things[1].bbox.is_none());
+        assert_eq!(room.things[1].world.at, [0.05, 0.3, 0.0]);
+        assert_eq!(
+            said["cameras"],
+            serde_json::json!([{"world": "room", "eye": [0.0, 0.6, 3.0], "look": [0.0, 0.3, 0.0]}])
+        );
+
+        let flat = Preview::new(CARD, None, &AnimateOptions::default()).unwrap();
+        assert!(flat.room(0.0).unwrap().things.is_empty());
     }
 
     #[test]

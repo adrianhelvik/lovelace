@@ -16,6 +16,7 @@ pub mod materials;
 pub mod model;
 pub mod object;
 pub mod stage;
+pub mod survey;
 
 pub use emit::{emit_material, emit_solid, emit_world};
 pub use job::*;

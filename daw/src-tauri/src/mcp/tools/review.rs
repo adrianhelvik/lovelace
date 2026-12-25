@@ -75,7 +75,7 @@ pub(super) fn definitions() -> Vec<Value> {
                 "at": {"type": "array", "items": {"oneOf": [{"type": "number", "minimum": 0},{"type": "string"}]}, "maxItems": MAX_FRAMES, "default": [0], "description": "Zero-based positions, e.g. [0, 1.25, \"4beats\", \"2bars\"]. Use [] for timeline only."},
                 "width": {"type": "integer", "minimum": 1, "maximum": MAX_WIDTH, "default": DEFAULT_WIDTH, "description": "PNG width. Up to four megapixels across all frames."},
                 "quality": quality_schema(FRAME_QUALITY),
-                "layers": {"type": "boolean", "default": false, "description": "Include names and bounds in document coordinates at the first frame of a single scene."},
+                "layers": {"type": "boolean", "default": false, "description": "Measure a single scene at the first position in `at`. `layers` holds names and bounds on the page. With a `world` in it, `things` holds the place, size and rotation of every thing in the room, the box around it from min to max, and the points that reach the furthest, such as the tip of a spout. `cameras` tells where each world is filmed from. A thing without a bbox is hidden or behind the camera. For a sequence, preview one shot with `file`."},
                 "audio_duration_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 10, "description": "Also return this many seconds of WAV from the first position."}
             })), &[]),
             "annotations": {"readOnlyHint": true}
@@ -351,7 +351,13 @@ pub(super) fn preview_video(args: &Args, cache: &mut AudioCache) -> Result<Outpu
         if !info.shots.is_empty() {
             return Err("For layers, preview the individual .strok shot using `file`. Omit `layers` for a sequence.".into());
         }
-        meta["layers"] = json!(preview.layers(times[0]).map_err(|e| format!("{e:#}"))?);
+        let failed = |e| format!("{e:#}");
+        meta["layers"] = json!(preview.layers(times[0]).map_err(failed)?);
+        if info.has_world {
+            let room = preview.room(times[0]).map_err(failed)?;
+            meta["things"] = json!(room.things);
+            meta["cameras"] = json!(room.cameras);
+        }
     }
     let clip = audio_duration
         .map(|length| composition.listen(&info, times[0], length))

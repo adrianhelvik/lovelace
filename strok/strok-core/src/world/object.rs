@@ -223,6 +223,22 @@ impl Object {
         sub(self.high, self.low)
     }
 
+    /// The middle of its lowest side at rest, which is what it stands on.
+    pub fn foot(&self) -> Vec3 {
+        let (low, whole) = (self.low, self.size());
+        [low[0] + whole[0] / 2.0, low[1], low[2] + whole[2] / 2.0]
+    }
+
+    /// How much each side is stretched when it gets another `size`.
+    pub fn stretch(&self, size: Vec3) -> Vec3 {
+        let whole = self.size();
+        // A flat thing has no depth to stretch.
+        std::array::from_fn(|i| match whole[i] > 1e-9 {
+            true => size[i] / whole[i],
+            false => 1.0,
+        })
+    }
+
     /// Its animations and how many seconds they last.
     pub fn clips(&self) -> Vec<(String, f64)> {
         let clips = self.document.animations();

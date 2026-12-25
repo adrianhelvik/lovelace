@@ -780,3 +780,184 @@ fn a_label_goes_away_with_the_thing_it_points_at() {
     assert!(svg(true).contains("id=\"mark\""));
     assert!(!svg(false).contains("id=\"mark\""));
 }
+
+// ── What stands where ─────────────────────────────────────────────────
+
+mod measured {
+    use super::*;
+    use strok_core::world::survey::{survey, Measured, Survey};
+
+    fn look(body: &str, t: f64) -> Survey {
+        let source = format!("{CARDS}{body}");
+        let time = TimeContext {
+            t,
+            ..TimeContext::default()
+        };
+        survey(&evaluate_source_at(&source, None, time, None).unwrap())
+    }
+
+    fn only(place: &str) -> Measured {
+        let mut found = look(&format!("world room\n  place it {place}\n"), 0.0).things;
+        assert_eq!(found.len(), 1);
+        found.remove(0)
+    }
+
+    #[test]
+    fn a_cube_is_where_it_was_put() {
+        let cube = only("solid=box at=2,0,-3 size=1");
+        assert_eq!((cube.name.as_str(), cube.kind), ("room.it", "box"));
+        assert!(cube.visible);
+        let place = cube.world;
+        near(&place.at, &[2.0, 0.0, -3.0]);
+        near(&place.center, &[2.0, 0.5, -3.0]);
+        near(&place.size, &[1.0, 1.0, 1.0]);
+        near(&place.rotation, &[0.0, 0.0, 0.0]);
+        near(&place.min, &[1.5, 0.0, -3.5]);
+        near(&place.max, &[2.5, 1.0, -2.5]);
+        // The middle of the side that reaches the furthest.
+        near(&place.extremes.max_y, &[2.0, 1.0, -3.0]);
+        near(&place.extremes.min_x, &[1.5, 0.5, -3.0]);
+    }
+
+    #[test]
+    fn a_turned_cube_reaches_out_with_its_edges() {
+        let diagonal = 0.5_f64.sqrt();
+        let place = only("solid=box at=0,0,0 size=1 rotation=45").world;
+        near(&place.min, &[-diagonal, 0.0, -diagonal]);
+        near(&place.max, &[diagonal, 1.0, diagonal]);
+        near(&place.extremes.max_x, &[diagonal, 0.5, 0.0]);
+        near(&place.size, &[1.0, 1.0, 1.0]);
+        near(&place.rotation, &[0.0, 45.0, 0.0]);
+    }
+
+    #[test]
+    fn at_and_center_differ_when_a_thing_is_tilted() {
+        let diagonal = 0.5_f64.sqrt();
+        // It stands on its edge, so its middle is half a diagonal up.
+        let standing = only("solid=box at=1,0,0 size=1 rotation=0,0,45").world;
+        near(&standing.at, &[1.0, 0.0, 0.0]);
+        near(&standing.center, &[1.0, diagonal, 0.0]);
+        near(&standing.min, &[1.0 - diagonal, 0.0, -0.5]);
+        let floating = only("solid=box center=1,0,0 size=1 rotation=0,0,45").world;
+        near(&floating.center, &[1.0, 0.0, 0.0]);
+        near(&floating.at, &[1.0, -diagonal, 0.0]);
+        near(&floating.max, &[1.0 + diagonal, diagonal, 0.5]);
+    }
+
+    #[test]
+    fn round_things_are_not_as_large_as_the_box_around_them() {
+        let half = 0.5_f64.sqrt() / 2.0;
+        let ball = only("solid=sphere center=0,0,0 size=1 rotation=30,40,50").world;
+        near(&ball.max, &[0.5, 0.5, 0.5]);
+        near(&ball.min, &[-0.5, -0.5, -0.5]);
+        // Half the height and half the width of the can, at 45 degrees.
+        let can = only("solid=cylinder center=0,0,0 size=1x1x1 rotation=0,0,45").world;
+        near(&can.max, &[2.0 * half, 2.0 * half, 0.5]);
+        // The tip of a cone that lies down, and the rim of its base.
+        let cone = only("solid=cone center=0,0,0 size=1x2x1 rotation=0,0,-90").world;
+        near(&cone.extremes.max_x, &[1.0, 0.0, 0.0]);
+        near(&cone.extremes.max_y, &[-1.0, 0.5, 0.0]);
+        let pill = only("solid=capsule center=0,0,0 size=1x2x1 rotation=0,0,45").world;
+        near(&pill.max, &[half + 0.5, half + 0.5, 0.5]);
+        let ring = only("solid=torus center=0,0,0 size=1x0.2x1 rotation=90,0,0").world;
+        near(&ring.max, &[0.5, 0.5, 0.1]);
+    }
+
+    #[test]
+    fn a_flat_drawing_is_as_large_as_what_is_on_it() {
+        let page = only("shape=page at=0,0,0 size=2x1");
+        assert_eq!(page.kind, "component");
+        near(&page.world.min, &[-1.0, 0.0, 0.0]);
+        near(&page.world.max, &[1.0, 1.0, 0.0]);
+        assert_eq!(only("shape=red at=0,0,0 size=1").kind, "shape");
+    }
+
+    const TWO: &str = "world room
+  place mug solid=box at=0,0,0 size=1
+  place back solid=box at=0,0,9 size=1
+  camera a from=0,0.5,4 look=0,0.5,0
+";
+
+    #[test]
+    fn what_is_hidden_or_behind_the_camera_has_a_place_but_no_box_on_the_page() {
+        let found = look(TWO, 0.0);
+        let [mug, back] = &found.things[..] else {
+            panic!("two things");
+        };
+        assert!(mug.bbox.is_some());
+        assert!(back.visible && back.bbox.is_none());
+        near(&back.world.min, &[-0.5, 0.0, 8.5]);
+
+        let found = look(&TWO.replace("place mug", "place mug visible=false"), 0.0);
+        let hidden = &found.things[0];
+        assert!(!hidden.visible && hidden.bbox.is_none());
+        near(&hidden.world.max, &[0.5, 1.0, 0.5]);
+    }
+
+    #[test]
+    fn a_camera_tells_where_it_stands_and_what_it_looks_at() {
+        let camera = |body: &str, t| look(body, t).cameras.remove(0);
+        let still = camera(TWO, 0.0);
+        assert_eq!(still.world, "room");
+        near(&still.eye, &[0.0, 0.5, 4.0]);
+        near(&still.look, &[0.0, 0.5, 0.0]);
+
+        // The middle of the mug, and not the side that is in focus.
+        let mug = camera(&TWO.replace("look=0,0.5,0", "look=mug focus=back"), 0.0);
+        near(&mug.look, &[0.0, 0.5, 0.0]);
+
+        let moving = format!(
+            "{TWO}  camera b from=0,0.5,8 look=0,0.5,0
+timeline duration=2s
+  0s..1s room.camera a -> b
+"
+        );
+        near(&camera(&moving, 1.5).eye, &[0.0, 0.5, 8.0]);
+    }
+
+    #[test]
+    fn things_are_measured_at_the_moment_that_is_asked_for() {
+        let body = "world room
+  place mug solid=box at=0,0,0 size=1
+timeline duration=2s
+  0s..2s room.mug at 0,0,0 -> 4,0,0 ease=linear
+";
+        near(&look(body, 0.5).things[0].world.at, &[1.0, 0.0, 0.0]);
+        near(&look(body, 1.0).things[0].world.max, &[2.5, 1.0, 0.5]);
+    }
+
+    #[test]
+    fn a_world_inside_other_things_keeps_its_coordinates_and_moves_on_the_page() {
+        let world = "world room size=200x100
+  place mug solid=box at=1,0,0 size=1
+  camera a from=0,0.5,4 look=0,0.5,0
+";
+        let inside = format!("  {}", world.trim_end().replace('\n', "\n  "));
+        let plain = look(world, 0.0).things.remove(0);
+        let (x0, y0, x1, y1) = plain.bbox.unwrap();
+
+        let mut found = look(&format!("group g at=30,40 scale=2\n{inside}\n"), 0.0);
+        let grouped = found.things.remove(0);
+        assert_eq!(grouped.name, "room.mug");
+        near(&grouped.world.min, &plain.world.min);
+        let b = grouped.bbox.unwrap();
+        let moved = [
+            30.0 + 2.0 * x0,
+            40.0 + 2.0 * y0,
+            30.0 + 2.0 * x1,
+            40.0 + 2.0 * y1,
+        ];
+        near(&[b.0, b.1, b.2, b.3], &moved);
+
+        let body = format!("component stage\n{inside}\ninstance one from=stage at=5,6\n");
+        let mut found = look(&body, 0.0);
+        assert_eq!(found.cameras[0].world, "one.room");
+        let placed = found.things.remove(0);
+        assert_eq!(placed.name, "one.room.mug");
+        let b = placed.bbox.unwrap();
+        near(
+            &[b.0, b.1, b.2, b.3],
+            &[x0 + 5.0, y0 + 6.0, x1 + 5.0, y1 + 6.0],
+        );
+    }
+}

@@ -8,7 +8,7 @@ mod shelf;
 mod soundtrack;
 mod watch;
 
-pub use preview::{Layer, Preview, PreviewClock, PreviewInfo, PreviewShot};
+pub use preview::{Layer, Preview, PreviewClock, PreviewInfo, PreviewShot, Room, Thing};
 pub use watch::{watch_animation, AudioCache};
 
 pub use soundtrack::frame_time;

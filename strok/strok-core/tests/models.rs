@@ -188,3 +188,41 @@ fn a_photo_can_be_the_light() {
     assert!(film("\"room.hdr\" sun=40").is_err());
     assert!(film("noon eye=2").is_err());
 }
+
+#[test]
+fn the_extremes_of_a_model_come_from_its_triangles() {
+    use strok_core::world::survey::{survey, Extent};
+    let place = |solid: &str, place: &str, t| -> Extent {
+        survey(&scene(solid, place, t)).things.remove(0).world
+    };
+    let rest = place("", "", 0.0);
+    assert!(close(rest.min, [-1.0, 0.0, -0.25]), "{:?}", rest.min);
+    assert!(close(rest.max, [1.0, 1.0, 0.25]), "{:?}", rest.max);
+    assert!(close(rest.extremes.max_y, [0.0, 1.0, 0.0]));
+
+    // An animation carries it out of the box that it stands in at rest.
+    let risen = place(" clip=Rise", " scale=2", 1.0);
+    assert!(close(risen.center, [0.0, 1.0, 0.0]), "{:?}", risen.center);
+    assert!(close(risen.min, [-2.0, 1.0, -0.5]), "{:?}", risen.min);
+    assert!(close(risen.max, [2.0, 3.0, 0.5]), "{:?}", risen.max);
+
+    // Half of a quarter turn puts a corner on top.
+    let tipped = place(" clip=Tip moment=0.5", "", 0.0);
+    let reach = (1.0 + 0.5) / 2_f64.sqrt();
+    assert!(
+        close(tipped.max, [reach, 0.5 + reach, 0.25]),
+        "{:?}",
+        tipped.max
+    );
+    let top = tipped.extremes.max_y;
+    assert!((top[0].abs() - 0.5 / 2_f64.sqrt()).abs() < 1e-5, "{top:?}");
+
+    // The same turn from the document gives the same corners.
+    let turned = place("", " rotation=0,0,45", 0.0);
+    assert!(close(turned.min, [-reach, 0.0, -0.25]), "{:?}", turned.min);
+    assert!(
+        close(turned.max, [reach, 2.0 * reach, 0.25]),
+        "{:?}",
+        turned.max
+    );
+}

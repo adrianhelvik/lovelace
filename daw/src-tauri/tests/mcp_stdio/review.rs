@@ -151,6 +151,49 @@ fn a_standalone_sequence_uses_its_own_clock_and_tracks_score_edits() {
 }
 
 #[test]
+fn a_room_is_measured_with_the_real_corners_of_its_models() {
+    if !strok_render::world::available() {
+        eprintln!("SKIPPED: worlds need a graphics card with ray tracing");
+        return;
+    }
+    let models = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../strok/strok-core/tests/models/room.strok");
+    let source = "documentsize 200x100
+solid crate template=model src=\"crate.glb\" clip=Rise
+world room
+  place box solid=crate at=0,0,0
+  place spare solid=box at=3,0,0 size=1 visible=false
+  camera front from=0,1,9 look=0,1,0
+timeline duration=2s
+";
+    let mut server = Server::start();
+    let args = json!({"source": source, "path": models, "at": [1, 0], "width": 64, "layers": true});
+    let (meta, _) = review(&mut server, "preview_video", args.clone());
+    assert_eq!(meta["layers"], json!([{"name": "room", "kind": "world", "bbox": [0.0, 0.0, 200.0, 100.0]}]));
+    let [model, spare] = meta["things"].as_array().unwrap().as_slice() else {
+        panic!("{}", meta["things"]);
+    };
+    assert_eq!((&model["name"], &model["kind"]), (&json!("room.box"), &json!("model")));
+    // The clip has lifted it by a half after one second.
+    assert_eq!(model["world"]["at"], json!([0.0, 0.0, 0.0]));
+    assert_eq!(model["world"]["size"], json!([2.0, 1.0, 0.5]));
+    assert_eq!(model["world"]["min"], json!([-1.0, 0.5, -0.25]));
+    assert_eq!(model["world"]["max"], json!([1.0, 1.5, 0.25]));
+    assert_eq!(model["world"]["extremes"]["max_y"], json!([0.0, 1.5, 0.0]));
+    assert_eq!(model["bbox"].as_array().unwrap().len(), 4);
+    assert_eq!((&spare["visible"], &spare["bbox"]), (&json!(false), &Value::Null));
+    assert_eq!(meta["cameras"], json!([{"world": "room", "eye": [0.0, 1.0, 9.0], "look": [0.0, 1.0, 0.0]}]));
+
+    // Nothing is added to a reply that did not ask, or has no world.
+    let mut quiet = args;
+    quiet["layers"] = json!(false);
+    let (meta, _) = review(&mut server, "preview_video", quiet);
+    assert!(meta.get("things").is_none() && meta.get("cameras").is_none());
+    let flat = json!({"source": "documentsize 20x10", "layers": true, "width": 20});
+    let (meta, _) = review(&mut server, "preview_video", flat);
+    assert!(meta.get("things").is_none() && meta.get("cameras").is_none());
+}
+
+#[test]
 fn preview_rejects_mistakes_without_losing_the_connection() {
     let mut server = Server::start();
     let mut args = json!({"source": "documentsize 320x180"});
