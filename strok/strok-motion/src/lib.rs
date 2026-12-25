@@ -259,10 +259,14 @@ enum RenderPlan {
 }
 
 impl RenderPlan {
+    /// The plan for something that is exported, which needs a song that works.
     fn build(source: &str, file_path: Option<&Path>, opts: &AnimateOptions) -> Result<Self> {
-        Self::build_with_fallback(source, file_path, opts, opts.fallback_duration)
+        let plan = Self::build_with_fallback(source, file_path, opts, opts.fallback_duration)?;
+        plan.track().require_song()?;
+        Ok(plan)
     }
 
+    /// The plan for a preview. See [`Soundtrack::require_song`].
     fn build_with_fallback(
         source: &str,
         file_path: Option<&Path>,

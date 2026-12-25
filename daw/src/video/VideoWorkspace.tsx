@@ -332,7 +332,7 @@ export default function VideoWorkspace(props: Props) {
           <Stage info={info()} model={model()} image={preview.image()} layers={preview.layers()} source={source()}
             playing={clock.playing()} selectedLine={selection()} select={select} edit={edit} reveal={reveal}
             draft={preview.setDraft} suggestWidth={setWidth} warn={warn} />
-          <Show when={message() || preview.error()}>{(error) => (
+          <Show when={message() || preview.error() || info().note}>{(error) => (
             <div class="video-diagnostic" role="alert">
               <span>{error()}</span>
               <Show when={message()} fallback={<button class="v-button" onClick={() => showSource(true)}>Source</button>}>

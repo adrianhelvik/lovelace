@@ -135,6 +135,14 @@ it("prepares a picture again when the song it follows changes, and leaves the ot
   expect(prepared()).toHaveLength(4);
 });
 
+it("says why a picture does not hear its song, and still shows it", async () => {
+  const note = "The picture is shown as if the song was silent: could not listen to the song: bass: expected a value";
+  tauri.respond("video_prepare", { id: 1, info: { width: 1280, height: 720, duration: 12, fps: 30, shots: [], has_audio: false, follows_song: true, note } });
+  await openWorkspace();
+  expect((await screen.findByRole("alert")).textContent).toContain("bass: expected a value");
+  expect(screen.getByAltText("Strøk preview").getAttribute("src")).toMatch(/^blob:frame-/);
+});
+
 it("moves an animated object and its entire path together without changing timing or easing", () => {
   const text = title + "timeline duration=4s fps=30\n  0s..3s disc at 30,80 -> 52,60 ease=in\n";
   const model = parseVideoSource(text);

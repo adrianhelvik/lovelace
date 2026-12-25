@@ -5,6 +5,7 @@
 //! (`title enter rise`). [`settle`] fills in the first two, and [`show`] draws
 //! the third.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use crate::animate::{
@@ -82,6 +83,35 @@ impl Look {
 /// Named moments of a timeline, in seconds.
 pub type Cues = BTreeMap<String, f64>;
 
+/// The identifier of a section, which is the one that the text of a song has:
+/// `"Big Drop"` is `big_drop`, and `"2"` is `section_2`.
+fn section_ident(name: &str) -> String {
+    let mut ident = String::new();
+    for c in name.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            ident.push(c);
+        } else if !ident.ends_with('_') && !ident.is_empty() {
+            ident.push('_');
+        }
+    }
+    let ident = ident.trim_end_matches('_');
+    match ident.chars().next() {
+        None => "untitled_section".into(),
+        Some(c) if c.is_ascii_digit() => format!("section_{ident}"),
+        Some(_) => ident.into(),
+    }
+}
+
+/// What to write in a timeline for a section: its name, or else its identifier.
+fn section_moment(name: &str) -> Cow<'_, str> {
+    let plain = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    if !name.is_empty() && name.chars().all(plain) && TimeValue::parse(name).is_err() {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(section_ident(name))
+    }
+}
+
 /// Read a time such as `2s`, `4bars`, `drop` or `drop+1beat`.
 pub fn moment(
     raw: &str,
@@ -100,7 +130,11 @@ pub fn moment(
                 Some((name, nth)) => (name, nth.parse::<usize>().ok()?.checked_sub(1)?),
                 None => (name, 0),
             };
-            let mut found = sections.iter().filter(|(n, _)| n == name);
+            let as_written = sections.iter().any(|(n, _)| n == name);
+            let mut found = sections.iter().filter(|(n, _)| match as_written {
+                true => n == name,
+                false => section_ident(n) == name,
+            });
             found.nth(nth).map(|(_, start)| *start)
         })
     };
@@ -120,8 +154,12 @@ pub fn moment(
         }
     }
     let sections = clock.map_or(&[][..], |c| &c.sections);
+    let sections: Vec<_> = sections
+        .iter()
+        .map(|(name, _)| section_moment(name))
+        .collect();
     let mut names: Vec<&str> = cues.keys().map(String::as_str).collect();
-    names.extend(sections.iter().map(|(name, _)| name.as_str()));
+    names.extend(sections.iter().map(|name| name.as_ref()));
     let mut message = format!("'{raw}' is not a time such as 2s, 3beats or 4bars");
     if names.is_empty() {
         message += &format!(". To give a moment a name, write `cue {raw} 4bars` above");

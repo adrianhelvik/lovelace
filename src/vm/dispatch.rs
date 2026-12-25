@@ -4536,7 +4536,19 @@ impl VM {
         // recomputed at note-on via the voice's set_param("velocity"). This is
         // the general-mechanism replacement for a dedicated `gain_vel` native.
         self.define_native("amp", 1, |vm, args| {
-            let (base, vel) = gain_of(&args[0]).or_else(|| args[0].as_affine()).unwrap_or((1.0, 0.0));
+            let level = gain_of(&args[0]).or_else(|| args[0].as_affine());
+            let Some((base, vel)) = level.filter(|(base, vel)| base.is_finite() && vel.is_finite()) else {
+                let got = match &args[0] {
+                    Value::Ratio { denom: 0, .. } => "a division by zero".to_string(),
+                    Value::Int(_) | Value::Float(_) | Value::Decibel(_) | Value::NoteParam { .. } => {
+                        "a number that is not finite".to_string()
+                    }
+                    other => format!("a value of type {}", other.type_name()),
+                };
+                return Err(RuntimeError::new(format!(
+                    "amp() needs a level such as 0.5, -6db or @velocity, and got {got}."
+                )));
+            };
             let processor = Box::new(crate::audio::VelGain::new(base as f32, vel as f32));
 
             let audio = vm.audio.as_mut()

@@ -470,6 +470,10 @@ impl Layout {
         if let Some(floor) = &job.floor {
             self.add_floor(job, floor, paper_white);
         }
+        if self.items.is_empty() {
+            // The card cannot bind empty buffers. Mask 0 is never hit by a ray.
+            self.push_floor(Shape::Panel, Surface::default(), None, 0.0, 0);
+        }
         Ok(())
     }
 

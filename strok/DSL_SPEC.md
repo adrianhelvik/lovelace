@@ -1247,7 +1247,8 @@ A negative time starts with the last one.
 
 **Moments can have names.** `cue <name> <time>` gives one a name, and the sections of
 an attached `.lace` score have names already. Add or subtract a time from either.
-When a section is played several times, `chorus.2` is the second one. In a shot of a
+When a section is played several times, `chorus.2` is the second one. A section called
+"Big Drop" is `big_drop` here, and `section="Big Drop"` in a `shot`. In a shot of a
 `sequence`, times count from where the shot begins, and the names still mean the same
 moments of the score.
 
@@ -1346,7 +1347,8 @@ stems and the names of the sections then come from the mix of that song, and the
 picture changes when the song does. The stems have the names that the tracks have in
 the text of the song: a track called "Lead Vocal" is `$stem_lead_vocal`. An `audio=`
 of its own always wins. A stem that does not exist is 0, and the preview says which
-ones there are.
+ones there are. While the song has an error, a preview is shown as if the song was
+silent and says why. An export stops with the error.
 
 ### 6. Shaders: pictures computed per pixel
 

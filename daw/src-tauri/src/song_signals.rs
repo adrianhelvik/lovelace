@@ -147,6 +147,8 @@ fn sound_of(session: &Session) -> Result<Value, String> {
     song.metronome_volume = 0.0;
     for track in &mut song.tracks {
         (track.notes, track.icon, track.automation_view) = (None, None, None);
+        (track.color, track.height) = (None, None);
+        (track.collapsed, track.locked) = (false, false);
     }
     serde_json::to_value(song).map_err(|e| e.to_string())
 }
@@ -317,6 +319,19 @@ play(tide)
         let again = memory.listen(&song, &wanted(&["bass", "ba"])).unwrap();
         assert!(Arc::ptr_eq(&first.signals, &again.signals));
         assert_eq!(memory.renders, 1);
+
+        let looks: [(&str, fn(&mut crate::session::Track)); 4] = [
+            ("color", |track| track.color = Some("#ff8800".into())),
+            ("height", |track| track.height = Some(120.0)),
+            ("collapsed", |track| track.collapsed = true),
+            ("locked", |track| track.locked = true),
+        ];
+        for (name, change) in looks {
+            change(&mut song.tracks[0]);
+            let again = memory.listen(&song, &wanted(&["bass"])).unwrap();
+            assert!(Arc::ptr_eq(&first.signals, &again.signals), "{name}");
+            assert_eq!(memory.renders, 1, "{name}");
+        }
 
         song.tracks[0].muted = true;
         let muted = memory.listen(&song, &wanted(&["bass"])).unwrap();

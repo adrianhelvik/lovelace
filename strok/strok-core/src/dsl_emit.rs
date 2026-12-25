@@ -175,7 +175,9 @@ pub fn emit_scene(scene: &Scene) -> String {
         for shot in &seq.shots {
             out.push_str(&format!("  shot \"{}\"", shot.path));
             if let Some(sec) = &shot.section {
-                out.push_str(&format!(" section={}", sec));
+                let plain = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+                let quote = if sec.chars().all(plain) { "" } else { "\"" };
+                out.push_str(&format!(" section={quote}{sec}{quote}"));
             }
             if let Some(dur) = shot.duration {
                 out.push_str(&format!(" duration={}", dur));

@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytemuck::Zeroable;
@@ -181,6 +181,17 @@ pub fn available() -> bool {
     engine().is_ok()
 }
 
+/// Take the work from earlier frames. A world that panicked can leave half of
+/// its work behind, so the next one starts from nothing.
+fn lock(kept: &Mutex<Kept>) -> MutexGuard<'_, Kept> {
+    kept.lock().unwrap_or_else(|poisoned| {
+        let mut half_done = poisoned.into_inner();
+        *half_done = Kept::default();
+        kept.clear_poison();
+        half_done
+    })
+}
+
 /// Draw a world as straight-alpha RGBA8.
 pub fn run(
     job: &WorldJob,
@@ -190,14 +201,13 @@ pub fn run(
     painter: &Painter<'_>,
 ) -> Result<Arc<Vec<u8>>, String> {
     let engine = engine()?;
-    let kept = || engine.kept.lock().map_err(|e| e.to_string());
-    if let Some(rgba) = kept()?.finished(job, samples, size, painter) {
+    if let Some(rgba) = lock(&engine.kept).finished(job, samples, size, painter) {
         return Ok(rgba);
     }
     // Drawings can hold worlds of their own, so draw them before this world
     // takes the card.
     let drawings = engine.draw_pictures(job, size, painter)?;
-    let kept = &mut *kept()?;
+    let kept = &mut *lock(&engine.kept);
     // Another thread may have drawn the same picture in the meantime.
     if let Some(rgba) = kept.finished(job, samples, size, painter) {
         return Ok(rgba);
@@ -791,7 +801,7 @@ impl Engine {
             let (w, h) = picture_size(job, i, size);
             let key = (picture.svg.clone(), w, h, picture.cut_out);
             let known = {
-                let kept = self.kept.lock().map_err(|e| e.to_string())?;
+                let kept = lock(&self.kept);
                 // Another film may have used the card since this one began.
                 let usable = lasting(&key.0) && kept.knows_the_media_of(painter);
                 kept.pictures.get(&key).filter(|_| usable).cloned()
@@ -1152,7 +1162,7 @@ mod tests {
         layout.sky = SkyKey::Even(1.0);
         let fonts = Arc::new(fontdb::Database::new());
         let engine = engine().unwrap();
-        let mut kept = engine.kept.lock().unwrap();
+        let mut kept = lock(&engine.kept);
         let samples = job.samples;
         let rgba = engine
             .run(&mut kept, &job, layout, samples, [64, 64], &fonts, vec![])
@@ -1168,6 +1178,57 @@ mod tests {
             sum / n
         };
         (mean(24..40, 24..40), mean(0..4, 0..4))
+    }
+
+    #[test]
+    fn a_world_that_could_not_be_drawn_does_not_stop_the_next_one() {
+        let Ok(engine) = engine() else {
+            return;
+        };
+        let broken = std::thread::spawn(|| {
+            let _kept = engine.kept.lock();
+            panic!("a world that cannot be drawn");
+        });
+        assert!(broken.join().is_err());
+
+        let rasterize = |_: &str, _: u32, _: u32| Err("there are no drawings".to_string());
+        let painter = Painter {
+            rasterize: &rasterize,
+            media: None,
+        };
+        let fonts = Arc::new(fontdb::Database::new());
+        for _ in 0..2 {
+            let drawn = run(&ball(Material::default()), 4, [64, 64], &fonts, &painter);
+            assert_eq!(drawn.unwrap().len(), 64 * 64 * 4);
+        }
+    }
+
+    #[test]
+    fn what_was_kept_by_a_world_that_could_not_be_drawn_is_forgotten() {
+        let kept = Mutex::new(Kept::default());
+        let broken = std::thread::scope(|scope| {
+            let half_done = scope.spawn(|| {
+                let mut kept = kept.lock().unwrap();
+                kept.finished.push(Finished {
+                    job: ball(Material::default()),
+                    samples: 1,
+                    size: [1, 1],
+                    rgba: Arc::default(),
+                });
+                panic!("a world that cannot be drawn");
+            });
+            half_done.join().is_err()
+        });
+        assert!(broken && lock(&kept).finished.is_empty());
+
+        // Only once: the work of the next world is kept as usual.
+        lock(&kept).finished.push(Finished {
+            job: ball(Material::default()),
+            samples: 1,
+            size: [1, 1],
+            rgba: Arc::default(),
+        });
+        assert_eq!(lock(&kept).finished.len(), 1);
     }
 
     #[test]
@@ -1258,7 +1319,7 @@ mod tests {
         });
         let engine = engine().unwrap();
         let fonts = Arc::new(fontdb::Database::new());
-        let mut kept = engine.kept.lock().unwrap();
+        let mut kept = lock(&engine.kept);
         let mut shot = engine
             .set_up(
                 &mut kept,
@@ -1290,7 +1351,7 @@ mod tests {
         let job = ball(named("rubber").unwrap());
         let engine = engine().unwrap();
         let fonts = Arc::new(fontdb::Database::new());
-        let mut kept = engine.kept.lock().unwrap();
+        let mut kept = lock(&engine.kept);
         let size = [330, 251];
         let layout = scene::lay_out(&job);
         let mut shot = engine
@@ -1317,7 +1378,7 @@ mod tests {
         let engine = engine().unwrap();
         let job = ball(named("rubber").unwrap());
         let fonts = Arc::new(fontdb::Database::new());
-        let mut kept = engine.kept.lock().unwrap();
+        let mut kept = lock(&engine.kept);
         let mut picture = || {
             let layout = scene::lay_out(&job);
             engine
@@ -1361,7 +1422,7 @@ mod tests {
         // The black film was the last one to use the card.
         let pictures = draw(0, &black).into_iter().collect();
         {
-            let mut kept = engine.kept.lock().unwrap();
+            let mut kept = lock(&engine.kept);
             kept.media.clone_from(&black);
             kept.pictures = pictures;
         }

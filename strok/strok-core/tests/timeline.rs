@@ -381,6 +381,70 @@ fn moments_before_a_shot_begins_are_still_moments() {
 }
 
 #[test]
+fn a_shot_keeps_a_section_with_a_space_in_its_name() {
+    let source = "documentsize 20x20\nsequence fps=10\n  shot \"a.strok\" section=\"Big Drop\"\n  \
+                  shot \"a.strok\" section=intro\n";
+    let once = parse_file_at(source, clock(0.0)).unwrap();
+    let text = emit_scene(&once);
+    let twice = parse_file_at(&text, clock(0.0)).unwrap();
+    let sections = |scene: &Scene| -> Vec<_> {
+        let shots = &scene.sequence.as_ref().unwrap().shots;
+        shots
+            .iter()
+            .map(|shot| shot.section.clone().unwrap())
+            .collect()
+    };
+    assert_eq!(sections(&once), ["Big Drop", "intro"]);
+    assert_eq!(sections(&twice), ["Big Drop", "intro"], "{text}");
+}
+
+/// When `span` begins and ends in a song with these sections.
+fn span_in(sections: &[(&str, f64)], span: &str) -> Result<(f64, f64), String> {
+    let sections = sections.iter().map(|(name, at)| (name.to_string(), *at));
+    let time =
+        TimeContext::at_seconds(0.0, 10.0, 30.0).with_timeline_clock(Arc::new(TimelineClock {
+            beats_per_bar: 4.0,
+            points: vec![TempoPoint {
+                beat: 0.0,
+                seconds: 0.0,
+                bpm: 120.0,
+            }],
+            sections: sections.collect(),
+        }));
+    let source = format!("{PAGE}timeline duration=10s\n  {span} title opacity 1 -> 0\n");
+    let scene = parse_file_at(&source, time).map_err(|e| e.to_string())?;
+    let track = &scene.timeline.unwrap().tracks[0];
+    Ok((track.start, track.end))
+}
+
+#[test]
+fn a_section_with_a_space_in_its_name_is_a_moment() {
+    let song = [("Intro", 0.0), ("Big Drop", 4.0), ("Big Drop", 8.0)];
+    assert_eq!(span_in(&song, "big_drop..8s"), Ok((4.0, 8.0)));
+    assert_eq!(span_in(&song, "big_drop+1beat..big_drop.2"), Ok((4.5, 8.0)));
+    assert_eq!(span_in(&song, "Intro..intro+2s"), Ok((0.0, 2.0)));
+
+    // The name as it is written goes first.
+    let both = [("Drop", 2.0), ("drop", 5.0)];
+    assert_eq!(span_in(&both, "Drop..drop"), Ok((2.0, 5.0)));
+
+    // An error only has names that can be written in a timeline.
+    let error = span_in(&song, "big_dorp..8s").unwrap_err();
+    assert!(error.contains("There is Intro, big_drop"), "{error}");
+    assert!(error.contains("did you mean 'big_drop'?"), "{error}");
+    assert!(!error.contains("Big Drop"), "{error}");
+}
+
+#[test]
+fn a_section_whose_name_reads_as_a_time_gets_a_name_of_its_own() {
+    let song = [("2", 3.0), ("Verse 1", 4.0), ("Drop-2", 6.0)];
+    assert_eq!(span_in(&song, "section_2..verse_1"), Ok((3.0, 4.0)));
+    assert_eq!(span_in(&song, "drop_2..8s"), Ok((6.0, 8.0)));
+    let error = span_in(&song, "chorus..8s").unwrap_err();
+    assert!(error.contains("section_2, verse_1, "), "{error}");
+}
+
+#[test]
 fn a_component_from_another_file_moves_too() {
     let dir = std::env::temp_dir().join(format!("strok-use-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

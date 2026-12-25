@@ -13,6 +13,8 @@ export interface PreviewInfo {
   has_world?: boolean;
   /** The picture moves with the sound of the song, and changes when it does. */
   follows_song?: boolean;
+  /** Something to know about the picture, such as why the song is not heard. */
+  note?: string;
   clock?: { bpm: number; beats_per_bar: number; changes: [number, number][]; sections?: [string, number][] };
 }
 

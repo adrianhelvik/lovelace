@@ -1324,3 +1324,27 @@ fn a_keyword_used_as_a_name_is_named_in_the_error_with_another_name() {
     let message = render_error("synth = saw(@pitch)");
     assert!(message.contains("expected identifier"), "{message}");
 }
+
+// ── amp needs a level ───────────────────────────────────────────────────────
+
+#[test]
+fn amp_says_so_when_it_does_not_get_a_level() {
+    for bad in ["\"loud\"", "1/0", "[0.5]", "sine(2hz)", "pow(10.0, 400.0)"] {
+        let source = song(&format!("saw(@pitch) -> amp({bad}) -> adsr(0.01, 0.1, 0.8, 0.05)"), "A4:4");
+        let error = render_error(&source);
+        assert!(error.contains("amp() needs a level"), "amp({bad}): {error}");
+    }
+}
+
+#[test]
+fn amp_takes_every_kind_of_level() {
+    let level = |gain: &str| {
+        let samples = render(&format!("sine(@pitch) -> amp({gain}) -> adsr(0.001, 0.01, 1, 0.01)"), "A4:4", 0.5);
+        rms_between(&samples, 0.1, 0.4)
+    };
+    let full = level("1");
+    for (gain, expected) in [("0.5", 0.5), ("1/2", 0.5), ("-6db", 0.501), ("0", 0.0), ("0.5 * @velocity / @velocity", 0.5)] {
+        let heard = level(gain) / full;
+        assert!((heard - expected).abs() < 0.01, "amp({gain}) is {heard}, not {expected}");
+    }
+}

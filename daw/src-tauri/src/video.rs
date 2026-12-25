@@ -437,6 +437,48 @@ mod tests {
     }
 
     #[test]
+    fn a_half_typed_synth_does_not_hide_the_picture_but_stops_an_export() {
+        let mut song = crate::demo_project_session();
+        let works = song.tracks[0].instrument.clone();
+        song.tracks[0].instrument = "saw(@pitch) -> lpf(".into();
+        let studio = Studio::default();
+        let ready = studio.prepare(0, meter("audio_rms"), Some(&song)).unwrap();
+        assert!(ready.info.follows_song);
+        assert!(ready.info.note.unwrap().contains("could not listen to the song"));
+        let plan = studio.get(0).unwrap();
+        assert!(plan.preview.frame(0.4, 100).unwrap().starts_with(b"\x89PNG"));
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("film.mp4");
+        let error = export_movie(&plan.preview, Some(song.clone()), &out, None, None, 1.0, true).unwrap_err();
+        assert!(error.contains("could not listen to the song"), "{error}");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+
+        // It listens again as soon as the synth is finished.
+        song.tracks[0].instrument = works;
+        assert_eq!(studio.prepare(0, meter("audio_rms"), Some(&song)).unwrap().info.note, None);
+    }
+
+    #[test]
+    fn a_section_with_a_space_in_its_name_is_a_moment() {
+        let mut song = crate::demo_project_session();
+        let section = |name: &str, start_bar| crate::session::Section {
+            name: name.into(),
+            start_bar,
+            length_bars: 2.0,
+            track_overrides: Default::default(),
+        };
+        song.sections = vec![section("Intro", 0.0), section("Big Drop", 2.0)];
+        let start = song_signals::sections(&song)[1].start_s;
+        let mut picture = meter("t");
+        picture.source += "timeline duration=8s\n  big_drop..8s bar opacity 1 -> 0\n";
+        let studio = Studio::default();
+        let info = studio.prepare(0, picture, Some(&song)).unwrap().info;
+        assert_eq!(info.clock.sections[1], ("Big Drop".to_string(), start));
+        // The text of the song calls it the same.
+        assert_eq!(crate::song_text::slug("Big Drop"), "big_drop");
+    }
+
+    #[test]
     #[ignore = "renders the full Paper Sun score"]
     fn paper_sun_follows_its_score_and_resolves_all_nine_shots() {
         let path =

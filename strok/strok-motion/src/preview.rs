@@ -206,6 +206,7 @@ impl Preview {
 
     /// Resolve export limits before the host spends time rendering a mix.
     pub fn export_range(&self, passage: Option<&Passage>) -> Result<std::ops::Range<f64>> {
+        self.plan.track().require_song()?;
         self.plan.span(passage)
     }
 
@@ -219,6 +220,7 @@ impl Preview {
         fallback_audio: Option<PathBuf>,
         quality: f64,
     ) -> Result<crate::VideoReport> {
+        self.plan.track().require_song()?;
         let options = AnimateOptions {
             width,
             world_samples: Some(quality),
@@ -561,6 +563,68 @@ timeline duration=2s
             );
         }
         assert_ne!(frames[5], frames[18]);
+    }
+
+    #[test]
+    fn a_broken_song_leaves_the_picture_visible_and_stops_an_export() {
+        let (mut options, _) = host();
+        options.host_audio = Some(HostAudio::new(|_| Err("bass: expected a value".into())));
+        for name in ["audio_rms", "stem_kick"] {
+            let source = meter(name);
+            let preview = Preview::new(&source, None, &options).unwrap();
+            let info = preview.info();
+            let note = info.note.unwrap();
+            assert!(note.contains("bass: expected a value"), "{note}");
+            assert!(!note.contains("no stem"), "{note}");
+            // It is prepared again when the song works.
+            assert!(info.follows_song);
+            assert_eq!(preview.layers(0.5).unwrap()[0].bbox.unwrap()[2], 8.0);
+            assert!(!preview.frame(0.5, 64).unwrap().is_empty());
+
+            let folder = std::env::temp_dir();
+            let out = folder.join(format!("strok-broken-song-{}.mp4", std::process::id()));
+            let failures = [
+                preview.export_range(None).err(),
+                preview.export(&out, None, None, None, 1.0).err(),
+                render_video(&source, None, &options, &out).err(),
+                render_frames_dir(&source, None, &options, &out).err(),
+            ];
+            for (i, failure) in failures.into_iter().enumerate() {
+                let failure = failure.unwrap_or_else(|| panic!("export {i} did not fail"));
+                assert!(failure.to_string().contains("bass: expected"), "{failure}");
+            }
+            assert!(!out.exists());
+        }
+        // A picture that does not listen has nothing to do with the song.
+        let quiet = Preview::new(CARD, None, &options).unwrap();
+        assert!(quiet.info().note.is_none() && quiet.export_range(None).is_ok());
+    }
+
+    #[test]
+    fn a_shot_and_a_moment_find_a_section_with_a_space_in_its_name() {
+        let (mut options, _) = host();
+        options.host_sections[1].name = "Big Drop".into();
+        let timed = format!(
+            "{CARD}timeline duration=2s\n  big_drop..2s moving at 0,0 -> 30,0 ease=linear\n"
+        );
+        let timed = Preview::new(&timed, None, &options).unwrap();
+        assert_eq!(
+            timed.layers(1.5).unwrap()[0].bbox,
+            Some([15.0, 0.0, 8.0, 8.0])
+        );
+
+        let root = std::env::temp_dir();
+        let shot = format!("strok-spaced-section-{}.strok", std::process::id());
+        let _cleanup = TempFileGuard(root.join(&shot));
+        std::fs::write(root.join(&shot), CARD).unwrap();
+        let film = format!(
+            "documentsize 64x32\nsequence fps=10\n  shot \"{shot}\" section=calm\n  \
+             shot \"{shot}\" section=\"Big Drop\"\n"
+        );
+        let film = Preview::new(&film, Some(&root.join("film.strok")), &options).unwrap();
+        let shots = film.info().shots;
+        assert_eq!(shots[1].name, "Big Drop");
+        assert_eq!((shots[1].start, shots[1].end), (1.0, 2.0));
     }
 
     #[test]

@@ -3,18 +3,26 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use image::RgbaImage;
+use strok_core::animate::{evaluate_source_at, TimeContext};
 use strok_core::dsl_parse::parse_file;
 use strok_core::resolve::resolve_scene;
+use strok_core::scene::Scene;
 use strok_render::{render_svg_string, world, RenderOptions};
 
 fn draw(source: &str, quality: f64) -> RgbaImage {
-    let scene = parse_file(source).unwrap_or_else(|e| panic!("{e}"));
+    paint(
+        &parse_file(source).unwrap_or_else(|e| panic!("{e}")),
+        quality,
+    )
+}
+
+fn paint(scene: &Scene, quality: f64) -> RgbaImage {
     let (w, h) = (scene.document_size.w, scene.document_size.h);
     let options = RenderOptions {
         world_samples: Some(quality),
         ..RenderOptions::default()
     };
-    let svg = resolve_scene(&scene);
+    let svg = resolve_scene(scene);
     let png = render_svg_string(&svg, w as u32, h as u32, w, h, &options).unwrap();
     image::load_from_memory(&png).unwrap().to_rgba8()
 }
@@ -499,9 +507,47 @@ fn a_world_where_everything_is_hidden_is_an_empty_picture() {
     if !available() {
         return;
     }
-    let empty = draw(
-        "documentsize 80x45\nworld room\n  place ball solid=sphere visible=false\n",
-        0.1,
-    );
-    assert!(empty.pixels().all(|p| p.0[3] == 0));
+    let empty = |light: &str, backdrop: &str| {
+        let source = format!(
+            "documentsize 80x45\nworld room\n  light {light}\n{backdrop}  \
+             place ball solid=sphere size=0.4 visible=false\n"
+        );
+        draw(&source, 0.1)
+    };
+    for light in ["noon", "golden-hour", "overcast", "night", "dark", "studio"] {
+        let clear = empty(light, "  backdrop none\n");
+        assert!(clear.pixels().all(|p| p.0[3] == 0), "{light}");
+        // Without a backdrop of its own, a room outdoors shows its sky.
+        let usual = empty(light, "");
+        let outdoors = !["dark", "studio"].contains(&light);
+        let alpha = if outdoors { 255 } else { 0 };
+        assert!(usual.pixels().all(|p| p.0[3] == alpha), "{light}");
+    }
+}
+
+#[test]
+fn a_thing_that_is_about_to_enter_an_empty_world_leaves_the_sky() {
+    if !available() {
+        return;
+    }
+    let source = "documentsize 80x45
+world room
+  light noon
+  place ball solid=sphere size=0.4
+timeline duration=2s
+  0s..1s room.ball enter pop
+";
+    let at = |t: f64| {
+        let time = TimeContext::at_seconds(t, 2.0, 30.0);
+        let scene = evaluate_source_at(source, None, time, None).unwrap();
+        paint(&scene, 0.1)
+    };
+    let (before, after) = (at(0.0), at(1.5));
+    assert!(before.pixels().all(|p| p.0[3] == 255), "there is no sky");
+    let sky = before.get_pixel(40, 22).0;
+    let above = [before.get_pixel(2, 2).0, after.get_pixel(2, 2).0];
+    assert!(near(above[0], above[1], 12), "{above:?} is not one sky");
+    // The ball is in the middle, and nothing of it is there at first.
+    assert!(near(sky, before.get_pixel(2, 22).0, 12), "{sky:?}");
+    assert!(!near(sky, after.get_pixel(40, 22).0, 12), "{sky:?}");
 }

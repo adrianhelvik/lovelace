@@ -106,13 +106,16 @@ describe("timeline time", () => {
     const cues = [{ name: "drop", time: "1bar" }, { name: "loop", time: "loop" }];
     const at = (raw: string) => momentInSeconds(raw, {
       model: { timeline: { bpm: null, cues } }, secondsAt, beatsPerBar: 4,
-      info: { clock: { sections: [["chorus", 6], ["chorus", 9]] } },
+      info: { clock: { sections: [["chorus", 6], ["chorus", 9], ["Big Drop", 12], ["2", 15], ["Big Drop", 20]] } },
     });
     expect(at("drop")).toBe(4);
     expect(at("drop-2beats")).toBeCloseTo(2);
     expect(at("drop+2beats")).toBeCloseTo(5);
     expect(at("chorus.2")).toBe(9);
     expect(at("chorus+500ms")).toBe(6.5);
+    expect(at("big_drop")).toBe(12);
+    expect(at("big_drop.2-1s")).toBe(19);
+    expect(at("section_2")).toBe(15);
     expect(at("loop")).toBeNull();
     expect(at("verse")).toBeNull();
   });

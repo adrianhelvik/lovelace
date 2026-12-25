@@ -43,6 +43,12 @@ interface Timing {
   beatsPerBar: number;
 }
 
+/** The identifier of a section, as in strok-core: "Big Drop" is `big_drop`. */
+function sectionIdent(name: string): string {
+  const ident = name.toLowerCase().replace(/[^\p{Alphabetic}\p{N}]+/gu, "_").replace(/^_|_$/g, "");
+  return !ident ? "untitled_section" : /^[0-9]/.test(ident) ? `section_${ident}` : ident;
+}
+
 /** Read a time, or a moment that has a name: `drop`, `chorus.2`, `drop-1beat`. */
 export function momentInSeconds(raw: string, { model, info, secondsAt, beatsPerBar }: Timing): number | null {
   const bpm = model.timeline?.bpm;
@@ -57,7 +63,9 @@ export function momentInSeconds(raw: string, { model, info, secondsAt, beatsPerB
   const cue = cues.findIndex(({ name }) => name === time);
   if (cue >= 0) return within(cue)(cues[cue]?.time ?? "");
   const [, section, nth] = /^(.+?)(?:\.(\d+))?$/.exec(time) ?? [];
-  const starts = (info.clock?.sections ?? []).filter(([name]) => name === section);
+  const sections = info.clock?.sections ?? [];
+  const written = sections.filter(([name]) => name === section);
+  const starts = written.length ? written : sections.filter(([name]) => sectionIdent(name) === section);
   const start = starts[Number(nth ?? 1) - 1];
   if (start) return start[1];
 

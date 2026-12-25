@@ -70,7 +70,10 @@ pub(super) struct Soundtrack {
     /// takes care of the sound.
     heard: Option<Arc<VideoAudioBundle>>,
     sections: Vec<VideoSection>,
-    /// What is wrong with the names of stems in the document.
+    /// Why the host's song could not be heard. The picture is then shown as if
+    /// the song was silent.
+    unheard: Option<String>,
+    /// What is wrong with the song, or with the names of stems in the document.
     pub note: Option<String>,
     map: BeatMap,
     beats_per_bar: f64,
@@ -106,16 +109,25 @@ impl Soundtrack {
         if let Some(first) = bundle.as_ref().and_then(|b| b.frames.first()) {
             note = missing_stems(&stems, first.stems.keys().map(String::as_str).collect());
         }
-        let mut heard = None;
+        let (mut heard, mut unheard) = (None, None);
         if let Some(HostAudio(listen)) = host.filter(|_| !used.is_empty()) {
             let wanted = Wanted { fps, stems };
-            let found =
-                listen(&wanted).map_err(|e| anyhow!("could not listen to the song: {e}"))?;
-            note = missing_stems(
-                &wanted.stems,
-                found.stems.iter().map(String::as_str).collect(),
-            );
-            heard = Some(found.signals);
+            match listen(&wanted) {
+                Ok(found) => {
+                    note = missing_stems(
+                        &wanted.stems,
+                        found.stems.iter().map(String::as_str).collect(),
+                    );
+                    heard = Some(found.signals);
+                }
+                Err(e) => {
+                    let error = format!("could not listen to the song: {e}");
+                    note = Some(format!(
+                        "The picture is shown as if the song was silent: {error}"
+                    ));
+                    unheard = Some(error);
+                }
+            }
         }
         let sections = match &bundle {
             Some(bundle) => bundle.sections.clone(),
@@ -154,6 +166,7 @@ impl Soundtrack {
             path,
             bundle,
             heard,
+            unheard,
             sections,
             note,
             map,
@@ -215,7 +228,16 @@ impl Soundtrack {
 
     /// Whether the picture changes when the host's song sounds different.
     pub fn follows_host(&self) -> bool {
-        self.heard.is_some()
+        self.heard.is_some() || self.unheard.is_some()
+    }
+
+    /// Fail when the picture needs a song that could not be heard. A preview
+    /// goes on without it, and a finished film must not.
+    pub fn require_song(&self) -> Result<()> {
+        match &self.unheard {
+            Some(error) => bail!("{error}"),
+            None => Ok(()),
+        }
     }
 
     pub fn seconds(&self, position: Position) -> f64 {
