@@ -563,3 +563,122 @@ fn an_exported_movie_moves_with_the_song_like_its_preview() {
         assert!(exported.abs_diff(seen) <= 2, "at {at}s: {exported} and {seen}");
     }
 }
+
+/// The names after a dollar sign, as in `$beat`.
+fn dollar_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split('$').skip(1).map(|rest| {
+        let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        &rest[..end.unwrap_or(rest.len())]
+    })
+}
+
+#[test]
+fn every_example_in_the_guide_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::start();
+    let guide = server.ok_json("composition_guide", json!({}));
+    let guide = guide.as_object().unwrap();
+    let models = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../strok/strok-core/tests/models");
+    std::fs::copy(models.join("crate.glb"), dir.path().join("chair.glb")).unwrap();
+    let (_, logo) = review(&mut server, "preview_video", json!({"source": "documentsize 20x10", "width": 20}));
+    std::fs::write(dir.path().join("logo.png"), bytes(&logo[0], "image", "image/png")).unwrap();
+
+    let scores = ["music", "sounds", "voice", "voice_phrase"];
+    let pictures = ["picture", "logo", "effects", "landscape", "room", "model"];
+    for name in scores {
+        let score = dir.path().join(format!("{name}.lace"));
+        server.ok("write_song_text", json!({"text": guide[name], "save_to": score}));
+    }
+    let page = guide["picture"].as_str().unwrap();
+    for name in pictures {
+        let mut source = guide[name].as_str().unwrap().to_owned();
+        if name == "logo" {
+            source = format!("{page}\n{source}");
+        }
+        let world = source.contains("\nworld ");
+        let at = match world && !strok_render::world::available() {
+            true => json!([]),
+            false => json!([0]),
+        };
+        let args = json!({"song": dir.path().join("sounds.lace"), "source": source, "width": 64,
+                          "path": dir.path().join("main.strok"), "at": at, "layers": true});
+        let (info, _) = review(&mut server, "preview_video", args);
+        assert_eq!(info["timeline"]["note"], Value::Null, "{name}");
+        assert_eq!(info.get("things").is_some(), world && at != json!([]), "{name}");
+    }
+    // Everything else is prose. An example with a new name has to be tried too.
+    for (name, text) in guide {
+        let tried = scores.contains(&name.as_str()) || pictures.contains(&name.as_str());
+        let prose = !text.to_string().contains("\\n");
+        assert_ne!(tried, prose, "is {name} an example or prose?");
+    }
+}
+
+#[test]
+fn every_name_in_the_guide_has_a_value() {
+    let mut server = Server::start();
+    let guide = server.ok_json("composition_guide", json!({}));
+    let prose: Vec<String> = guide
+        .as_object()
+        .unwrap()
+        .values()
+        .map(Value::to_string)
+        .filter(|text| !text.contains("\\n"))
+        .collect();
+    let names: std::collections::BTreeSet<&str> = prose.iter().flat_map(|text| dollar_names(text)).collect();
+    for name in &names {
+        let source = format!(
+            "documentsize 40x40\nshape dot template=ellipse\n  fill #ff0000\nplace dot shape=dot at=${name},0 size=4x4\ntimeline duration=1s\n"
+        );
+        server.ok("preview_video", json!({"source": source, "at": []}));
+    }
+    for name in ["rms", "peak", "bass", "mid", "high", "onset"] {
+        assert!(names.contains(format!("audio_{name}").as_str()), "{name} is not in the guide");
+    }
+    assert!(names.contains("stem_"), "stems are not in the guide");
+
+    // An agent that still writes the short name is told the whole one.
+    let source = "documentsize 40x40\nshape dot template=ellipse\n  fill #ff0000\nplace dot shape=dot at=$rms,0 size=4x4\n";
+    let error = server.error("preview_video", json!({"source": source}));
+    assert!(error.contains("unknown name '$rms'; did you mean '$audio_rms'?"), "{error}");
+}
+
+#[test]
+fn a_model_is_as_large_and_turned_as_the_guide_says() {
+    if !strok_render::world::available() {
+        eprintln!("SKIPPED: worlds need a graphics card with ray tracing");
+        return;
+    }
+    let models = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../strok/strok-core/tests/models/room.strok");
+    let source = "documentsize 200x100
+solid chair template=model src=\"crate.glb\"
+world hall
+  place own solid=chair at=0,0,0
+  place double solid=chair at=3,0,0 scale=2
+  place sized solid=chair at=6,0,0 size=0.5
+  place middle solid=chair center=9,2,0
+  place arrow solid=box at=0,0,4 size=0.2x0.2x2 rotation=30
+  place turned solid=box at=0,0,8 size=2x0.2x0.2 rotation=90,90,0
+  camera front from=0,1,20 look=0,1,0
+";
+    let mut server = Server::start();
+    let args = json!({"source": source, "path": models, "at": [0], "width": 32, "layers": true});
+    let (info, _) = review(&mut server, "preview_video", args);
+    let things = info["things"].as_array().unwrap();
+    let thing = |name: &str| {
+        let found = things.iter().find(|t| t["name"].as_str().unwrap().ends_with(name));
+        &found.unwrap_or_else(|| panic!("{name}: {info}"))["world"]
+    };
+    let side = |name: &str, i: usize| thing(name)["size"][i].as_f64().unwrap();
+    let longest = |name: &str| (0..3).map(|i| side(name, i)).fold(0.0, f64::max);
+    assert!((longest("double") - 2.0 * longest("own")).abs() < 1e-5);
+    assert!((longest("sized") - 0.5).abs() < 1e-5);
+    assert_eq!(thing("middle")["center"], json!([9.0, 2.0, 0.0]));
+    // The front, which points at the viewer, turns to the right.
+    let near = &thing("arrow")["extremes"]["max_z"];
+    assert!(near[0].as_f64().unwrap() > 0.4, "{near}");
+    // Around x first, which only rolls this rod, and then around y.
+    let reach = thing("turned");
+    let length = |i: usize| reach["max"][i].as_f64().unwrap() - reach["min"][i].as_f64().unwrap();
+    assert!((length(2) - 2.0).abs() < 1e-5, "{reach}");
+}

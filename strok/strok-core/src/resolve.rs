@@ -3,6 +3,7 @@
 /// Takes a Scene (shapes + placed instances) and produces an SVG document
 /// that can be rendered by strok-render.
 use crate::error::{Result, StrokError};
+use crate::expr::sound_hint;
 use crate::path_point::{
     path_data_to_svg_d, path_data_to_svg_d_with_rest, placement_transform_matrix,
     placement_transform_matrix_with_rest, CurveMode, Flip, PathData, Placement,
@@ -2835,6 +2836,19 @@ fn resolve_shader_paint(
     palette: &Palette,
     scheme: Option<&str>,
 ) -> Result<()> {
+    for (key, value) in &paint.args {
+        let name = match value {
+            ShaderArg::Color(color) => color.strip_prefix('$'),
+            ShaderArg::Number(_) => None,
+        };
+        let unknown = name.filter(|name| palette.resolve(name, scheme).is_none());
+        if let Some(hint) = unknown.and_then(sound_hint) {
+            return Err(StrokError::ParseError(format!(
+                "{key}={value} in shader({}): {hint}",
+                paint.name
+            )));
+        }
+    }
     check_paint(paint, shaders)?;
     for (_, value) in &mut paint.args {
         resolve_shader_arg(value, palette, scheme)?;
@@ -2848,7 +2862,8 @@ fn resolve_shader_arg(arg: &mut ShaderArg, palette: &Palette, scheme: Option<&st
     };
     if let Some(token) = color.strip_prefix('$') {
         let resolved = palette.resolve(token, scheme).ok_or_else(|| {
-            StrokError::ParseError(format!("undefined variable or color token '${token}'"))
+            let unknown = || format!("undefined variable or color token '${token}'");
+            StrokError::ParseError(sound_hint(token).unwrap_or_else(unknown))
         })?;
         match Color::parse(resolved)? {
             Color::Hex(hex) => *color = hex,

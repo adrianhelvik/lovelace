@@ -3,7 +3,7 @@
 use super::{eval_scalar_l, parse_err, split_layout_args, top_level_eq_pos, Line};
 use crate::diagnostics::suggest;
 use crate::error::{Result, StrokError};
-use crate::expr::Env;
+use crate::expr::{Env, STEM};
 use crate::shader::{validate_param, FinishOp, Shader, ShaderArg, ShaderPaint, MAX_PARAMS};
 use crate::types::{validate_ident, Color};
 
@@ -108,10 +108,12 @@ pub(super) fn parse_shader_paint(line: &Line, raw: &str, env: &Env) -> Result<Sh
 }
 
 /// A color literal, a color token, or a scalar expression. `$name` is a number
-/// when a variable of that name exists, and a color token otherwise.
+/// when a variable of that name exists, and a color token otherwise. A stem is
+/// always a number, so `$stem_kick-1` is one less than it.
 fn parse_arg(line: &Line, raw: &str, env: &Env) -> Result<ShaderArg> {
     let color_token = raw.strip_prefix('$').is_some_and(|name| {
         env.get(name).is_none()
+            && !name.starts_with(STEM)
             && name
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))

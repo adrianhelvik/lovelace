@@ -152,3 +152,46 @@ fn mistakes_come_with_the_likely_fix() {
     let keyword = error(&SCENE.replace("sea calm=0.5", "sea from=0.5"));
     assert!(keyword.contains("'from'"), "{keyword}");
 }
+
+#[test]
+fn a_shader_that_asks_for_rms_is_told_about_audio_rms() {
+    let hint = "unknown name '$rms'; did you mean '$audio_rms'?";
+    // One setting is a number and the other is a color.
+    for (from, to) in [("calm=0.2", "calm=$rms"), ("calm=0.2", "tint=$rms")] {
+        let error = error(&SCENE.replace(from, to));
+        assert!(error.contains(hint), "{to}: {error}");
+        assert!(error.contains(to), "it does not say where: {error}");
+    }
+    // Inside an expression it can only be a number.
+    let error = error(&SCENE.replace("calm=0.2", "calm=0.1+$rms*2"));
+    assert!(error.contains(hint), "{error}");
+}
+
+#[test]
+fn a_color_can_be_called_mid() {
+    let palette = "palette\n  mid #336699\n  rms #ff0000\n\nshape water";
+    let scene = SCENE
+        .replace("shape water", palette)
+        .replace("calm=0.2", "tint=$mid");
+    let resolved = apply_scheme(&parse_file(&scene).unwrap(), None).unwrap();
+    let job = &jobs(&resolve_scene(&resolved))[0];
+    let tint = job.args.iter().find(|(name, _)| name == "tint").unwrap();
+    assert_eq!(tint.1, ShaderArg::Color("#336699".into()));
+
+    let flat = scene.replace("fill shader(sea, tint=$mid)", "fill $mid");
+    let flat = apply_scheme(&parse_file(&flat).unwrap(), None).unwrap();
+    assert!(resolve_scene(&flat).contains("#336699"));
+
+    // A color where a number belongs is not an unknown name.
+    let error = error(&scene.replace("tint=$mid", "calm=$mid"));
+    assert!(error.contains("expects a number for 'calm'"), "{error}");
+    assert!(!error.contains("unknown name"), "{error}");
+}
+
+#[test]
+fn a_setting_can_be_less_than_a_stem() {
+    let scene = at(&SCENE.replace("calm=0.2", "calm=$stem_kick-1"), 0.0);
+    let job = &jobs(&resolve_scene(&scene))[0];
+    let calm = job.args.iter().find(|(name, _)| name == "calm").unwrap();
+    assert_eq!(calm.1, ShaderArg::Number(-1.0));
+}

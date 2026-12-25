@@ -23,6 +23,49 @@ use crate::diagnostics::suggest;
 use crate::error::{Result, StrokError};
 use std::collections::HashMap;
 
+type Builtin = (&'static str, fn(&TimeContext) -> f64);
+
+/// The names every document has, and what each is at a moment. Without a
+/// soundtrack the music plays at 120 BPM and is silent.
+const BUILTINS: &[Builtin] = &[
+    ("t", |c| c.t),
+    ("p", |c| c.progress()),
+    ("frame", |c| f64::from(c.frame)),
+    ("fps", |c| c.fps),
+    ("duration", |c| c.duration),
+    ("bpm", |c| c.audio.as_ref().map_or(120.0, |a| a.bpm)),
+    ("beat", |c| c.audio.as_ref().map_or(c.t * 2.0, |a| a.beat)),
+    ("bar", |c| c.audio.as_ref().map_or(c.t * 0.5, |a| a.bar)),
+    ("beat_phase", |c| {
+        let silent = || (c.t * 2.0).rem_euclid(1.0);
+        c.audio.as_ref().map_or_else(silent, |a| a.beat_phase)
+    }),
+    ("audio_rms", |c| c.audio.as_ref().map_or(0.0, |a| a.rms)),
+    ("audio_peak", |c| c.audio.as_ref().map_or(0.0, |a| a.peak)),
+    ("audio_bass", |c| c.audio.as_ref().map_or(0.0, |a| a.bass)),
+    ("audio_mid", |c| c.audio.as_ref().map_or(0.0, |a| a.mid)),
+    ("audio_high", |c| c.audio.as_ref().map_or(0.0, |a| a.high)),
+    ("audio_onset", |c| c.audio.as_ref().map_or(0.0, |a| a.onset)),
+];
+
+/// What comes before the name of a track in the name of its loudness.
+pub(crate) const STEM: &str = "stem_";
+
+/// The whole name of a sound signal that was given by its last part, as in
+/// `rms` for `audio_rms`.
+fn sound_signal(name: &str) -> Option<&'static str> {
+    let mut signals = BUILTINS.iter().map(|(known, _)| *known);
+    signals.find(|known| known.strip_prefix("audio_") == Some(name))
+}
+
+/// What to say when `$name` is nothing, if it was meant as a sound signal.
+/// `$rms` is not another name for `$audio_rms`, because a document can have a
+/// color or a variable called `rms` or `mid`.
+pub(crate) fn sound_hint(name: &str) -> Option<String> {
+    let signal = sound_signal(name)?;
+    Some(format!("unknown name '${name}'; did you mean '${signal}'?"))
+}
+
 /// The evaluation environment: `$name → f64`. Holds user `let` bindings,
 /// active `repeat` loop variables, and the frame's [`TimeContext`] builtins.
 #[derive(Debug, Clone, Default)]
@@ -82,39 +125,21 @@ impl Env {
     }
 
     /// Look up `name`, preferring explicit user bindings and falling back to
-    /// built-in time (`t`, `p`, `frame`, `fps`, `duration`) and musical/audio
-    /// variables (`bpm`, `beat`, `bar`, `beat_phase`, `audio_rms`, `audio_peak`,
-    /// `audio_bass`, `audio_mid`, `audio_high`, `audio_onset`, `stem_<name>`).
+    /// the names that are always there: [`BUILTINS`] and `stem_<name>`.
     pub fn get(&self, name: &str) -> Option<f64> {
         if let Some(&v) = self.vars.get(name) {
             return Some(v);
         }
+        if let Some((_, value)) = BUILTINS.iter().find(|(known, _)| *known == name) {
+            return Some(value(&self.time));
+        }
+        let stem = name.strip_prefix(STEM)?;
         let audio = self.time.audio.as_deref();
-        match name {
-            "t" => Some(self.time.t),
-            "p" => Some(self.time.progress()),
-            "frame" => Some(self.time.frame as f64),
-            "fps" => Some(self.time.fps),
-            "duration" => Some(self.time.duration),
-            "bpm" => Some(audio.map(|a| a.bpm).unwrap_or(120.0)),
-            "beat" => Some(audio.map(|a| a.beat).unwrap_or(self.time.t * 2.0)),
-            "bar" => Some(audio.map(|a| a.bar).unwrap_or(self.time.t * 0.5)),
-            "beat_phase" => Some(
-                audio
-                    .map(|a| a.beat_phase)
-                    .unwrap_or_else(|| (self.time.t * 2.0).rem_euclid(1.0)),
-            ),
-            "audio_rms" => Some(audio.map(|a| a.rms).unwrap_or(0.0)),
-            "audio_peak" => Some(audio.map(|a| a.peak).unwrap_or(0.0)),
-            "audio_bass" => Some(audio.map(|a| a.bass).unwrap_or(0.0)),
-            "audio_mid" => Some(audio.map(|a| a.mid).unwrap_or(0.0)),
-            "audio_high" => Some(audio.map(|a| a.high).unwrap_or(0.0)),
-            "audio_onset" => Some(audio.map(|a| a.onset).unwrap_or(0.0)),
-            _ => name.strip_prefix("stem_").map(|stem| {
-                audio
-                    .and_then(|a| a.stems.get(stem).copied())
-                    .unwrap_or(0.0)
-            }),
+        match audio.and_then(|a| a.stems.get(stem)) {
+            Some(&level) => Some(level),
+            // A stem that is not there is silent. No stem has a minus in its
+            // name, so in `$stem_kick-sin($t)` the name ends before it.
+            None => (!stem.contains('-')).then_some(0.0),
         }
     }
 
@@ -137,6 +162,26 @@ impl Env {
         let mut v: Vec<String> = self.vars.keys().cloned().collect();
         v.sort();
         v
+    }
+
+    fn unknown(&self, name: &str) -> String {
+        let own = self.names();
+        let own: Vec<&str> = own.iter().map(String::as_str).collect();
+        let built_in: Vec<&str> = BUILTINS.iter().map(|(known, _)| *known).collect();
+        // Every short name is close to `t` and `p`.
+        let close = || suggest(name, &built_in).filter(|_| name.len() > 3);
+        if let Some(meant) = suggest(name, &own).or_else(close) {
+            return format!("unknown name '${name}'; did you mean '${meant}'?");
+        }
+        let list = |names: &[&str]| format!("${}", names.join(", $"));
+        let yours = match own.is_empty() {
+            true => String::new(),
+            false => format!("{}, and always ", list(&own)),
+        };
+        format!(
+            "unknown name '${name}'; there is {yours}{}, ${STEM}<track>",
+            list(&built_in)
+        )
     }
 }
 
@@ -468,17 +513,11 @@ impl ExprParser<'_> {
                 "expected a name after '$' in expression".to_string(),
             ));
         }
-        let known = self.env.names();
-        let known_refs: Vec<&str> = known.iter().map(|s| s.as_str()).collect();
-        let mut msg = format!("unknown name '${}' in expression", name);
-        if let Some(s) = suggest(&name, &known_refs) {
-            msg.push_str(&format!(" (did you mean `${}`?)", s));
-        } else if known_refs.is_empty() {
-            msg.push_str(" (no names are in scope)");
-        } else {
-            msg.push_str(&format!(" (known: {})", known.join(", ")));
-        }
-        Err(StrokError::ParseError(msg))
+        let part = |end: &usize| self.chars[start..*end].iter().collect::<String>();
+        let hint = boundaries.iter().rev().find_map(|e| sound_hint(&part(e)));
+        Err(StrokError::ParseError(
+            hint.unwrap_or_else(|| self.env.unknown(&name)),
+        ))
     }
 }
 
@@ -808,7 +847,7 @@ mod tests {
         env.set("col", 1.0);
         let err = eval_scalar("$cel", &env).unwrap_err().to_string();
         assert!(err.contains("unknown name '$cel'"), "{err}");
-        assert!(err.contains("did you mean `$col`?"), "{err}");
+        assert!(err.contains("did you mean '$col'?"), "{err}");
     }
 
     #[test]
@@ -871,5 +910,65 @@ mod tests {
         }
         assert_eq!(eval_scalar("mod(-1, 4)", &env).unwrap(), 3.0);
         assert!((eval_scalar("log(exp(1.5))", &env).unwrap() - 1.5).abs() < 1e-12);
+    }
+
+    fn unknown(expr: &str, env: &Env) -> String {
+        eval_scalar(expr, env).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn the_short_name_of_a_sound_signal_points_to_the_whole_name() {
+        for name in ["rms", "peak", "bass", "mid", "high", "onset"] {
+            let error = unknown(&format!("1+${name}*2"), &Env::new());
+            let hint = format!("unknown name '${name}'; did you mean '$audio_{name}'?");
+            assert!(error.contains(&hint), "{error}");
+        }
+        // A minus before a letter could also be a part of the name.
+        let error = unknown("$rms-sin($t)", &Env::new());
+        assert!(
+            error.contains("unknown name '$rms'; did you mean '$audio_rms'?"),
+            "{error}"
+        );
+        // It is a hint and not another name for the same thing.
+        let mut env = Env::new();
+        env.set("rms", 7.0);
+        assert_eq!(eval_scalar("$rms", &env).unwrap(), 7.0);
+    }
+
+    #[test]
+    fn an_unknown_name_is_compared_with_every_name_there_is() {
+        let mut env = Env::new();
+        let error = unknown("$durations", &env);
+        assert!(error.contains("did you mean '$duration'?"), "{error}");
+        // Nothing is close, so it tells what there is.
+        let error = unknown("$zebra", &env);
+        assert!(!error.contains("did you mean"), "{error}");
+        for name in ["$t", "$beat", "$audio_rms", "$stem_<track>"] {
+            assert!(error.contains(name), "{name} is missing: {error}");
+        }
+        env.set("margin", 1.0);
+        let error = unknown("$zebra", &env);
+        assert!(error.contains("$margin"), "{error}");
+    }
+
+    #[test]
+    fn every_name_in_the_list_of_built_in_names_has_a_value() {
+        let env = Env::new();
+        for (name, _) in BUILTINS {
+            assert!(env.get(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_minus_after_a_stem_is_a_minus() {
+        use crate::animate::AudioFrameSignals;
+        let mut audio = AudioFrameSignals::default();
+        audio.stems.insert("kick".into(), 5.0);
+        let env = Env::with_time(TimeContext {
+            audio: Some(std::sync::Arc::new(audio)),
+            ..TimeContext::default()
+        });
+        assert_eq!(eval_scalar("$stem_kick-1", &env).unwrap(), 4.0);
+        assert_eq!(eval_scalar("$stem_kick-sin(0)", &env).unwrap(), 5.0);
     }
 }

@@ -49,7 +49,8 @@ Set `LOVELACE_PLUGINS_DIR` in the server's environment to use a plugins folder o
 ## Make a first cut
 
 Call `composition_guide` with `{}` for a complete two-bar score, matching
-animation and an example of placing a logo. The same sources are in
+animation and an example of placing a logo. It also has short examples of
+mixing sounds in a synth, light that follows the song, and a 3D model. The same sources are in
 [first-cut](../examples/first-cut/). Its separate `voice` example moves
 from speech to singing in one phrase. See [the voice guide](../examples/voice/)
 for the IPA alphabet and optional local voice pack. The separate
