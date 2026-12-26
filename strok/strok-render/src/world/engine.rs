@@ -29,13 +29,13 @@ const GROUPS_IN_ROW: u32 = 1024;
 const BYTES_PER_PIXEL: u64 = 112;
 /// The first look at where the picture is still noisy comes after this many
 /// samples, and the next ones each time the number has doubled.
-const FIRST_LOOK: u32 = 8;
+const FIRST_LOOK: u32 = 4;
 /// How far apart the pixels are that each round of smoothing averages. The first
 /// rounds smooth light, and the rest the finished color.
 const SMOOTH: [i32; 8] = [1, 2, 4, 8, 16, 1, 2, 4];
 const LIGHT_ROUNDS: usize = 5;
 /// Noise, as a share of the brightness, that nobody can see.
-const UNSEEN: f32 = 0.04;
+const UNSEEN: f32 = 0.06;
 
 /// Draws an SVG at a size in pixels.
 pub type Rasterize<'a> = dyn Fn(&str, u32, u32) -> Result<Vec<u8>, String> + 'a;
@@ -70,6 +70,7 @@ pub(super) struct Engine {
     layout: wgpu::BindGroupLayout,
     prepare: wgpu::ComputePipeline,
     plan: wgpu::ComputePipeline,
+    prep_indirect: wgpu::ComputePipeline,
     smooth: wgpu::ComputePipeline,
     color: wgpu::ComputePipeline,
     develop: wgpu::ComputePipeline,
@@ -88,6 +89,10 @@ struct Kept {
     pictures: HashMap<PictureKey, Arc<Drawn>>,
     drawings: Option<Drawings>,
     canvas: Option<Canvas>,
+    things: Option<(wgpu::Buffer, u64)>,
+    surfaces: Option<(wgpu::Buffer, u64)>,
+    lamps: Option<(wgpu::Buffer, u64)>,
+    tlas: Option<wgpu::Tlas>,
     /// The latest at the end. A room where nothing moves is drawn once.
     finished: Vec<Finished>,
     media: Option<MediaResolver>,
@@ -152,14 +157,24 @@ struct Drawings {
 
 struct Canvas {
     size: [u32; 2],
+    view: wgpu::Buffer,
+    wave_views: wgpu::Buffer,
+    wave_cap: usize,
     pixels: wgpu::Buffer,
-    first: wgpu::Buffer,
-    second: wgpu::Buffer,
+    _first: wgpu::Buffer,
+    _second: wgpu::Buffer,
     page: wgpu::Buffer,
+    /// Initial tile-ordered wanted list covering every pixel; blitted into
+    /// `wanted` on the GPU at frame start without CPU uploads.
+    all_wanted: wgpu::Buffer,
     /// The pixels that need more light.
     wanted: wgpu::Buffer,
+    /// Indirect dispatch args `[gx, gy, gz]` written by `prep_indirect`.
+    indirect: wgpu::Buffer,
     prints: wgpu::Buffer,
     readback: wgpu::Buffer,
+    plan_bg: wgpu::BindGroup,
+    develop_bgs: Vec<wgpu::BindGroup>,
     room: Room,
 }
 
@@ -322,6 +337,8 @@ impl Engine {
                 entry(4, write),
                 entry(5, write),
                 entry(6, read),
+                entry(7, write),
+                entry(8, write),
             ],
         });
         let shared = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -371,27 +388,27 @@ impl Engine {
                 bind_group_layouts: &[Some(&trace_bind_layout)],
                 immediate_size: 0,
             });
-        // Compile tracer module, darkroom, and the 17 denoiser pipelines in parallel!
-        let (trace_module, dark, denoiser) = std::thread::scope(|scope| {
+        // Start compiling the 17 denoiser pipelines in the background immediately
+        // while the tracer module and darkroom pipelines compile in parallel.
+        let denoiser = Denoiser::new(gpu);
+        let (trace_module, dark) = std::thread::scope(|scope| {
             let trace_h = scope.spawn(|| module_checked("world light", &tracer()));
             let dark_h = scope.spawn(|| {
                 let darkroom = module_unbounded("world picture", include_str!("develop.wgsl"));
                 (
                     pipeline(&darkroom, "prepare", Some(&shared)),
                     pipeline(&darkroom, "plan", Some(&shared)),
+                    pipeline(&darkroom, "prep_indirect", Some(&shared)),
                     pipeline(&darkroom, "smooth_out", Some(&shared)),
                     pipeline(&darkroom, "color_in", Some(&shared)),
                     pipeline(&darkroom, "develop", Some(&shared)),
                 )
             });
-            let denoiser = Denoiser::new(gpu);
-            let trace_module = trace_h.join();
-            let dark = dark_h.join();
-            (trace_module, dark, denoiser)
+            (trace_h.join(), dark_h.join())
         });
         let trace_module =
             trace_module.map_err(|_| "tracer module thread panicked".to_string())?;
-        let (prepare, plan, smooth, color, develop) =
+        let (prepare, plan, prep_indirect, smooth, color, develop) =
             dark.map_err(|_| "darkroom pipeline thread panicked".to_string())?;
         let made = Self {
             gpu,
@@ -401,6 +418,7 @@ impl Engine {
             traces: Mutex::default(),
             prepare,
             plan,
+            prep_indirect,
             smooth,
             color,
             develop,
@@ -429,36 +447,195 @@ impl Engine {
             .gpu
             .device
             .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let mut shot = self.set_up(kept, job, layout, size, fonts, drawings)?;
-        if let Some(file) = record::wanted() {
+        let recording = record::wanted();
+        let mut shot = self.set_up_inner(
+            kept,
+            job,
+            layout,
+            size,
+            fonts,
+            drawings,
+            recording.is_some(),
+        )?;
+        let rgba = if let Some(file) = recording {
             let frame = shot.frame;
             let recorded = record::record(self, &mut shot)?;
             std::fs::write(&file, recorded)
                 .map_err(|e| format!("{} could not be written: {e}", file.display()))?;
             self.start_over(&mut shot);
             shot.frame = frame;
-        }
-        // Looks always come after the same number of samples, so that the
-        // picture does not depend on how busy the card is.
-        let mut done = 0;
-        let mut look = FIRST_LOOK;
-        while done < total {
-            self.trace(&mut shot, done..look.min(total))?;
-            done = look.min(total);
-            look *= 2;
-            if done < total {
-                self.plan(&mut shot)?;
+            let mut done = 0;
+            let mut look = FIRST_LOOK;
+            while done < total {
+                self.trace(&mut shot, done..look.min(total))?;
+                done = look.min(total);
+                look *= 2;
+                if done < total {
+                    self.plan(&mut shot)?;
+                }
             }
-        }
-        let rgba = self.develop(&shot)?;
+            self.develop(&shot)?
+        } else {
+            self.run_single_submit(&mut shot, total)?
+        };
         if let Some(error) = pollster::block_on(errors.pop()) {
             return Err(format!("the graphics card ran out of memory: {error}"));
         }
         Ok(rgba)
     }
 
+    /// Execute TLAS build, adaptive GPU-compacted tracing waves, denoising, and
+    /// final develop in one GPU pipeline without mid-frame CPU readbacks/stalls.
+    fn run_single_submit(&self, shot: &mut Shot<'_>, total: u32) -> Result<Vec<u8>, String> {
+        // Build the wave schedule: looks come at `FIRST_LOOK`, `2*FIRST_LOOK`, ...
+        // and any single wave > 64 samples is split into <=64-sample chunks so
+        // large stills keep the GPU command buffer responsive.
+        let mut waves: Vec<(Range<u32>, bool)> = Vec::new();
+        let mut done = 0;
+        let mut look = FIRST_LOOK;
+        while done < total {
+            let wave_end = look.min(total);
+            let mut cur = done;
+            while cur < wave_end {
+                let next = (cur + 64).min(wave_end);
+                let plan_after = next == wave_end && wave_end < total;
+                waves.push((cur..next, plan_after));
+                cur = next;
+            }
+            done = wave_end;
+            look *= 2;
+        }
+        let canvas = shot.canvas;
+        let frame_bytes = size_of::<Frame>() as u64;
+        // Fallback to multi-submit if an extraordinarily high sample count
+        // exceeds the pre-allocated wave_views staging capacity.
+        let wave_frames: Vec<Frame> = waves
+            .iter()
+            .map(|(range, _)| {
+                let mut f = shot.frame;
+                f.first_sample = range.start;
+                f.samples = range.end - range.start;
+                f
+            })
+            .collect();
+        let staging_buf;
+        let wave_src = if wave_frames.len() <= canvas.wave_cap {
+            if !wave_frames.is_empty() {
+                self.gpu.queue.write_buffer(
+                    &canvas.wave_views,
+                    0,
+                    bytemuck::cast_slice(&wave_frames),
+                );
+            }
+            &canvas.wave_views
+        } else {
+            staging_buf = self
+                .gpu
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("wave views"),
+                    contents: bytemuck::cast_slice(&wave_frames),
+                    usage: wgpu::BufferUsages::COPY_SRC,
+                });
+            &staging_buf
+        };
+
+        let device = &self.gpu.device;
+        let groups = shot.groups();
+        let init_pixels = canvas.size[0] * canvas.size[1];
+        let init_groups = init_pixels.div_ceil(64);
+        let init_gx = init_groups.min(GROUPS_IN_ROW);
+        let init_gy = init_groups.div_ceil(GROUPS_IN_ROW);
+        let flush_waves = total > 128 && u64::from(init_pixels) > 1_000_000;
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.build_acceleration_structures([], [shot.tlas]);
+        encoder.clear_buffer(&canvas.pixels, 0, None);
+        encoder.clear_buffer(&canvas.page, 0, None);
+        encoder.copy_buffer_to_buffer(&canvas.all_wanted, 0, &canvas.wanted, 0, None);
+
+        if waves.is_empty() {
+            self.gpu
+                .queue
+                .write_buffer(&canvas.view, 0, bytemuck::bytes_of(&shot.frame));
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&shot.trace_pipeline);
+            pass.set_bind_group(0, &shot.bindings, &[]);
+            pass.dispatch_workgroups(0, 0, 0);
+        } else {
+            for (idx, &(_, plan_after)) in waves.iter().enumerate() {
+                encoder.copy_buffer_to_buffer(
+                    wave_src,
+                    (idx as u64) * frame_bytes,
+                    &canvas.view,
+                    0,
+                    Some(frame_bytes),
+                );
+                {
+                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    pass.set_pipeline(&shot.trace_pipeline);
+                    pass.set_bind_group(0, &shot.bindings, &[]);
+                    if idx == 0 {
+                        pass.dispatch_workgroups(init_gx, init_gy, 1);
+                    } else {
+                        pass.dispatch_workgroups_indirect(&canvas.indirect, 0);
+                    }
+                }
+                if plan_after {
+                    encoder.clear_buffer(&canvas.wanted, 0, Some(4));
+                    {
+                        let mut pass = encoder.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(&self.plan);
+                        pass.set_bind_group(0, &canvas.plan_bg, &[]);
+                        pass.dispatch_workgroups(groups[0], groups[1], 1);
+                    }
+                    {
+                        let mut pass = encoder.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(&self.prep_indirect);
+                        pass.set_bind_group(0, &canvas.plan_bg, &[]);
+                        pass.dispatch_workgroups(1, 1, 1);
+                    }
+                }
+                if flush_waves && idx + 1 < waves.len() {
+                    self.gpu.queue.submit([encoder.finish()]);
+                    encoder = device.create_command_encoder(&Default::default());
+                }
+            }
+        }
+
+        // On cold start, submit the tracing waves immediately so the GPU
+        // traces while the background thread finishes compiling the 17
+        // denoiser pipelines in parallel.
+        if !self.denoiser.is_ready() {
+            self.gpu.queue.submit([encoder.finish()]);
+            encoder = device.create_command_encoder(&Default::default());
+        }
+
+        let seen = [&canvas.view, &canvas.pixels, &canvas.prints];
+        self.denoiser
+            .look(self.gpu, &mut encoder, &canvas.room, canvas.size, seen);
+        self.encode_develop_passes(&mut encoder, canvas, groups);
+        encoder.copy_buffer_to_buffer(&canvas.page, 0, &canvas.readback, 0, None);
+        self.gpu.queue.submit([encoder.finish()]);
+        self.read(&canvas.readback)
+    }
+
     /// Move a world to the graphics card.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn set_up<'a>(
+        &self,
+        kept: &'a mut Kept,
+        job: &WorldJob,
+        layout: Layout,
+        size: [u32; 2],
+        fonts: &Arc<fontdb::Database>,
+        drawings: Vec<(PictureKey, Arc<Drawn>)>,
+    ) -> Result<Shot<'a>, String> {
+        self.set_up_inner(kept, job, layout, size, fonts, drawings, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_up_inner<'a>(
         &self,
         kept: &'a mut Kept,
         job: &WorldJob,
@@ -466,6 +643,7 @@ impl Engine {
         size: [u32; 2],
         fonts: &Arc<fontdb::Database>,
         drawings: Vec<(PictureKey, Arc<Drawn>)>,
+        build_tlas_now: bool,
     ) -> Result<Shot<'a>, String> {
         let sky = self.sky(&mut kept.sky, &layout)?;
         let mut pictures = Pictures {
@@ -481,9 +659,7 @@ impl Engine {
         self.canvas(&mut kept.canvas, size);
         self.upload(&mut kept.drawings, &drawings);
         kept.pictures = drawings.into_iter().collect();
-        let (Some(geometry), Some(drawings), Some(canvas), Some((_, _, _, sky_buffer))) =
-            (&kept.geometry, &kept.drawings, &kept.canvas, &kept.sky)
-        else {
+        let (Some(geometry), Some(drawings)) = (&kept.geometry, &kept.drawings) else {
             return Err("the world could not be prepared".into());
         };
 
@@ -564,49 +740,92 @@ impl Engine {
         let trace_pipeline = self.trace_pipeline(spec_key);
 
         let device = &self.gpu.device;
-        let fixed = |label, bytes: &[u8]| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytes,
-                usage: wgpu::BufferUsages::STORAGE,
-            })
+        let upload_grow = |slot: &mut Option<(wgpu::Buffer, u64)>, label, bytes: &[u8]| {
+            let need = (bytes.len() as u64).max(16);
+            let realloc = slot.as_ref().is_none_or(|(_, cap)| *cap < need);
+            if realloc {
+                let cap = need.next_power_of_two();
+                let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: cap,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                *slot = Some((buf, cap));
+            }
+            if let Some((buf, _)) = slot.as_ref() {
+                self.gpu.queue.write_buffer(buf, 0, bytes);
+            }
         };
-        let things = fixed("things", bytemuck::cast_slice(&placed));
-        let surfaces = fixed("surfaces", bytemuck::cast_slice(&surfaces));
-        let lamps = fixed("lamps", bytemuck::cast_slice(&lamps));
-        let view = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("view"),
-            size: size_of::<Frame>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        upload_grow(&mut kept.things, "things", bytemuck::cast_slice(&placed));
+        upload_grow(
+            &mut kept.surfaces,
+            "surfaces",
+            bytemuck::cast_slice(&surfaces),
+        );
+        upload_grow(&mut kept.lamps, "lamps", bytemuck::cast_slice(&lamps));
 
-        let mut scene = device.create_tlas(&wgpu::CreateTlasDescriptor {
-            label: Some("world"),
-            max_instances: layout.items.len().max(1) as u32,
-            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-        });
-        for (i, item) in layout.items.iter().enumerate() {
-            scene[i] = Some(wgpu::TlasInstance::new(
-                &geometry.trees[i],
-                placed[i].rows,
-                i as u32,
-                item.mask,
-                0,
-                wgpu::AccelerationStructureInstanceFlags::empty(),
-            ));
+        let needed_instances = layout.items.len().max(1) as u32;
+        if kept
+            .tlas
+            .as_ref()
+            .is_none_or(|t| t.get().len() < needed_instances as usize)
+        {
+            kept.tlas = Some(device.create_tlas(&wgpu::CreateTlasDescriptor {
+                label: Some("world"),
+                max_instances: needed_instances.next_power_of_two(),
+                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            }));
         }
+        let (
+            Some(geometry),
+            Some(drawings),
+            Some(canvas),
+            Some((_, _, _, sky_buffer)),
+            Some((things, _)),
+            Some((surfaces, _)),
+            Some((lamps, _)),
+            Some(scene),
+        ) = (
+            &kept.geometry,
+            &kept.drawings,
+            &kept.canvas,
+            &kept.sky,
+            &kept.things,
+            &kept.surfaces,
+            &kept.lamps,
+            &mut kept.tlas,
+        )
+        else {
+            return Err("the world could not be prepared".into());
+        };
+        let tlas_len = scene.get().len();
+        for i in 0..tlas_len {
+            if let Some(item) = layout.items.get(i) {
+                scene[i] = Some(wgpu::TlasInstance::new(
+                    &geometry.trees[i],
+                    placed[i].rows,
+                    i as u32,
+                    item.mask,
+                    0,
+                    wgpu::AccelerationStructureInstanceFlags::empty(),
+                ));
+            } else {
+                scene[i] = None;
+            }
+        }
+        let scene: &wgpu::Tlas = scene;
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("world light"),
             layout: &self.trace_bind_layout,
             entries: &[
-                whole(0, &view),
+                whole(0, &canvas.view),
                 whole(1, &geometry.corners),
                 whole(2, &geometry.indices),
-                whole(3, &things),
-                whole(4, &surfaces),
-                whole(5, &lamps),
+                whole(3, things),
+                whole(4, surfaces),
+                whole(5, lamps),
                 whole(6, &drawings.texels),
                 whole(7, sky_buffer),
                 whole(8, &canvas.pixels),
@@ -617,29 +836,31 @@ impl Engine {
                 whole(10, &canvas.wanted),
             ],
         });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.build_acceleration_structures([], [&scene]);
-        // Building the tree over all things reads the trees of their meshes.
-        // wgpu only keeps those in the card's memory for work that builds them
-        // or binds the tree over them. Without this pass, macOS may have moved
-        // them out since the last frame, and the things would be missing.
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&trace_pipeline);
-            pass.set_bind_group(0, &bindings, &[]);
-            pass.dispatch_workgroups(0, 0, 0);
-        }
-        self.gpu.queue.submit([encoder.finish()]);
         let mut shot = Shot {
             frame,
             wanted: Vec::new(),
             pace: TURN.as_secs_f64() / 4.0 / f64::from(size[0] * size[1]),
-            view,
+            tlas: scene,
             trace_pipeline,
             bindings,
             canvas,
         };
-        self.start_over(&mut shot);
+        if build_tlas_now {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.build_acceleration_structures([], [shot.tlas]);
+            // Building the tree over all things reads the trees of their meshes.
+            // wgpu only keeps those in the card's memory for work that builds them
+            // or binds the tree over them. Without this pass, macOS may have moved
+            // them out since the last frame, and the things would be missing.
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&shot.trace_pipeline);
+                pass.set_bind_group(0, &shot.bindings, &[]);
+                pass.dispatch_workgroups(0, 0, 0);
+            }
+            self.gpu.queue.submit([encoder.finish()]);
+            self.start_over(&mut shot);
+        }
         Ok(shot)
     }
 
@@ -695,7 +916,7 @@ pub(super) struct Shot<'a> {
     wanted: Vec<u32>,
     /// How many seconds the card needs for one sample of one pixel.
     pace: f64,
-    view: wgpu::Buffer,
+    tlas: &'a wgpu::Tlas,
     trace_pipeline: Arc<wgpu::ComputePipeline>,
     bindings: wgpu::BindGroup,
     canvas: &'a Canvas,
@@ -726,7 +947,7 @@ impl Engine {
             next += shot.frame.samples;
             self.gpu
                 .queue
-                .write_buffer(&shot.view, 0, bytemuck::bytes_of(&shot.frame));
+                .write_buffer(&shot.canvas.view, 0, bytemuck::bytes_of(&shot.frame));
             let started = Instant::now();
             self.submit(&shot.trace_pipeline, &shot.bindings, groups)?;
             let paths = f64::from(shot.frame.samples) * f64::from(pixels);
@@ -738,13 +959,13 @@ impl Engine {
     /// Find the pixels that still need more light.
     fn plan(&self, shot: &mut Shot<'_>) -> Result<(), String> {
         let canvas = shot.canvas;
-        let bindings = self.darkroom(shot, [0, 0], 0);
         let groups = shot.groups();
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&canvas.wanted, 0, Some(4));
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.plan);
-            pass.set_bind_group(0, &bindings, &[]);
+            pass.set_bind_group(0, &canvas.plan_bg, &[]);
             pass.dispatch_workgroups(groups[0], groups[1], 1);
         }
         encoder.copy_buffer_to_buffer(&canvas.page, 0, &canvas.readback, 0, None);
@@ -1139,8 +1360,9 @@ impl Engine {
         // Give the old one back first. Two large ones may not fit.
         *kept = None;
         let area = u64::from(size[0]) * u64::from(size[1]);
+        let device = &self.gpu.device;
         let buffer = |label, bytes, usage| {
-            self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: area * bytes,
                 usage,
@@ -1148,26 +1370,114 @@ impl Engine {
             })
         };
         use wgpu::BufferUsages as Use;
+        let view = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("view"),
+            size: size_of::<Frame>() as u64,
+            usage: Use::UNIFORM | Use::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let wave_cap = 16usize;
+        let wave_views = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wave views"),
+            size: (wave_cap * size_of::<Frame>()) as u64,
+            usage: Use::COPY_SRC | Use::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let pixels = buffer(
+            "light",
+            BYTES_PER_PIXEL,
+            Use::STORAGE | Use::COPY_DST | Use::COPY_SRC,
+        );
+        let first = buffer("smooth", 16, Use::STORAGE);
+        let second = buffer("smoother", 16, Use::STORAGE);
+        let page = buffer("page", 4, Use::STORAGE | Use::COPY_SRC | Use::COPY_DST);
+        let prints = buffer("prints", PRINT_BYTES, Use::STORAGE);
+        let readback = buffer("page out", 4, Use::COPY_DST | Use::MAP_READ);
+
+        // Pre-populate the initial tile-ordered wanted list on GPU once per size.
+        let [w, h] = size;
+        let mut init_wanted = Vec::with_capacity(area as usize + 1);
+        init_wanted.push(area as u32);
+        for top in (0..h).step_by(8) {
+            for left in (0..w).step_by(8) {
+                for y in top..h.min(top + 8) {
+                    init_wanted.extend((left..w.min(left + 8)).map(|x| y << 16 | x));
+                }
+            }
+        }
+        let all_wanted = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("all wanted"),
+            contents: bytemuck::cast_slice(&init_wanted),
+            usage: Use::COPY_SRC,
+        });
+        let wanted = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wanted"),
+            size: (area + 1) * 4,
+            usage: Use::STORAGE | Use::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let indirect = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("trace indirect"),
+            size: 12,
+            usage: Use::STORAGE | Use::INDIRECT,
+            mapped_at_creation: false,
+        });
+
+        let make_darkroom_bg = |turn: u32, round: u32, width: i32| {
+            let mut step = [0_u8; 16];
+            step[..4].copy_from_slice(&width.to_le_bytes());
+            step[4..8].copy_from_slice(&UNSEEN.to_le_bytes());
+            step[8..12].copy_from_slice(&round.to_le_bytes());
+            let step = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("step"),
+                contents: &step,
+                usage: Use::UNIFORM,
+            });
+            let (before, after) = match turn {
+                0 => (&first, &second),
+                _ => (&second, &first),
+            };
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("world picture"),
+                layout: &self.layout,
+                entries: &[
+                    whole(0, &view),
+                    whole(1, &step),
+                    whole(2, &pixels),
+                    whole(3, before),
+                    whole(4, after),
+                    whole(5, &page),
+                    whole(6, &prints),
+                    whole(7, &wanted),
+                    whole(8, &indirect),
+                ],
+            })
+        };
+        let plan_bg = make_darkroom_bg(0, 0, 0);
+        let develop_bgs: Vec<wgpu::BindGroup> = self
+            .develop_schedule()
+            .enumerate()
+            .map(|(turn, (_, width, round))| make_darkroom_bg((turn as u32) % 2, round, width))
+            .collect();
+        let room = self.denoiser.room(self.gpu, size, [&view, &pixels, &prints]);
+
         *kept = Some(Canvas {
             size,
-            pixels: buffer(
-                "light",
-                BYTES_PER_PIXEL,
-                Use::STORAGE | Use::COPY_DST | Use::COPY_SRC,
-            ),
-            first: buffer("smooth", 16, Use::STORAGE),
-            second: buffer("smoother", 16, Use::STORAGE),
-            // One number more, for how many there are.
-            wanted: self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("wanted"),
-                size: (area + 1) * 4,
-                usage: Use::STORAGE | Use::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            page: buffer("page", 4, Use::STORAGE | Use::COPY_SRC | Use::COPY_DST),
-            prints: buffer("prints", PRINT_BYTES, Use::STORAGE),
-            room: self.denoiser.room(self.gpu, size),
-            readback: buffer("page out", 4, Use::COPY_DST | Use::MAP_READ),
+            view,
+            wave_views,
+            wave_cap,
+            pixels,
+            _first: first,
+            _second: second,
+            page,
+            all_wanted,
+            wanted,
+            indirect,
+            prints,
+            readback,
+            plan_bg,
+            develop_bgs,
+            room,
         });
     }
 
@@ -1196,67 +1506,45 @@ impl Engine {
         self.wait()
     }
 
-    /// What the passes that work on the picture read and write. Every turn
-    /// reads what the one before it wrote.
-    fn darkroom(&self, shot: &Shot<'_>, [turn, round]: [u32; 2], width: i32) -> wgpu::BindGroup {
-        let device = &self.gpu.device;
-        let Shot { view, canvas, .. } = shot;
-        let mut step = [0_u8; 16];
-        step[..4].copy_from_slice(&width.to_le_bytes());
-        step[4..8].copy_from_slice(&UNSEEN.to_le_bytes());
-        step[8..12].copy_from_slice(&round.to_le_bytes());
-        let step = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("step"),
-            contents: &step,
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let (before, after) = match turn {
-            0 => (&canvas.first, &canvas.second),
-            _ => (&canvas.second, &canvas.first),
-        };
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("world picture"),
-            layout: &self.layout,
-            entries: &[
-                whole(0, view),
-                whole(1, &step),
-                whole(2, &canvas.pixels),
-                whole(3, before),
-                whole(4, after),
-                whole(5, &canvas.page),
-                whole(6, &canvas.prints),
-            ],
-        })
-    }
-
-    fn develop(&self, shot: &Shot<'_>) -> Result<Vec<u8>, String> {
-        let Shot { view, canvas, .. } = shot;
-        let groups = shot.groups();
-        let device = &self.gpu.device;
-        let mut encoder = device.create_command_encoder(&Default::default());
-        let seen = [view, &canvas.pixels, &canvas.prints];
-        self.denoiser
-            .look(self.gpu, &mut encoder, &canvas.room, canvas.size, seen);
+    fn develop_schedule(&self) -> impl Iterator<Item = (&wgpu::ComputePipeline, i32, u32)> {
         let smooth = |widths: Range<usize>| {
-            let widths = SMOOTH
+            SMOOTH
                 .iter()
                 .enumerate()
                 .skip(widths.start)
-                .take(widths.len());
-            widths.map(|(round, width)| (&self.smooth, *width, round as u32))
+                .take(widths.len())
+                .map(|(round, width)| (&self.smooth, *width, round as u32))
         };
-        let steps = std::iter::once((&self.prepare, 0, 0))
+        std::iter::once((&self.prepare, 0, 0))
             .chain(smooth(0..LIGHT_ROUNDS))
             .chain([(&self.color, 0, 0)])
             .chain(smooth(LIGHT_ROUNDS..SMOOTH.len()))
-            .chain([(&self.develop, 0, 0)]);
-        for (turn, (pipeline, width, round)) in steps.enumerate() {
-            let bindings = self.darkroom(shot, [turn as u32 % 2, round], width);
+            .chain([(&self.develop, 0, 0)])
+    }
+
+    fn encode_develop_passes(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        canvas: &Canvas,
+        groups: [u32; 2],
+    ) {
+        for ((pipeline, _, _), bindings) in self.develop_schedule().zip(&canvas.develop_bgs) {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bindings, &[]);
+            pass.set_bind_group(0, bindings, &[]);
             pass.dispatch_workgroups(groups[0], groups[1], 1);
         }
+    }
+
+    fn develop(&self, shot: &Shot<'_>) -> Result<Vec<u8>, String> {
+        let canvas = shot.canvas;
+        let groups = shot.groups();
+        let device = &self.gpu.device;
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let seen = [&canvas.view, &canvas.pixels, &canvas.prints];
+        self.denoiser
+            .look(self.gpu, &mut encoder, &canvas.room, canvas.size, seen);
+        self.encode_develop_passes(&mut encoder, canvas, groups);
         encoder.copy_buffer_to_buffer(&canvas.page, 0, &canvas.readback, 0, None);
         self.gpu.queue.submit([encoder.finish()]);
 

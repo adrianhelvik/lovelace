@@ -155,7 +155,16 @@ impl RenderContext {
 
     fn fontdb_for_svg(&self, svg: &str) -> Arc<resvg::usvg::fontdb::Database> {
         if svg.contains("<text") || svg.contains("<tspan") {
-            self.system_fontdb()
+            if svg.contains(WORLD_HREF) && self.fontdb.get().is_none() {
+                std::thread::scope(|s| {
+                    let warm = s.spawn(crate::world::available);
+                    let db = self.system_fontdb();
+                    let _ = warm.join();
+                    db
+                })
+            } else {
+                self.system_fontdb()
+            }
         } else {
             empty_fontdb()
         }
@@ -215,6 +224,23 @@ impl RenderContext {
         doc_h: f64,
         opts: &RenderOptions,
     ) -> Result<Vec<u8>, RenderError> {
+        if opts.region.is_none()
+            && opts.background.is_none()
+            && svg.contains(WORLD_HREF)
+            && !svg.contains(SHADER_HREF)
+            && !svg.contains("strok-finish")
+        {
+            if let Some(job) = try_extract_full_canvas_world(svg, doc_w, doc_h) {
+                let scale = f64::from(target_w) / doc_w;
+                let (w, h) = crate::shader::fit_size(job.width * scale, job.height * scale);
+                if w == target_w && h == target_h {
+                    let rgba = self
+                        .render_world(&job, target_w, target_h, opts)
+                        .map_err(RenderError::Shader)?;
+                    return Ok((*rgba).clone());
+                }
+            }
+        }
         let pixmap = self.render_svg_to_pixmap(svg, target_w, target_h, doc_w, doc_h, opts)?;
         Ok(unpremultiply_rgba(pixmap.take()))
     }
@@ -251,6 +277,30 @@ impl RenderContext {
                 .map_err(RenderError::Shader)?
                 {
                     return Ok(yuv);
+                }
+            }
+        }
+        // Direct fast path for full-canvas 3D worlds with no 2D overlays or
+        // camera finish: skips usvg parsing, pixmap premultiply/blit, and
+        // unpremultiply by converting straight-alpha RGBA8 -> YUV420p directly.
+        if opts.region.is_none()
+            && opts.background.is_none()
+            && svg.contains(WORLD_HREF)
+            && !svg.contains(SHADER_HREF)
+            && !svg.contains("strok-finish")
+        {
+            if let Some(job) = try_extract_full_canvas_world(svg, doc_w, doc_h) {
+                let scale = f64::from(target_w) / doc_w;
+                let (w, h) = crate::shader::fit_size(job.width * scale, job.height * scale);
+                if w == target_w && h == target_h {
+                    let rgba = self
+                        .render_world(&job, target_w, target_h, opts)
+                        .map_err(RenderError::Shader)?;
+                    return Ok(straight_rgba_to_yuv420p(
+                        &rgba,
+                        target_w as usize,
+                        target_h as usize,
+                    ));
                 }
             }
         }
@@ -860,6 +910,43 @@ fn try_extract_full_canvas_shader_stack(
     Some((jobs, finish))
 }
 
+/// Detect an SVG whose entire visible scene is a single full-canvas `<image>`
+/// backed by a `strok-world:` job (no 2D overlays, opacity, blend, or finish).
+fn try_extract_full_canvas_world(svg: &str, doc_w: f64, doc_h: f64) -> Option<WorldJob> {
+    if let Some((vx, vy, vw, vh)) = parse_svg_viewbox(svg) {
+        if vx.abs() > 1e-6 || vy.abs() > 1e-6 || (vw - doc_w).abs() > 1e-4 || (vh - doc_h).abs() > 1e-4
+        {
+            return None;
+        }
+    }
+    let (_, _, body) = split_strok_svg(svg)?;
+    let w_str = strok_core::types::fmt_num(doc_w);
+    let h_str = strok_core::types::fmt_num(doc_h);
+    let expected_box = format!("x=\"0\" y=\"0\" width=\"{w_str}\" height=\"{h_str}\"");
+    let mut found: Option<WorldJob> = None;
+    for elem in split_top_level_elements(body) {
+        let t = elem.trim();
+        if t.is_empty() || t.starts_with("<metadata") {
+            continue;
+        }
+        if found.is_some() || !t.starts_with("<image ") || !t.ends_with("/>") {
+            return None;
+        }
+        if !t.contains(&expected_box) {
+            return None;
+        }
+        for forbidden in ["opacity=", "transform=", "filter=", "clip-path=", "mask=", "style=", "mix-blend-mode"] {
+            if t.contains(forbidden) {
+                return None;
+            }
+        }
+        let href_start = t.find("href=\"")? + "href=\"".len();
+        let href_end = href_start + t[href_start..].find('"')?;
+        found = Some(WorldJob::from_href(&t[href_start..href_end])?);
+    }
+    found
+}
+
 /// Split a Strøk-emitted SVG into `(svg_open, defs_block, body)` before `</svg>`.
 fn split_strok_svg(svg: &str) -> Option<(&str, &str, &str)> {
     let open_end = svg.find('>')? + 1;
@@ -995,7 +1082,17 @@ impl RenderContext {
             rasterize: &rasterize,
             media: opts.media_resolver.clone(),
         };
-        let fontdb = self.system_fontdb();
+        // Overlap cold system-font scanning with GPU device + shader init.
+        let fontdb = if self.fontdb.get().is_none() {
+            std::thread::scope(|s| {
+                let warm = s.spawn(crate::world::available);
+                let db = self.system_fontdb();
+                let _ = warm.join();
+                db
+            })
+        } else {
+            self.system_fontdb()
+        };
         crate::world::run(job, samples, [width, height], &fontdb, &painter)
     }
 }

@@ -25,8 +25,8 @@ pub struct Stage {
     pub seen: Vec<(String, Bounds)>,
 }
 
-const SAMPLES: u32 = 256;
-const BOUNCES: u32 = 6;
+const SAMPLES: u32 = 64;
+const BOUNCES: u32 = 4;
 const LENS: f64 = 50.0;
 
 /// The gray of a studio that nobody has given a color.

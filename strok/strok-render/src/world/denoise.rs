@@ -4,6 +4,8 @@
 //! The weights in `denoise.bin` were trained on pictures of thousands of random
 //! rooms that this renderer drew. See `strok/denoiser/README.md`.
 
+use std::sync::{Mutex, OnceLock};
+
 use wgpu::util::DeviceExt;
 
 use super::engine::whole;
@@ -270,7 +272,9 @@ fn layer(@builtin(global_invocation_id) id: vec3u) {
 
 pub struct Denoiser {
     layout: wgpu::BindGroupLayout,
-    layers: Vec<(Layer, wgpu::ComputePipeline)>,
+    layers_meta: Vec<Layer>,
+    pipelines: OnceLock<Vec<wgpu::ComputePipeline>>,
+    builder: Mutex<Option<std::thread::JoinHandle<Vec<wgpu::ComputePipeline>>>>,
     weights: wgpu::Buffer,
 }
 
@@ -279,6 +283,8 @@ pub struct Room {
     grid: [u32; 2],
     slots: Vec<wgpu::Buffer>,
     spare: [wgpu::Buffer; 2],
+    /// Pre-built per-layer bind groups & dispatch counts for single-part frames (`<= PART`).
+    cached: Option<Vec<(wgpu::BindGroup, [u32; 2])>>,
 }
 
 /// `Part` in the shader.
@@ -320,7 +326,7 @@ fn grid_of(length: u32) -> u32 {
 }
 
 impl Denoiser {
-    pub fn new(gpu: &Gpu) -> Self {
+    pub fn new(gpu: &'static Gpu) -> Self {
         let device = &gpu.device;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -347,31 +353,35 @@ impl Denoiser {
             immediate_size: 0,
         });
         let mut first = 0;
+        let mut layers_meta = Vec::new();
         let mut sources = Vec::new();
         for layer in LAYERS.into_iter().chain([LAST]) {
-            sources.push((layer, layer.shader(first)));
+            layers_meta.push(layer);
+            sources.push(layer.shader(first));
             first += layer.weights();
         }
-        // Compile all 17 denoiser layer shaders/pipelines in parallel across cores.
-        let layers: Vec<(Layer, wgpu::ComputePipeline)> = std::thread::scope(|scope| {
-            let shared_ref = &shared;
-            let handles: Vec<_> = sources
-                .iter()
-                .map(|(l, source)| {
-                    let l = *l;
-                    scope.spawn(move || {
-                        let source = wgpu::ShaderModuleDescriptor {
-                            label: Some("denoiser"),
-                            source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
-                        };
-                        let checks = wgpu::ShaderRuntimeChecks {
-                            force_loop_bounding: false,
-                            ..wgpu::ShaderRuntimeChecks::checked()
-                        };
-                        // SAFETY: every loop in these shaders counts up to a constant.
-                        #[allow(unsafe_code)]
-                        let module = unsafe { device.create_shader_module_trusted(source, checks) };
-                        let pipeline =
+        // Compile all 17 denoiser layer shaders/pipelines asynchronously across
+        // CPU cores so cold-start ray tracing starts immediately while they compile.
+        let handle = std::thread::spawn(move || {
+            let device = &gpu.device;
+            std::thread::scope(|scope| {
+                let shared_ref = &shared;
+                let handles: Vec<_> = sources
+                    .iter()
+                    .map(|source| {
+                        scope.spawn(move || {
+                            let source = wgpu::ShaderModuleDescriptor {
+                                label: Some("denoiser"),
+                                source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
+                            };
+                            let checks = wgpu::ShaderRuntimeChecks {
+                                force_loop_bounding: false,
+                                ..wgpu::ShaderRuntimeChecks::checked()
+                            };
+                            // SAFETY: every loop in these shaders counts up to a constant.
+                            #[allow(unsafe_code)]
+                            let module =
+                                unsafe { device.create_shader_module_trusted(source, checks) };
                             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                                 label: Some("denoiser"),
                                 layout: Some(shared_ref),
@@ -382,15 +392,12 @@ impl Denoiser {
                                     ..Default::default()
                                 },
                                 cache: None,
-                            });
-                        (l, pipeline)
+                            })
+                        })
                     })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .filter_map(|h| h.join().ok())
-                .collect()
+                    .collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            })
         });
         let weights = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("denoiser weights"),
@@ -399,13 +406,40 @@ impl Denoiser {
         });
         Self {
             layout,
-            layers,
+            layers_meta,
+            pipelines: OnceLock::new(),
+            builder: Mutex::new(Some(handle)),
             weights,
         }
     }
 
-    /// Memory for pictures of this size.
-    pub fn room(&self, gpu: &Gpu, size: [u32; 2]) -> Room {
+    /// True once all 17 denoiser pipelines have finished compiling.
+    pub fn is_ready(&self) -> bool {
+        if self.pipelines.get().is_some() {
+            return true;
+        }
+        self.builder
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(std::thread::JoinHandle::is_finished))
+            .unwrap_or(true)
+    }
+
+    fn pipelines(&self) -> &[wgpu::ComputePipeline] {
+        self.pipelines.get_or_init(|| {
+            let handle = self.builder.lock().ok().and_then(|mut g| g.take());
+            handle.and_then(|h| h.join().ok()).unwrap_or_default()
+        })
+    }
+
+    /// Memory for pictures of this size, with cached per-layer bind groups when
+    /// the frame fits in a single part (`<= PART`).
+    pub fn room(
+        &self,
+        gpu: &Gpu,
+        size: [u32; 2],
+        [view, pixels, prints]: [&wgpu::Buffer; 3],
+    ) -> Room {
         let grid = size.map(grid_of);
         let buffer = |bytes: u64| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -421,10 +455,61 @@ impl Denoiser {
             let bytes = area * u64::from(place.width) * 8;
             needed[place.slot] = needed[place.slot].max(bytes);
         }
+        let slots: Vec<wgpu::Buffer> = needed.map(buffer).into();
+        let spare = [buffer(16), buffer(16)];
+        let cached = if size[0] <= PART && size[1] <= PART {
+            let part_uniforms: Vec<wgpu::Buffer> = (0..=HALVES)
+                .map(|halved| {
+                    let part = Part {
+                        from: [0, 0],
+                        grid: grid.map(|g| (g >> halved) as i32),
+                        keep_from: [0, 0],
+                        keep_to: [size[0] as i32, size[1] as i32],
+                    };
+                    gpu.device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("part"),
+                            contents: bytemuck::bytes_of(&part),
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        })
+                })
+                .collect();
+            let slot = |place: Option<Place>, s: usize| match place {
+                Some(place) => &slots[place.slot],
+                None => &spare[s],
+            };
+            let list = self
+                .layers_meta
+                .iter()
+                .map(|layer| {
+                    let halved = layer.to().map_or(0, |p| p.halved);
+                    let bindings = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("denoiser"),
+                        layout: &self.layout,
+                        entries: &[
+                            whole(0, view),
+                            whole(1, &part_uniforms[halved as usize]),
+                            whole(2, pixels),
+                            whole(3, &self.weights),
+                            whole(4, slot(layer.from(), 0)),
+                            whole(5, slot(layer.beside(), 0)),
+                            whole(6, slot(layer.to(), 1)),
+                            whole(7, prints),
+                        ],
+                    });
+                    let groups = grid.map(|g| (g >> halved).div_ceil(8));
+                    (bindings, groups)
+                })
+                .collect();
+            Some(list)
+        } else {
+            None
+        };
         Room {
             grid,
-            slots: needed.map(buffer).into(),
-            spare: [buffer(16), buffer(16)],
+            slots,
+            spare,
+            cached,
         }
     }
 
@@ -437,6 +522,16 @@ impl Denoiser {
         size: [u32; 2],
         [view, pixels, prints]: [&wgpu::Buffer; 3],
     ) {
+        let pipelines = self.pipelines();
+        if let Some(cached) = &room.cached {
+            for (pipeline, (bindings, [w, h])) in pipelines.iter().zip(cached) {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bindings, &[]);
+                pass.dispatch_workgroups(*w, *h, 1);
+            }
+            return;
+        }
         for (y, rows) in cuts(size[1]) {
             for (x, columns) in cuts(size[0]) {
                 let part = |halved: u32| Part {
@@ -445,7 +540,7 @@ impl Denoiser {
                     keep_from: [columns.start as i32, rows.start as i32],
                     keep_to: [columns.end as i32, rows.end as i32],
                 };
-                for (layer, pipeline) in &self.layers {
+                for (layer, pipeline) in self.layers_meta.iter().zip(pipelines) {
                     let halved = layer.to().map_or(0, |p| p.halved);
                     let part = part(halved);
                     let uniform = wgpu::util::BufferInitDescriptor {

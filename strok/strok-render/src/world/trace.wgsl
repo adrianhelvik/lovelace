@@ -355,9 +355,22 @@ fn wood(p: vec3f) -> Grain {
                fibers * 0.12 + pores * 0.2, -pores * 0.012 - late * 0.004 + fibers * 0.003, 1.0 + tone * 0.18);
 }
 
+fn wood_rough(p: vec3f) -> Grain {
+  // Fast mean-preserving wood for secondary bounce illumination (`care == ROUGHLY`),
+  // avoiding high-frequency pore/fiber octaves that average out in diffuse bounces.
+  let r = length(p.yz + vec2f(1.7, 3.1)) * 2.6;
+  let ring = fract(r);
+  let late = smoothstep(0.35, 0.92, ring) * (1.0 - smoothstep(0.94, 1.0, ring));
+  let tone = value_noise(p * 0.6 + 11.0) * 0.5;
+  return Grain(clamp(late * 0.7 + 0.14, 0.0, 1.0), 0.06, 0.0, 1.0 + tone * 0.18);
+}
+
 fn grain_at(kind: u32, p: vec3f, n: vec3f) -> Grain {
   if ((TEX_MASK & (1u << kind)) == 0u) { return Grain(0.0, 0.0, 0.0, 1.0); }
-  if (kind == 1u && (TEX_MASK & (1u << 1u)) != 0u) { return wood(p); }
+  if (kind == 1u && (TEX_MASK & (1u << 1u)) != 0u) {
+    if (fewer > 0) { return wood_rough(p); }
+    return wood(p);
+  }
   if (kind == 2u && (TEX_MASK & (1u << 2u)) != 0u) { // marble
     let warp = vec3f(layers(p * 1.3, 4), layers(p * 1.3 + 21.0, 4), layers(p * 1.3 + 47.0, 4));
     let a = 1.0 - abs(layers(p * 1.1 + warp * 1.7, 5) * 2.2);
@@ -418,7 +431,10 @@ fn grain_at(kind: u32, p: vec3f, n: vec3f) -> Grain {
     let edge = min(min(fract(p.x), 1.0 - fract(p.x)), min(fract(along), 1.0 - fract(along)) * 9.0);
     let gap = 1.0 - smoothstep(0.006, 0.02, edge);
     let round = 1.0 - smoothstep(0.0, 0.05, edge);
-    var g = wood(vec3f(p.z * 0.9 + id * 31.0, p.y + id * 13.0, fract(p.x) + id * 57.0));
+    var g = wood_rough(vec3f(p.z * 0.9 + id * 31.0, p.y + id * 13.0, fract(p.x) + id * 57.0));
+    if (fewer == 0) {
+      g = wood(vec3f(p.z * 0.9 + id * 31.0, p.y + id * 13.0, fract(p.x) + id * 57.0));
+    }
     g.shade *= (0.82 + 0.36 * hash1(board + 9.0)) * (1.0 - gap * 0.85);
     g.height = g.height * 0.7 - gap * 0.05 - round * round * 0.012;
     g.rough += gap * 0.4;
@@ -594,11 +610,15 @@ fn point_at(hit: Hit, origin: vec3f, direction: vec3f, care: u32) -> Point {
         grain.rough += gap * 0.4;
         // Wood gradient mapped back from (z*0.9, y, x) to (x, y, z):
         let dw_q = vec3f(wg.d_height.z, wg.d_height.y, wg.d_height.x * 0.9) * 0.7;
-        let e = 0.004;
         let side = normalize(select(cross(smooth_n, vec3f(0.0, 1.0, 0.0)), vec3f(1.0, 0.0, 0.0), abs(smooth_n.y) > 0.9));
         let other = cross(smooth_n, side);
-        let du = dot(dw_q, side) + (plank_seam_height(q + side * e) - seam0) / e;
-        let dv = dot(dw_q, other) + (plank_seam_height(q + other * e) - seam0) / e;
+        var du = dot(dw_q, side);
+        var dv = dot(dw_q, other);
+        if (edge < 0.06) {
+          let e = 0.004;
+          du += (plank_seam_height(q + side * e) - seam0) / e;
+          dv += (plank_seam_height(q + other * e) - seam0) / e;
+        }
         color = mix(color, s.accent, grain.accent) * grain.shade;
         roughness += grain.rough;
         smooth_n = normalize(smooth_n - s.bump * (side * du + other * dv));
@@ -1262,7 +1282,12 @@ fn advance() -> bool {
     }
     path.chance = 0.0;
     path.sees = SEES_SOLID | SEES_THIN | SEES_LAMP;
-    if (path.step_ > 40u) { return true; }
+    if (path.step_ > 8u) {
+      let keep = clamp(top_of(path.carried), 0.05, 0.95);
+      if (random2().x > keep) { return true; }
+      path.carried /= keep;
+    }
+    if (path.step_ > 20u) { return true; }
     return false;
   }
 
@@ -1348,7 +1373,7 @@ fn advance() -> bool {
   if (path.bounce > view.bounces) { return true; }
   if (path.bounce > 1u) {
     // Drop paths that carry little, and let the rest stand in for them.
-    let keep = clamp(max(path.carried.r, max(path.carried.g, path.carried.b)) * 1.2, 0.05, 0.97);
+    let keep = clamp(max(path.carried.r, max(path.carried.g, path.carried.b)) * 1.1, 0.05, 0.95);
     if (random2().x > keep) { return true; }
     path.carried /= keep;
   }

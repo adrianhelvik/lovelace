@@ -23,6 +23,10 @@ struct Step { width: i32, noise: f32, round: u32 }
 @group(0) @binding(5) var<storage, read_write> page: array<u32>;
 // What the network in `denoise.wgsl` found out about every pixel.
 @group(0) @binding(6) var<storage, read> prints: array<u32>;
+// Pixels that still need more samples (index 0 is count, followed by packed y<<16|x).
+@group(0) @binding(7) var<storage, read_write> wanted_rw: array<atomic<u32>>;
+// Indirect dispatch args [gx, gy, gz] for the next `trace` wave.
+@group(0) @binding(8) var<storage, read_write> indirect: array<u32>;
 
 fn luminance(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 
@@ -111,52 +115,93 @@ fn slack_at(far: f32) -> f32 {
   return far * length(view.right.xyz) * 3.0 / f32(view.size.x) + 1e-6;
 }
 
-// Decide which pixels have had enough light. A pixel on a wide, even surface
-// borrows from its neighbours later, so it can stop long before one that
-// stands alone on an outline.
+var<workgroup> wg_count: atomic<u32>;
+var<workgroup> wg_base: u32;
+
+// Decide which pixels have had enough light, and compact the surviving pixels
+// directly into `wanted_rw` in 8x8 spatial tile order on the GPU (zero CPU
+// readback/upload stalls between adaptive tracing waves).
 @compute @workgroup_size(8, 8)
-fn plan(@builtin(global_invocation_id) id: vec3u) {
-  if (any(id.xy >= view.size)) { return; }
-  let at = vec2i(id.xy);
-  let i = index(at);
-  if (page[i] != 0u) { return; }
-  let g = guide(at);
-  let slack = slack_at(g.far);
-  let hit = pixels[i].albedo.w > 0.0;
-  let kind = g.kind % 4u;
-  var noise = 0.0;
-  var weights = 0.0;
-  var friends = 0.0;
-  var bright = 0.0;
-  var drawn = 0.0;
-  for (var y = -2; y <= 2; y++) {
-    for (var x = -2; x <= 2; x++) {
-      let q = at + vec2i(x, y);
-      if (!inside(q)) { continue; }
-      let p = pixels[index(q)];
-      let found = level(p);
-      // Few samples can agree by accident, so look at the neighbours' noise too.
-      let near = exp(-0.5 * f32(x * x + y * y));
-      bright += near * found.x;
-      noise += near * found.y;
-      weights += near;
-      if (p.drawing.w > 0.0) {
-        let n = p.tally.x;
-        let mean = p.tally.z / n;
-        drawn += near * max(p.tally.w / n - mean * mean, 0.0) / max(n - 1.0, 1.0);
+fn plan(
+  @builtin(global_invocation_id) id: vec3u,
+  @builtin(local_invocation_index) lid: u32,
+) {
+  if (lid == 0u) {
+    atomicStore(&wg_count, 0u);
+  }
+  workgroupBarrier();
+
+  var needs = false;
+  if (all(id.xy < view.size)) {
+    let at = vec2i(id.xy);
+    let i = index(at);
+    if (page[i] == 0u) {
+      let g = guide(at);
+      let slack = slack_at(g.far);
+      let hit = pixels[i].albedo.w > 0.0;
+      let kind = g.kind % 4u;
+      var noise = 0.0;
+      var weights = 0.0;
+      var friends = 0.0;
+      var bright = 0.0;
+      var drawn = 0.0;
+      for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+          let q = at + vec2i(x, y);
+          if (!inside(q)) { continue; }
+          let p = pixels[index(q)];
+          let found = level(p);
+          // Few samples can agree by accident, so look at the neighbours' noise too.
+          let near = exp(-0.5 * f32(x * x + y * y));
+          bright += near * found.x;
+          noise += near * found.y;
+          weights += near;
+          if (p.drawing.w > 0.0) {
+            let n = p.tally.x;
+            let mean = p.tally.z / n;
+            drawn += near * max(p.tally.w / n - mean * mean, 0.0) / max(n - 1.0, 1.0);
+          }
+          if (hit) { friends += alike(g, guide(q), slack); }
+        }
       }
-      if (hit) { friends += alike(g, guide(q), slack); }
+      // Five rounds of smoothing reach far beyond these 25 pixels, as long as the
+      // surface goes on. Smoothly ramp borrowed support instead of a 12x cliff.
+      let borrowed = max(friends, 1.0) * mix(1.0, 12.0, smoothstep(4.0, 12.0, friends));
+      let error = sqrt(noise / weights / borrowed);
+      bright /= weights;
+      // Drawings are bounded in [0, 1] and smoothed by the 3 final color passes.
+      let sketch = 0.5 * sqrt(drawn / weights) / (pixels[i].tally.z / pixels[i].tally.x + 0.03);
+      let relative = max(sketch, select(error / (bright + 0.03 / view.up.w), error, kind == 2u));
+      let enough = u32(relative < step_.noise);
+      page[i] = enough;
+      needs = enough == 0u;
     }
   }
-  // Five rounds of smoothing reach far beyond these 25 pixels, as long as the
-  // surface goes on. Smoothly ramp borrowed support instead of a 12x cliff.
-  let borrowed = max(friends, 1.0) * mix(1.0, 12.0, smoothstep(4.0, 12.0, friends));
-  let error = sqrt(noise / weights / borrowed);
-  bright /= weights;
-  // Drawings are not smoothed, and not dimmed by the exposure either.
-  let sketch = sqrt(drawn / weights) / (pixels[i].tally.z / pixels[i].tally.x + 0.03);
-  let relative = max(sketch, select(error / (bright + 0.03 / view.up.w), error, kind == 2u));
-  page[i] = u32(relative < step_.noise);
+
+  var local_slot = 0u;
+  if (needs) {
+    local_slot = atomicAdd(&wg_count, 1u);
+  }
+  workgroupBarrier();
+  if (lid == 0u) {
+    let count = atomicLoad(&wg_count);
+    if (count > 0u) {
+      wg_base = atomicAdd(&wanted_rw[0], count);
+    }
+  }
+  workgroupBarrier();
+  if (needs) {
+    atomicStore(&wanted_rw[1u + wg_base + local_slot], (id.y << 16u) | id.x);
+  }
+}
+
+@compute @workgroup_size(1)
+fn prep_indirect() {
+  let left = atomicLoad(&wanted_rw[0]);
+  let groups = (left + 63u) / 64u;
+  indirect[0] = min(groups, 1024u);
+  indirect[1] = (groups + 1023u) / 1024u;
+  indirect[2] = select(0u, 1u, left > 0u);
 }
 
 // What the network says about a pixel: two groups of numbers that are alike
