@@ -1,0 +1,221 @@
+{
+  "timestamp": "2026-12-26T12:52:23Z",
+  "note": "Baseline (v0.4.0 / strok 0.5.0)",
+  "git": {
+    "commit": "8900b9ef",
+    "commit_full": "8900b9ef965296b769a48a9738fd65819a183cbb",
+    "branch": "main",
+    "dirty": true
+  },
+  "system": {
+    "os": "macOS-27.2-arm64-arm-64bit",
+    "machine": "arm64",
+    "cpu": "Apple M4",
+    "cores": 10
+  },
+  "benchmarks": {
+    "music_instrumental": {
+      "category": "music",
+      "description": "Paper Sun 36-bar full instrumental (.lace -> WAV)",
+      "runs": 3,
+      "times_s": [
+        4.9222,
+        5.0053,
+        4.9934
+      ],
+      "median_s": 4.9934,
+      "min_s": 4.9222,
+      "max_s": 5.0053,
+      "output": {
+        "sample_rate": 44100,
+        "channels": 2,
+        "num_frames": 4101644,
+        "duration_s": 93.0078,
+        "rms": 0.165382,
+        "peak": 0.860962,
+        "sha256": "efd63e47bdedca2a9c490afc72b44342b2ec1da277c898451cbf959f1c99493c"
+      }
+    },
+    "music_voice_physical": {
+      "category": "music",
+      "description": "Under the Ice physical vocal-fold synthesis (.lace -> WAV)",
+      "runs": 5,
+      "times_s": [
+        0.1996,
+        0.1989,
+        0.1989,
+        0.1996,
+        0.1993
+      ],
+      "median_s": 0.1993,
+      "min_s": 0.1989,
+      "max_s": 0.1996,
+      "output": {
+        "sample_rate": 44100,
+        "channels": 2,
+        "num_frames": 725004,
+        "duration_s": 16.44,
+        "rms": 0.110217,
+        "peak": 0.643005,
+        "sha256": "f70c7d43ad2a7ebde175f8e783ab940f2a1ff5b1f36c761e9d3c709e27090954"
+      }
+    },
+    "music_voice_ensemble": {
+      "category": "music",
+      "description": "A Little Longer 3-part neural+revoiced harmony (.lace -> WAV)",
+      "runs": 3,
+      "times_s": [
+        5.4384,
+        5.4884,
+        5.7951
+      ],
+      "median_s": 5.4884,
+      "min_s": 5.4384,
+      "max_s": 5.7951,
+      "output": {
+        "sample_rate": 44100,
+        "channels": 2,
+        "num_frames": 805644,
+        "duration_s": 18.2686,
+        "rms": 0.086241,
+        "peak": 0.630249,
+        "sha256": "192eac0144cfac8fbce0b708b0be51ab16b0503ac0530dfe8ad99f189aefd4fc"
+      }
+    },
+    "2d_vector_anim": {
+      "category": "2d",
+      "description": "Paper Sun orbit shot, 72 frames @ 1280x720 2D vector animation",
+      "runs": 3,
+      "times_s": [
+        1.2612,
+        1.1861,
+        1.2083
+      ],
+      "median_s": 1.2083,
+      "min_s": 1.1861,
+      "max_s": 1.2612,
+      "output": {
+        "width": 1280,
+        "height": 720,
+        "nb_frames": 72,
+        "has_audio": false,
+        "size_bytes": 2801412
+      }
+    },
+    "2d_path_effects": {
+      "category": "2d",
+      "description": "Kelp 120 frames @ 640x448 Catmull-Rom + wave path effects",
+      "runs": 3,
+      "times_s": [
+        0.1412,
+        0.1515,
+        0.1429
+      ],
+      "median_s": 0.1429,
+      "min_s": 0.1412,
+      "max_s": 0.1515,
+      "output": {
+        "width": 640,
+        "height": 448,
+        "nb_frames": 120,
+        "has_audio": false,
+        "size_bytes": 117343
+      }
+    },
+    "2d_shader_finish": {
+      "category": "2d",
+      "description": "Fjord 48 frames @ 1280x720 WGSL shaders + bloom/grade/grain finish",
+      "runs": 3,
+      "times_s": [
+        2.4852,
+        2.5225,
+        2.4615
+      ],
+      "median_s": 2.4852,
+      "min_s": 2.4615,
+      "max_s": 2.5225,
+      "output": {
+        "width": 1280,
+        "height": 720,
+        "nb_frames": 48,
+        "has_audio": false,
+        "size_bytes": 3131779
+      }
+    },
+    "3d_world_still": {
+      "category": "3d",
+      "description": "Make It Real 3D room still @ 1280x720 (ray-traced + denoised + 2D overlay)",
+      "runs": 3,
+      "times_s": [
+        1.9245,
+        1.9223,
+        1.9183
+      ],
+      "median_s": 1.9223,
+      "min_s": 1.9183,
+      "max_s": 1.9245,
+      "output": {
+        "width": 1280,
+        "height": 720,
+        "sha256": "3aee62453949c2d8fd1ef8248d41aed8f38908ec3dff348e36a1a39a6166410d"
+      }
+    },
+    "3d_world_anim": {
+      "category": "3d",
+      "description": "Make It Real 3D room 10-frame animation @ 1280x720",
+      "runs": 2,
+      "times_s": [
+        14.87,
+        14.859
+      ],
+      "median_s": 14.8645,
+      "min_s": 14.859,
+      "max_s": 14.87,
+      "output": {
+        "width": 1280,
+        "height": 720,
+        "nb_frames": 10,
+        "has_audio": false,
+        "size_bytes": 239792
+      }
+    },
+    "mix_2d_av": {
+      "category": "mix",
+      "description": "Paper Sun 0..8 bars (cold .lace audio + FFT stems + 48fps 2D sequence + MP4)",
+      "runs": 2,
+      "times_s": [
+        18.5989,
+        19.1946
+      ],
+      "median_s": 18.8968,
+      "min_s": 18.5989,
+      "max_s": 19.1946,
+      "output": {
+        "width": 1280,
+        "height": 720,
+        "nb_frames": 960,
+        "has_audio": true,
+        "size_bytes": 12564903
+      }
+    },
+    "mix_3d_av": {
+      "category": "mix",
+      "description": "Make It Real 3.5..5 bars @ 4fps (cold .lace audio + 2D-to-3D hybrid + MP4)",
+      "runs": 2,
+      "times_s": [
+        19.3022,
+        19.2726
+      ],
+      "median_s": 19.2874,
+      "min_s": 19.2726,
+      "max_s": 19.3022,
+      "output": {
+        "width": 1280,
+        "height": 720,
+        "nb_frames": 14,
+        "has_audio": true,
+        "size_bytes": 728042
+      }
+    }
+  }
+}
