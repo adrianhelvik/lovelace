@@ -148,6 +148,102 @@ impl Processor for Delay {
         let mut mix = self.mix as f32;
         let moving = self.glide.map(|g| g.is_moving());
 
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+        let input = inputs.first().copied().unwrap_or(&[]);
+
+        // Contiguous chunked fast path for steady-state (non-gliding) mono/stereo delay:
+        // eliminates per-sample modulo and closure dispatch, allowing NEON auto-vectorization.
+        if !moving[0]
+            && !moving[1]
+            && input.len() >= frames * channels
+            && (channels == 1 || channels == 2)
+        {
+            let dry_g = 1.0 - mix;
+            let wet_g = mix;
+            let hold_thresh = if mix > 0.0 { HOLD_LEVEL / mix } else { f32::INFINITY };
+            if channels == 2 {
+                let len = self.lines[0].len();
+                let mut wp0 = self.write_pos[0];
+                let mut wp1 = self.write_pos[1];
+                let mut since_loud = self.since_loud;
+                let (l0, l1) = self.lines.split_at_mut(1);
+                let line0 = &mut l0[0];
+                let line1 = &mut l1[0];
+                let mut f = 0;
+                while f < frames {
+                    let rp0 = if wp0 >= delay_samples { wp0 - delay_samples } else { len - delay_samples + wp0 };
+                    let rp1 = if wp1 >= delay_samples { wp1 - delay_samples } else { len - delay_samples + wp1 };
+                    let mut chunk = (frames - f)
+                        .min(len - wp0)
+                        .min(len - rp0)
+                        .min(len - wp1)
+                        .min(len - rp1);
+                    if delay_samples > 0 {
+                        chunk = chunk.min(delay_samples);
+                    }
+                    for k in 0..chunk {
+                        let idx = (f + k) * 2;
+                        let dry0 = input[idx];
+                        let dry1 = input[idx + 1];
+                        let del0 = line0[rp0 + k];
+                        let del1 = line1[rp1 + k];
+                        let w0 = dry0 + del0 * feedback;
+                        let w1 = dry1 + del1 * feedback;
+                        line0[wp0 + k] = if w0.abs() < 1e-20 { 0.0 } else { w0 };
+                        line1[wp1 + k] = if w1.abs() < 1e-20 { 0.0 } else { w1 };
+                        since_loud = if w0.abs().max(w1.abs()) >= hold_thresh {
+                            0
+                        } else {
+                            since_loud.saturating_add(1)
+                        };
+                        output[idx] = dry0 * dry_g + del0 * wet_g;
+                        output[idx + 1] = dry1 * dry_g + del1 * wet_g;
+                    }
+                    wp0 += chunk;
+                    if wp0 == len { wp0 = 0; }
+                    wp1 += chunk;
+                    if wp1 == len { wp1 = 0; }
+                    f += chunk;
+                }
+                self.write_pos[0] = wp0;
+                self.write_pos[1] = wp1;
+                self.since_loud = since_loud;
+                return;
+            } else {
+                let len = self.lines[0].len();
+                let mut wp = self.write_pos[0];
+                let mut since_loud = self.since_loud;
+                let line = &mut self.lines[0];
+                let mut f = 0;
+                while f < frames {
+                    let rp = if wp >= delay_samples { wp - delay_samples } else { len - delay_samples + wp };
+                    let mut chunk = (frames - f).min(len - wp).min(len - rp);
+                    if delay_samples > 0 {
+                        chunk = chunk.min(delay_samples);
+                    }
+                    for k in 0..chunk {
+                        let dry = input[f + k];
+                        let del = line[rp + k];
+                        let w = dry + del * feedback;
+                        line[wp + k] = if w.abs() < 1e-20 { 0.0 } else { w };
+                        since_loud = if w.abs() >= hold_thresh {
+                            0
+                        } else {
+                            since_loud.saturating_add(1)
+                        };
+                        output[f + k] = dry * dry_g + del * wet_g;
+                    }
+                    wp += chunk;
+                    if wp == len { wp = 0; }
+                    f += chunk;
+                }
+                self.write_pos[0] = wp;
+                self.since_loud = since_loud;
+                return;
+            }
+        }
+
         let since_loud = &mut self.since_loud;
         let glide = &mut self.glide;
         process_per_channel(ctx, inputs, output, |ch, dry| {
@@ -535,8 +631,9 @@ pub struct Reverb {
     /// Cosine and sine of each line's modulation phase, advanced by rotation.
     mod_phase: [(f64, f64); REVERB_LINES],
     mod_step: [(f64, f64); REVERB_LINES],
-    /// Precomputed rotation for a standard 256-frame block.
+    /// Precomputed rotation for a standard 256-frame block and 64-frame sub-block.
     mod_block_step: [(f64, f64); REVERB_LINES],
+    mod_sub64_step: [(f64, f64); REVERB_LINES],
     /// Reusable block scratch buffers so `process` does zero per-block stack zeroing.
     scratch: Box<ReverbScratch>,
 
@@ -675,6 +772,7 @@ impl Reverb {
             mod_phase: [(1.0, 0.0); REVERB_LINES],
             mod_step: [(1.0, 0.0); REVERB_LINES],
             mod_block_step: [(1.0, 0.0); REVERB_LINES],
+            mod_sub64_step: [(1.0, 0.0); REVERB_LINES],
             scratch: Box::new(ReverbScratch::default()),
             damp_a: [0.0; REVERB_LINES],
             damp_b: [0.0; REVERB_LINES],
@@ -717,6 +815,8 @@ impl Reverb {
             self.mod_step[i] = (w.cos(), w.sin());
             let bw = w * 256.0;
             self.mod_block_step[i] = (bw.cos(), bw.sin());
+            let sw = w * 64.0;
+            self.mod_sub64_step[i] = (sw.cos(), sw.sin());
         }
         self.damp_state = [0.0; REVERB_LINES];
         self.dc = [DcBlocker::default(); 2];
@@ -1037,6 +1137,7 @@ impl Processor for Reverb {
             //    path checked in O(1) via endpoints, since sin moves < 0.04 rad/block).
             let taps = &mut scratch.taps;
             let mod_block_step = self.mod_block_step;
+            let mod_sub64_step = self.mod_sub64_step;
             for i in 0..REVERB_LINES {
                 let line = &self.lines[i];
                 let cap = line.len();
@@ -1069,8 +1170,7 @@ impl Processor for Reverb {
                 while offset < frames {
                     let sub = (frames - offset).min(64);
                     let (sub_c, sub_s) = if sub == 64 {
-                        let w64 = 2.0 * PI * Self::MOD_RATES[i] * 64.0 / sr;
-                        (w64.cos(), w64.sin())
+                        mod_sub64_step[i]
                     } else {
                         let ws = 2.0 * PI * Self::MOD_RATES[i] * (sub as f64) / sr;
                         (ws.cos(), ws.sin())

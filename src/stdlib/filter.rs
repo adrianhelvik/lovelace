@@ -328,14 +328,14 @@ impl Processor for Lpf {
                 let (mut x1, mut x2, mut y1, mut y2) = (st.x1, st.x2, st.y1, st.y2);
                 for (out, &inp) in output[..frames].iter_mut().zip(&input[..frames]) {
                     let x = inp as f64;
-                    let y = flush_tiny(a0 * x + a1 * x1 + a2 * x2 - b1 * y1 - b2 * y2);
+                    let y = a0 * x + a1 * x1 + a2 * x2 - b1 * y1 - b2 * y2;
                     x2 = x1;
                     x1 = x;
                     y2 = y1;
                     y1 = y;
                     *out = y as f32;
                 }
-                (st.x1, st.x2, st.y1, st.y2) = (x1, x2, y1, y2);
+                (st.x1, st.x2, st.y1, st.y2) = (x1, x2, flush_tiny(y1), flush_tiny(y2));
                 return;
             }
             if channels == 2 {
@@ -354,15 +354,15 @@ impl Processor for Lpf {
                 for (out_pair, in_pair) in output[..len].chunks_exact_mut(2).zip(input[..len].chunks_exact(2)) {
                     let lx = in_pair[0] as f64;
                     let rx = in_pair[1] as f64;
-                    let ly = flush_tiny(a0 * lx + a1 * lx1 + a2 * lx2 - b1 * ly1 - b2 * ly2);
-                    let ry = flush_tiny(a0 * rx + a1 * rx1 + a2 * rx2 - b1 * ry1 - b2 * ry2);
+                    let ly = a0 * lx + a1 * lx1 + a2 * lx2 - b1 * ly1 - b2 * ly2;
+                    let ry = a0 * rx + a1 * rx1 + a2 * rx2 - b1 * ry1 - b2 * ry2;
                     lx2 = lx1; lx1 = lx; ly2 = ly1; ly1 = ly;
                     rx2 = rx1; rx1 = rx; ry2 = ry1; ry1 = ry;
                     out_pair[0] = ly as f32;
                     out_pair[1] = ry as f32;
                 }
-                self.state[0] = BiquadState { x1: lx1, x2: lx2, y1: ly1, y2: ly2 };
-                self.state[1] = BiquadState { x1: rx1, x2: rx2, y1: ry1, y2: ry2 };
+                self.state[0] = BiquadState { x1: lx1, x2: lx2, y1: flush_tiny(ly1), y2: flush_tiny(ly2) };
+                self.state[1] = BiquadState { x1: rx1, x2: rx2, y1: flush_tiny(ry1), y2: flush_tiny(ry2) };
                 return;
             }
         }
@@ -628,14 +628,14 @@ impl Processor for Hpf {
                 let (mut x1, mut x2, mut y1, mut y2) = (st.x1, st.x2, st.y1, st.y2);
                 for (out, &inp) in output[..frames].iter_mut().zip(&input[..frames]) {
                     let x = inp as f64;
-                    let y = flush_tiny(a0 * x + a1 * x1 + a2 * x2 - b1 * y1 - b2 * y2);
+                    let y = a0 * x + a1 * x1 + a2 * x2 - b1 * y1 - b2 * y2;
                     x2 = x1;
                     x1 = x;
                     y2 = y1;
                     y1 = y;
                     *out = y as f32;
                 }
-                (st.x1, st.x2, st.y1, st.y2) = (x1, x2, y1, y2);
+                (st.x1, st.x2, st.y1, st.y2) = (x1, x2, flush_tiny(y1), flush_tiny(y2));
                 return;
             }
             if channels == 2 {
@@ -654,15 +654,15 @@ impl Processor for Hpf {
                 for (out_pair, in_pair) in output[..len].chunks_exact_mut(2).zip(input[..len].chunks_exact(2)) {
                     let lx = in_pair[0] as f64;
                     let rx = in_pair[1] as f64;
-                    let ly = flush_tiny(a0 * lx + a1 * lx1 + a2 * lx2 - b1 * ly1 - b2 * ly2);
-                    let ry = flush_tiny(a0 * rx + a1 * rx1 + a2 * rx2 - b1 * ry1 - b2 * ry2);
+                    let ly = a0 * lx + a1 * lx1 + a2 * lx2 - b1 * ly1 - b2 * ly2;
+                    let ry = a0 * rx + a1 * rx1 + a2 * rx2 - b1 * ry1 - b2 * ry2;
                     lx2 = lx1; lx1 = lx; ly2 = ly1; ly1 = ly;
                     rx2 = rx1; rx1 = rx; ry2 = ry1; ry1 = ry;
                     out_pair[0] = ly as f32;
                     out_pair[1] = ry as f32;
                 }
-                self.state[0] = BiquadState { x1: lx1, x2: lx2, y1: ly1, y2: ly2 };
-                self.state[1] = BiquadState { x1: rx1, x2: rx2, y1: ry1, y2: ry2 };
+                self.state[0] = BiquadState { x1: lx1, x2: lx2, y1: flush_tiny(ly1), y2: flush_tiny(ly2) };
+                self.state[1] = BiquadState { x1: rx1, x2: rx2, y1: flush_tiny(ry1), y2: flush_tiny(ry2) };
                 return;
             }
         }
