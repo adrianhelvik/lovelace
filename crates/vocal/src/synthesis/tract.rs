@@ -193,35 +193,92 @@ fn perform<I: Instrument>(
             groups.push(g_start..plan.spans.len());
         }
         if groups.len() >= 2 && plan.samples >= 24_000 {
-            let mut starts: Vec<(std::ops::Range<usize>, usize, usize, Motion, Noise)> =
-                Vec::with_capacity(groups.len());
-            let mut motion = Motion::default();
+            // Also split any very long phrase (>= 2.5s) at an interior unvoiced
+            // obstruent/glottal span (e.g. /h/, /s/, /f/, /p/, /t/, /k/) with a
+            // 333 ms acoustic preroll so long phrases don't bottleneck on 1 core.
+            const LONG_PHRASE_SAMPLES: usize = 120_000;
+            const PREROLL_SAMPLES: usize = 16_000;
+            let mut work: Vec<(std::ops::Range<usize>, usize, usize, usize)> = Vec::new();
             for group in groups {
                 let sample_start = plan.spans[group.start].start;
                 let sample_end = plan.spans[group.end - 1].end;
-                starts.push((group.clone(), sample_start, sample_end, motion, noise));
-                for span in &plan.spans[group] {
-                    let count = span.end - span.start;
-                    for _ in 0..count {
-                        motion.advance_only(&mut noise, motor_noise);
-                        for _ in 0..(radiate_draws + 1) {
-                            let _ = noise.sample();
+                let total_len = sample_end - sample_start;
+                let mut split_at = None;
+                if total_len >= LONG_PHRASE_SAMPLES && group.len() >= 6 {
+                    let mid = sample_start + total_len / 2;
+                    let mut best_dist = usize::MAX;
+                    for idx in (group.start + 2)..(group.end - 2) {
+                        let span = &plan.spans[idx];
+                        let unvoiced = matches!(
+                            span.symbol,
+                            'h' | 's' | 'f' | 'p' | 't' | 'k' | 'θ' | 'ʃ'
+                        );
+                        if unvoiced && span.end - span.start >= 2_400 {
+                            let dist = span.end.abs_diff(mid);
+                            if dist < best_dist
+                                && span.end - sample_start >= PREROLL_SAMPLES * 2
+                                && sample_end - span.end >= PREROLL_SAMPLES * 2
+                            {
+                                best_dist = dist;
+                                split_at = Some(idx + 1);
+                            }
                         }
                     }
                 }
+                if let Some(split_idx) = split_at {
+                    let cut_sample = plan.spans[split_idx].start;
+                    work.push((group.start..split_idx, sample_start, sample_start, cut_sample));
+                    // Back up the second half's starting span by >= PREROLL_SAMPLES.
+                    let preroll_target = cut_sample.saturating_sub(PREROLL_SAMPLES);
+                    let mut pre_idx = split_idx;
+                    while pre_idx > group.start && plan.spans[pre_idx - 1].start >= preroll_target {
+                        pre_idx -= 1;
+                    }
+                    let pre_sample = plan.spans[pre_idx].start;
+                    work.push((pre_idx..group.end, pre_sample, cut_sample, sample_end));
+                } else {
+                    work.push((group, sample_start, sample_start, sample_end));
+                }
             }
-            let rendered: Vec<(usize, Vec<f32>)> = std::thread::scope(|s| {
+
+            // Pre-advance `(Motion, Noise)` sequentially for each original span so
+            // every worker begins at the exact bit-identical RNG & motor state.
+            let mut span_states: Vec<Option<(Motion, Noise)>> = vec![None; plan.spans.len()];
+            let mut motion = Motion::default();
+            for (i, span) in plan.spans.iter().enumerate() {
+                if span.symbol == ' ' {
+                    continue;
+                }
+                span_states[i] = Some((motion, noise));
+                let count = span.end - span.start;
+                for _ in 0..count {
+                    motion.advance_only(&mut noise, motor_noise);
+                    for _ in 0..(radiate_draws + 1) {
+                        let _ = noise.sample();
+                    }
+                }
+            }
+
+            let starts: Vec<_> = work
+                .into_iter()
+                .map(|(group, run_start, keep_start, keep_end)| {
+                    let (m, n) = span_states[group.start].expect("non-rest span has state");
+                    (group, run_start, keep_start, keep_end, m, n)
+                })
+                .collect();
+
+            let rendered: Vec<(usize, usize, Vec<f32>)> = std::thread::scope(|s| {
                 let handles: Vec<_> = starts
                     .into_iter()
-                    .map(|(group, sample_start, sample_end, mut motion, mut noise)| {
+                    .map(|(group, run_start, keep_start, keep_end, mut motion, mut noise)| {
                         s.spawn(move || {
-                            let mut buf = vec![0.0; sample_end - sample_start];
+                            let mut buf = vec![0.0; keep_end - run_start];
                             render_phrase_group::<I>(
                                 plan,
                                 voice,
                                 frames,
                                 group,
-                                sample_start,
+                                run_start,
                                 &mut buf,
                                 &mut motion,
                                 &mut noise,
@@ -230,7 +287,7 @@ fn perform<I: Instrument>(
                                 airflow,
                                 velum,
                             );
-                            (sample_start, buf)
+                            (keep_start, keep_start - run_start, buf)
                         })
                     })
                     .collect();
@@ -239,8 +296,9 @@ fn perform<I: Instrument>(
                     .map(|h| h.join().expect("voice phrase worker panicked"))
                     .collect()
             });
-            for (sample_start, buf) in rendered {
-                waveform[sample_start..sample_start + buf.len()].copy_from_slice(&buf);
+            for (keep_start, skip, buf) in rendered {
+                let slice = &buf[skip..];
+                waveform[keep_start..keep_start + slice.len()].copy_from_slice(slice);
             }
             return waveform;
         }

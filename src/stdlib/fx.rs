@@ -1070,10 +1070,11 @@ impl Processor for Reverb {
         let damp_b = self.damp_b.map(|v| v as f32);
         let mut damp_state = self.damp_state.map(|v| v as f32);
 
-        if ctx.channels == 2
+        let ch = ctx.channels;
+        if (ch == 1 || ch == 2)
             && predelay_steady
             && mix_steady
-            && input.len() >= frames * 2
+            && input.len() >= frames * ch
             && frames <= 256
             && frames < (self.line_delay[0] as usize).saturating_sub(self.mod_depth.ceil() as usize + 4)
         {
@@ -1101,17 +1102,31 @@ impl Processor for Reverb {
                 let (pd0, pd1) = self.predelay.split_at_mut(1);
                 let pd_l = &mut pd0[0];
                 let pd_r = &mut pd1[0];
-                for f in 0..frames {
-                    let idx = f * 2;
-                    let left = input[idx];
-                    let right = input[idx + 1];
-                    pd_l[pd_pos] = left;
-                    pd_r[pd_pos] = right;
-                    let i0 = pd_pos.wrapping_sub(pd_whole) & pd_mask;
-                    let i1 = i0.wrapping_add(1) & pd_mask;
-                    dif_l[f] = pd_l[i0] + (pd_l[i1] - pd_l[i0]) * pd_frac;
-                    dif_r[f] = pd_r[i0] + (pd_r[i1] - pd_r[i0]) * pd_frac;
-                    pd_pos = (pd_pos + 1) & pd_mask;
+                if ch == 2 {
+                    for f in 0..frames {
+                        let idx = f * 2;
+                        let left = input[idx];
+                        let right = input[idx + 1];
+                        pd_l[pd_pos] = left;
+                        pd_r[pd_pos] = right;
+                        let i0 = pd_pos.wrapping_sub(pd_whole) & pd_mask;
+                        let i1 = i0.wrapping_add(1) & pd_mask;
+                        dif_l[f] = pd_l[i0] + (pd_l[i1] - pd_l[i0]) * pd_frac;
+                        dif_r[f] = pd_r[i0] + (pd_r[i1] - pd_r[i0]) * pd_frac;
+                        pd_pos = (pd_pos + 1) & pd_mask;
+                    }
+                } else {
+                    for f in 0..frames {
+                        let sample = input[f];
+                        pd_l[pd_pos] = sample;
+                        pd_r[pd_pos] = sample;
+                        let i0 = pd_pos.wrapping_sub(pd_whole) & pd_mask;
+                        let i1 = i0.wrapping_add(1) & pd_mask;
+                        let pre = pd_l[i0] + (pd_l[i1] - pd_l[i0]) * pd_frac;
+                        dif_l[f] = pre;
+                        dif_r[f] = pre;
+                        pd_pos = (pd_pos + 1) & pd_mask;
+                    }
                 }
             }
             self.predelay_pos = pd_pos;
@@ -1194,19 +1209,25 @@ impl Processor for Reverb {
                         && start_i1 >= 1
                         && start_i1 + sub + 1 <= mask
                     {
-                        let src = &line[start_i1 - 1..start_i1 + sub + 2];
+                        let s0 = &line[start_i1 - 1..start_i1 - 1 + sub];
+                        let s1 = &line[start_i1..start_i1 + sub];
+                        let s2 = &line[start_i1 + 1..start_i1 + 1 + sub];
+                        let s3 = &line[start_i1 + 2..start_i1 + 2 + sub];
                         let base_frac = first_int as f32 - 31.0 - mod_depth * s_start;
                         let d_frac = -mod_depth * (s_finish - s_start) / (sub as f32);
-                        for f in 0..sub {
-                            let y0 = src[f];
-                            let y1 = src[f + 1];
-                            let y2 = src[f + 2];
-                            let y3 = src[f + 3];
+                        for (f, ((((out, &y0), &y1), &y2), &y3)) in out_slice
+                            .iter_mut()
+                            .zip(s0)
+                            .zip(s1)
+                            .zip(s2)
+                            .zip(s3)
+                            .enumerate()
+                        {
                             let frac = base_frac + (f as f32) * d_frac;
                             let c1 = 0.5 * (y2 - y0);
                             let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
                             let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
-                            out_slice[f] = ((c3 * frac + c2) * frac + c1) * frac + y1;
+                            *out = ((c3 * frac + c2) * frac + c1) * frac + y1;
                         }
                     } else {
                         let mut c = s_start.mul_add(0.0, cur_c as f32);
@@ -1228,48 +1249,211 @@ impl Processor for Reverb {
                 }
             }
 
-            // 4. Fused 8-lane damping IIR + Hadamard mix + input injection across the block.
+            // 4. Fused 8-lane damping IIR + Hadamard mix + input injection +
+            //    wet tap sums across the block (uses 8-wide NEON on aarch64).
             const NORM: f32 = std::f32::consts::FRAC_1_SQRT_2 * 0.5;
             const IN_G: f32 = Reverb::IN_GAIN as f32;
             let fb = &mut scratch.fb;
             let [t0, t1, t2, t3, t4, t5, t6, t7] = taps;
             let [fb0, fb1, fb2, fb3, fb4, fb5, fb6, fb7] = fb;
-            let [da0, da1, da2, da3, da4, da5, da6, da7] = damp_a;
-            let [db0, db1, db2, db3, db4, db5, db6, db7] = damp_b;
-            let [mut ds0, mut ds1, mut ds2, mut ds3, mut ds4, mut ds5, mut ds6, mut ds7] = damp_state;
-            for f in 0..frames {
-                ds0 = db0 * t0[f] + da0 * ds0;
-                ds1 = db1 * t1[f] + da1 * ds1;
-                ds2 = db2 * t2[f] + da2 * ds2;
-                ds3 = db3 * t3[f] + da3 * ds3;
-                ds4 = db4 * t4[f] + da4 * ds4;
-                ds5 = db5 * t5[f] + da5 * ds5;
-                ds6 = db6 * t6[f] + da6 * ds6;
-                ds7 = db7 * t7[f] + da7 * ds7;
-                let (a0, a1) = (ds0 + ds1, ds0 - ds1);
-                let (a2, a3) = (ds2 + ds3, ds2 - ds3);
-                let (a4, a5) = (ds4 + ds5, ds4 - ds5);
-                let (a6, a7) = (ds6 + ds7, ds6 - ds7);
-                let (b0, b2) = (a0 + a2, a0 - a2);
-                let (b1, b3) = (a1 + a3, a1 - a3);
-                let (b4, b6) = (a4 + a6, a4 - a6);
-                let (b5, b7) = (a5 + a7, a5 - a7);
-                let in_l = dif_l[f] * IN_G;
-                let in_r = dif_r[f] * IN_G;
-                let in_pp = in_l + in_r;
-                let in_pm = in_l - in_r;
-                let in_mp = -in_l + in_r;
-                let in_mm = -in_l - in_r;
-                fb0[f] = (b0 + b4) * NORM + in_pp;
-                fb1[f] = (b1 + b5) * NORM + in_pm;
-                fb2[f] = (b2 + b6) * NORM + in_pm;
-                fb3[f] = (b3 + b7) * NORM + in_pp;
-                fb4[f] = (b0 - b4) * NORM + in_mp;
-                fb5[f] = (b1 - b5) * NORM + in_mm;
-                fb6[f] = (b2 - b6) * NORM + in_mm;
-                fb7[f] = (b3 - b7) * NORM + in_mp;
+            let mut wet_l_sum = [0.0f32; 256];
+            let mut wet_r_sum = [0.0f32; 256];
+
+            #[cfg(target_arch = "aarch64")]
+            {
+                use std::arch::aarch64::*;
+                unsafe {
+                    let da_lo = vld1q_f32(damp_a.as_ptr());
+                    let da_hi = vld1q_f32(damp_a.as_ptr().add(4));
+                    let db_lo = vld1q_f32(damp_b.as_ptr());
+                    let db_hi = vld1q_f32(damp_b.as_ptr().add(4));
+                    let mut d_lo = vld1q_f32(damp_state.as_ptr());
+                    let mut d_hi = vld1q_f32(damp_state.as_ptr().add(4));
+                    let vnorm = vdupq_n_f32(NORM);
+
+                    let mut f = 0usize;
+                    while f + 4 <= frames {
+                        let v0 = vld1q_f32(t0.as_ptr().add(f));
+                        let v1 = vld1q_f32(t1.as_ptr().add(f));
+                        let v2 = vld1q_f32(t2.as_ptr().add(f));
+                        let v3 = vld1q_f32(t3.as_ptr().add(f));
+                        let v4 = vld1q_f32(t4.as_ptr().add(f));
+                        let v5 = vld1q_f32(t5.as_ptr().add(f));
+                        let v6 = vld1q_f32(t6.as_ptr().add(f));
+                        let v7 = vld1q_f32(t7.as_ptr().add(f));
+
+                        // Compute 4 frames of wet L/R sums directly in 4-wide NEON.
+                        let wl = vaddq_f32(
+                            vaddq_f32(vsubq_f32(v0, v1), vsubq_f32(v2, v3)),
+                            vaddq_f32(vsubq_f32(v4, v5), vsubq_f32(v6, v7)),
+                        );
+                        let wr = vaddq_f32(
+                            vsubq_f32(vaddq_f32(v0, v1), vaddq_f32(v2, v3)),
+                            vsubq_f32(vaddq_f32(v4, v5), vaddq_f32(v6, v7)),
+                        );
+                        vst1q_f32(wet_l_sum.as_mut_ptr().add(f), wl);
+                        vst1q_f32(wet_r_sum.as_mut_ptr().add(f), wr);
+
+                        // 4x4 transpose (v0..v3) -> 4 frames of [t0..t3]
+                        let a0 = vtrn1q_f32(v0, v1);
+                        let a1 = vtrn2q_f32(v0, v1);
+                        let a2 = vtrn1q_f32(v2, v3);
+                        let a3 = vtrn2q_f32(v2, v3);
+                        let lo_frames = [
+                            vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(a0), vreinterpretq_f64_f32(a2))),
+                            vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(a1), vreinterpretq_f64_f32(a3))),
+                            vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(a0), vreinterpretq_f64_f32(a2))),
+                            vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(a1), vreinterpretq_f64_f32(a3))),
+                        ];
+                        // 4x4 transpose (v4..v7) -> 4 frames of [t4..t7]
+                        let b0 = vtrn1q_f32(v4, v5);
+                        let b1 = vtrn2q_f32(v4, v5);
+                        let b2 = vtrn1q_f32(v6, v7);
+                        let b3 = vtrn2q_f32(v6, v7);
+                        let hi_frames = [
+                            vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(b0), vreinterpretq_f64_f32(b2))),
+                            vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(b1), vreinterpretq_f64_f32(b3))),
+                            vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(b0), vreinterpretq_f64_f32(b2))),
+                            vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(b1), vreinterpretq_f64_f32(b3))),
+                        ];
+
+                        let mut out_lo = [vnorm; 4];
+                        let mut out_hi = [vnorm; 4];
+                        for k in 0..4 {
+                            d_lo = vfmaq_f32(vmulq_f32(db_lo, lo_frames[k]), da_lo, d_lo);
+                            d_hi = vfmaq_f32(vmulq_f32(db_hi, hi_frames[k]), da_hi, d_hi);
+
+                            // 8-point Walsh-Hadamard transform in 2 NEON vectors
+                            let s_lo = vaddq_f32(d_lo, d_hi);
+                            let s_hi = vsubq_f32(d_lo, d_hi);
+
+                            let sw_lo = vextq_f32::<2>(s_lo, s_lo);
+                            let p_lo = vaddq_f32(s_lo, sw_lo);
+                            let m_lo = vsubq_f32(s_lo, sw_lo);
+                            let t_lo = vcombine_f32(vget_low_f32(p_lo), vget_low_f32(m_lo));
+
+                            let sw_hi = vextq_f32::<2>(s_hi, s_hi);
+                            let p_hi = vaddq_f32(s_hi, sw_hi);
+                            let m_hi = vsubq_f32(s_hi, sw_hi);
+                            let t_hi = vcombine_f32(vget_low_f32(p_hi), vget_low_f32(m_hi));
+
+                            let r_lo = vrev64q_f32(t_lo);
+                            let h_lo = vtrn1q_f32(vaddq_f32(t_lo, r_lo), vsubq_f32(t_lo, r_lo));
+                            let r_hi = vrev64q_f32(t_hi);
+                            let h_hi = vtrn1q_f32(vaddq_f32(t_hi, r_hi), vsubq_f32(t_hi, r_hi));
+
+                            let in_l = dif_l[f + k] * IN_G;
+                            let in_r = dif_r[f + k] * IN_G;
+                            let in_pp = in_l + in_r;
+                            let in_pm = in_l - in_r;
+                            let inj_lo = vld1q_f32([in_pp, in_pm, in_pm, in_pp].as_ptr());
+                            let inj_hi = vld1q_f32([-in_pm, -in_pp, -in_pp, -in_pm].as_ptr());
+                            out_lo[k] = vfmaq_f32(inj_lo, h_lo, vnorm);
+                            out_hi[k] = vfmaq_f32(inj_hi, h_hi, vnorm);
+                        }
+
+                        // Transpose out_lo[0..4] back to fb0..fb3
+                        let c0 = vtrn1q_f32(out_lo[0], out_lo[1]);
+                        let c1 = vtrn2q_f32(out_lo[0], out_lo[1]);
+                        let c2 = vtrn1q_f32(out_lo[2], out_lo[3]);
+                        let c3 = vtrn2q_f32(out_lo[2], out_lo[3]);
+                        vst1q_f32(fb0.as_mut_ptr().add(f), vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(c0), vreinterpretq_f64_f32(c2))));
+                        vst1q_f32(fb1.as_mut_ptr().add(f), vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(c1), vreinterpretq_f64_f32(c3))));
+                        vst1q_f32(fb2.as_mut_ptr().add(f), vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(c0), vreinterpretq_f64_f32(c2))));
+                        vst1q_f32(fb3.as_mut_ptr().add(f), vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(c1), vreinterpretq_f64_f32(c3))));
+
+                        // Transpose out_hi[0..4] back to fb4..fb7
+                        let e0 = vtrn1q_f32(out_hi[0], out_hi[1]);
+                        let e1 = vtrn2q_f32(out_hi[0], out_hi[1]);
+                        let e2 = vtrn1q_f32(out_hi[2], out_hi[3]);
+                        let e3 = vtrn2q_f32(out_hi[2], out_hi[3]);
+                        vst1q_f32(fb4.as_mut_ptr().add(f), vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(e0), vreinterpretq_f64_f32(e2))));
+                        vst1q_f32(fb5.as_mut_ptr().add(f), vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(e1), vreinterpretq_f64_f32(e3))));
+                        vst1q_f32(fb6.as_mut_ptr().add(f), vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(e0), vreinterpretq_f64_f32(e2))));
+                        vst1q_f32(fb7.as_mut_ptr().add(f), vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(e1), vreinterpretq_f64_f32(e3))));
+                        f += 4;
+                    }
+                    vst1q_f32(damp_state.as_mut_ptr(), d_lo);
+                    vst1q_f32(damp_state.as_mut_ptr().add(4), d_hi);
+                    if f < frames {
+                        let [da0, da1, da2, da3, da4, da5, da6, da7] = damp_a;
+                        let [db0, db1, db2, db3, db4, db5, db6, db7] = damp_b;
+                        let [mut ds0, mut ds1, mut ds2, mut ds3, mut ds4, mut ds5, mut ds6, mut ds7] = damp_state;
+                        for f in f..frames {
+                            wet_l_sum[f] = (t0[f] - t1[f]) + (t2[f] - t3[f]) + (t4[f] - t5[f]) + (t6[f] - t7[f]);
+                            wet_r_sum[f] = (t0[f] + t1[f]) - (t2[f] + t3[f]) + (t4[f] + t5[f]) - (t6[f] + t7[f]);
+                            ds0 = db0 * t0[f] + da0 * ds0;
+                            ds1 = db1 * t1[f] + da1 * ds1;
+                            ds2 = db2 * t2[f] + da2 * ds2;
+                            ds3 = db3 * t3[f] + da3 * ds3;
+                            ds4 = db4 * t4[f] + da4 * ds4;
+                            ds5 = db5 * t5[f] + da5 * ds5;
+                            ds6 = db6 * t6[f] + da6 * ds6;
+                            ds7 = db7 * t7[f] + da7 * ds7;
+                            let (a0, a1) = (ds0 + ds1, ds0 - ds1);
+                            let (a2, a3) = (ds2 + ds3, ds2 - ds3);
+                            let (a4, a5) = (ds4 + ds5, ds4 - ds5);
+                            let (a6, a7) = (ds6 + ds7, ds6 - ds7);
+                            let (b0, b2) = (a0 + a2, a0 - a2);
+                            let (b1, b3) = (a1 + a3, a1 - a3);
+                            let (b4, b6) = (a4 + a6, a4 - a6);
+                            let (b5, b7) = (a5 + a7, a5 - a7);
+                            let in_l = dif_l[f] * IN_G;
+                            let in_r = dif_r[f] * IN_G;
+                            let in_pp = in_l + in_r;
+                            let in_pm = in_l - in_r;
+                            fb0[f] = (b0 + b4) * NORM + in_pp;
+                            fb1[f] = (b1 + b5) * NORM + in_pm;
+                            fb2[f] = (b2 + b6) * NORM + in_pm;
+                            fb3[f] = (b3 + b7) * NORM + in_pp;
+                            fb4[f] = (b0 - b4) * NORM - in_pm;
+                            fb5[f] = (b1 - b5) * NORM - in_pp;
+                            fb6[f] = (b2 - b6) * NORM - in_pp;
+                            fb7[f] = (b3 - b7) * NORM - in_pm;
+                        }
+                        damp_state = [ds0, ds1, ds2, ds3, ds4, ds5, ds6, ds7];
+                    }
+                }
             }
-            damp_state = [ds0, ds1, ds2, ds3, ds4, ds5, ds6, ds7];
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let [da0, da1, da2, da3, da4, da5, da6, da7] = damp_a;
+                let [db0, db1, db2, db3, db4, db5, db6, db7] = damp_b;
+                let [mut ds0, mut ds1, mut ds2, mut ds3, mut ds4, mut ds5, mut ds6, mut ds7] = damp_state;
+                for f in 0..frames {
+                    wet_l_sum[f] = (t0[f] - t1[f]) + (t2[f] - t3[f]) + (t4[f] - t5[f]) + (t6[f] - t7[f]);
+                    wet_r_sum[f] = (t0[f] + t1[f]) - (t2[f] + t3[f]) + (t4[f] + t5[f]) - (t6[f] + t7[f]);
+                    ds0 = db0 * t0[f] + da0 * ds0;
+                    ds1 = db1 * t1[f] + da1 * ds1;
+                    ds2 = db2 * t2[f] + da2 * ds2;
+                    ds3 = db3 * t3[f] + da3 * ds3;
+                    ds4 = db4 * t4[f] + da4 * ds4;
+                    ds5 = db5 * t5[f] + da5 * ds5;
+                    ds6 = db6 * t6[f] + da6 * ds6;
+                    ds7 = db7 * t7[f] + da7 * ds7;
+                    let (a0, a1) = (ds0 + ds1, ds0 - ds1);
+                    let (a2, a3) = (ds2 + ds3, ds2 - ds3);
+                    let (a4, a5) = (ds4 + ds5, ds4 - ds5);
+                    let (a6, a7) = (ds6 + ds7, ds6 - ds7);
+                    let (b0, b2) = (a0 + a2, a0 - a2);
+                    let (b1, b3) = (a1 + a3, a1 - a3);
+                    let (b4, b6) = (a4 + a6, a4 - a6);
+                    let (b5, b7) = (a5 + a7, a5 - a7);
+                    let in_l = dif_l[f] * IN_G;
+                    let in_r = dif_r[f] * IN_G;
+                    let in_pp = in_l + in_r;
+                    let in_pm = in_l - in_r;
+                    fb0[f] = (b0 + b4) * NORM + in_pp;
+                    fb1[f] = (b1 + b5) * NORM + in_pm;
+                    fb2[f] = (b2 + b6) * NORM + in_pm;
+                    fb3[f] = (b3 + b7) * NORM + in_pp;
+                    fb4[f] = (b0 - b4) * NORM - in_pm;
+                    fb5[f] = (b1 - b5) * NORM - in_pp;
+                    fb6[f] = (b2 - b6) * NORM - in_pp;
+                    fb7[f] = (b3 - b7) * NORM - in_pm;
+                }
+                damp_state = [ds0, ds1, ds2, ds3, ds4, ds5, ds6, ds7];
+            }
 
             // 5. Write feedback back into the 8 ring buffers in 1-2 contiguous copies
             for i in 0..REVERB_LINES {
@@ -1284,23 +1468,42 @@ impl Processor for Reverb {
                 line_pos[i] = (pos + frames) & (cap - 1);
             }
 
-            // 6. Sum wet taps, DC block, and mix dry/wet
-            let [t0, t1, t2, t3, t4, t5, t6, t7] = &taps;
-            for f in 0..frames {
-                let idx = f * 2;
-                let left = input[idx];
-                let right = input[idx + 1];
-                let out_l = ((t0[f] - t1[f]) + (t2[f] - t3[f]) + (t4[f] - t5[f]) + (t6[f] - t7[f])) as f64;
-                let out_r = ((t0[f] + t1[f]) - (t2[f] + t3[f]) + (t4[f] + t5[f]) - (t6[f] + t7[f])) as f64;
-                let loudest = left.abs().max(right.abs());
-                since_loud = if loudest >= HOLD_LEVEL { 0 } else { since_loud.saturating_add(1) };
-                let wet_l = dc0.tick_fast(out_l * Self::OUT_GAIN, dc_pole) as f32;
-                let wet_r = dc1.tick_fast(out_r * Self::OUT_GAIN, dc_pole) as f32;
-                let loud = loudest.max(wet_l.abs()).max(wet_r.abs());
-                quiet_frames = if loud < Self::SILENCE { quiet_frames + 1 } else { 0 };
-                output[idx] = left * dry_g + wet_l * wet_g;
-                output[idx + 1] = right * dry_g + wet_r * wet_g;
+            // 6. DC block and mix dry/wet (wet tap sums already computed in Step 4)
+            let mut block_loudest = 0.0f32;
+            let mut block_loud = 0.0f32;
+            if ch == 2 {
+                for f in 0..frames {
+                    let idx = f * 2;
+                    let left = input[idx];
+                    let right = input[idx + 1];
+                    let loudest = left.abs().max(right.abs());
+                    block_loudest = block_loudest.max(loudest);
+                    let wet_l = dc0.tick_fast(wet_l_sum[f] as f64 * Self::OUT_GAIN, dc_pole) as f32;
+                    let wet_r = dc1.tick_fast(wet_r_sum[f] as f64 * Self::OUT_GAIN, dc_pole) as f32;
+                    block_loud = block_loud.max(wet_l.abs().max(wet_r.abs()));
+                    output[idx] = left * dry_g + wet_l * wet_g;
+                    output[idx + 1] = right * dry_g + wet_r * wet_g;
+                }
+            } else {
+                for f in 0..frames {
+                    let left = input[f];
+                    block_loudest = block_loudest.max(left.abs());
+                    let wet_l = dc0.tick_fast(wet_l_sum[f] as f64 * Self::OUT_GAIN, dc_pole) as f32;
+                    let wet_r = dc1.tick_fast(wet_r_sum[f] as f64 * Self::OUT_GAIN, dc_pole) as f32;
+                    block_loud = block_loud.max(wet_l.abs().max(wet_r.abs()));
+                    output[f] = left * dry_g + wet_l * wet_g;
+                }
             }
+            since_loud = if block_loudest >= HOLD_LEVEL {
+                0
+            } else {
+                since_loud.saturating_add(frames)
+            };
+            quiet_frames = if block_loudest.max(block_loud) < Self::SILENCE {
+                quiet_frames.saturating_add(frames)
+            } else {
+                0
+            };
 
             dc0.y1 = flush_tiny(dc0.y1);
             dc1.y1 = flush_tiny(dc1.y1);
@@ -2361,6 +2564,195 @@ impl Processor for Chorus {
         let base2 = (CHORUS_BASE_DELAY_MS + CHORUS_VOICE_OFFSETS_MS[2]) * samples_per_ms + 1.0;
         let mut half_depth = self.depth * samples_per_ms * 0.5;
         let mut max_abs = 0.0f32;
+
+        // Steady-state mono/stereo block fast path: writes input first (safe because
+        // min chorus delay >= 5 ms ~ 220 samples and sub-blocks are <= 64 samples),
+        // then evaluates the 3 LFO voices per channel in 64-sample linearized
+        // Hermite sub-blocks that auto-vectorize cleanly in 4-wide NEON.
+        let ch = ctx.channels;
+        if (ch == 1 || ch == 2)
+            && !moving[0]
+            && !moving[1]
+            && input.len() >= frames * ch
+            && frames <= 256
+            && (base0 - half_depth) > 68.0
+        {
+            let dry_g = 1.0 - mix;
+            let wet_g = mix * (1.0 / 3.0);
+            let mut wp = self.write_pos;
+            let (l0_buf, l1_buf) = self.lines.split_at_mut(1);
+            let line_l = &mut l0_buf[0];
+            let line_r = &mut l1_buf[0];
+            let cap = line_l.len();
+
+            // Helper: accumulate one voice across a sub-block of `sub <= 64` frames.
+            let accum_voice = |line: &[f32],
+                               out_acc: &mut [f32],
+                               read_base: usize,
+                               d_start: f64,
+                               d_end: f64,
+                               sub: usize,
+                               lfo_start: (f64, f64),
+                               phase_step: (f64, f64),
+                               base_delay: f64,
+                               half_d: f64,
+                               is_right: bool,
+                               voice_idx: usize| {
+                let p0 = (read_base + cap) as f64 - d_start;
+                let p1 = (read_base + sub + cap) as f64 - d_end;
+                let w0 = p0 as usize;
+                let w1 = (p1 - sub as f64) as usize;
+                let i1 = w0 & mask;
+                if w0 == w1 && i1 >= 1 && i1 + sub + 1 <= mask {
+                    let s0 = &line[i1 - 1..i1 - 1 + sub];
+                    let s1 = &line[i1..i1 + sub];
+                    let s2 = &line[i1 + 1..i1 + 1 + sub];
+                    let s3 = &line[i1 + 2..i1 + 2 + sub];
+                    let f0 = (p0 - w0 as f64) as f32;
+                    let f1 = ((p1 - sub as f64) - w0 as f64) as f32;
+                    let df = (f1 - f0) / (sub as f32);
+                    for (k, ((((acc, &y0), &y1), &y2), &y3)) in out_acc
+                        .iter_mut()
+                        .zip(s0)
+                        .zip(s1)
+                        .zip(s2)
+                        .zip(s3)
+                        .enumerate()
+                    {
+                        let frac = f0 + (k as f32) * df;
+                        let c1 = 0.5 * (y2 - y0);
+                        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+                        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+                        *acc += ((c3 * frac + c2) * frac + c1) * frac + y1;
+                    }
+                } else {
+                    let (mut s, mut c) = lfo_start;
+                    let (ss, sc) = phase_step;
+                    let mut rf = read_base;
+                    for acc in out_acc.iter_mut().take(sub) {
+                        let lfo = match (is_right, voice_idx) {
+                            (false, 0) => s,
+                            (false, 1) => -0.5 * s + SQRT3_HALF * c,
+                            (false, _) => -0.5 * s - SQRT3_HALF * c,
+                            (true, 0) => c,
+                            (true, 1) => -0.5 * c - SQRT3_HALF * s,
+                            (true, _) => -0.5 * c + SQRT3_HALF * s,
+                        };
+                        *acc += read_cubic_pow2(line, mask, rf, base_delay + half_d * lfo);
+                        rf = (rf + 1) & mask;
+                        let nc = c * sc - s * ss;
+                        s = s * sc + c * ss;
+                        c = nc;
+                    }
+                }
+            };
+
+            let bases = [base0, base1, base2];
+            let mut offset = 0usize;
+            while offset < frames {
+                let sub = (frames - offset).min(64);
+                let read_base = (wp + 1) & mask;
+                if ch == 2 {
+                    for k in 0..sub {
+                        let idx = (offset + k) * 2;
+                        let l = input[idx];
+                        let r = input[idx + 1];
+                        max_abs = max_abs.max(l.abs()).max(r.abs());
+                        line_l[wp] = l;
+                        line_r[wp] = r;
+                        wp = (wp + 1) & mask;
+                    }
+                } else {
+                    for k in 0..sub {
+                        let s = input[offset + k];
+                        max_abs = max_abs.max(s.abs());
+                        line_l[wp] = s;
+                        line_r[wp] = s;
+                        wp = (wp + 1) & mask;
+                    }
+                }
+                let (sub_s, sub_c) = (step_angle * sub as f64).sin_cos();
+                let next_c = lfo_c * sub_c - lfo_s * sub_s;
+                let next_s = lfo_s * sub_c + lfo_c * sub_s;
+
+                let l_start = [
+                    lfo_s,
+                    -0.5 * lfo_s + SQRT3_HALF * lfo_c,
+                    -0.5 * lfo_s - SQRT3_HALF * lfo_c,
+                ];
+                let l_end = [
+                    next_s,
+                    -0.5 * next_s + SQRT3_HALF * next_c,
+                    -0.5 * next_s - SQRT3_HALF * next_c,
+                ];
+                let mut acc_l = [0.0f32; 64];
+                for v in 0..3 {
+                    accum_voice(
+                        line_l,
+                        &mut acc_l[..sub],
+                        read_base,
+                        bases[v] + half_depth * l_start[v],
+                        bases[v] + half_depth * l_end[v],
+                        sub,
+                        (lfo_s, lfo_c),
+                        (step_s, step_c),
+                        bases[v],
+                        half_depth,
+                        false,
+                        v,
+                    );
+                }
+                if ch == 2 {
+                    let r_start = [
+                        lfo_c,
+                        -0.5 * lfo_c - SQRT3_HALF * lfo_s,
+                        -0.5 * lfo_c + SQRT3_HALF * lfo_s,
+                    ];
+                    let r_end = [
+                        next_c,
+                        -0.5 * next_c - SQRT3_HALF * next_s,
+                        -0.5 * next_c + SQRT3_HALF * next_s,
+                    ];
+                    let mut acc_r = [0.0f32; 64];
+                    for v in 0..3 {
+                        accum_voice(
+                            line_r,
+                            &mut acc_r[..sub],
+                            read_base,
+                            bases[v] + half_depth * r_start[v],
+                            bases[v] + half_depth * r_end[v],
+                            sub,
+                            (lfo_s, lfo_c),
+                            (step_s, step_c),
+                            bases[v],
+                            half_depth,
+                            true,
+                            v,
+                        );
+                    }
+                    for k in 0..sub {
+                        let idx = (offset + k) * 2;
+                        output[idx] = input[idx] * dry_g + acc_l[k] * wet_g;
+                        output[idx + 1] = input[idx + 1] * dry_g + acc_r[k] * wet_g;
+                    }
+                } else {
+                    for k in 0..sub {
+                        output[offset + k] = input[offset + k] * dry_g + acc_l[k] * wet_g;
+                    }
+                }
+                lfo_s = next_s;
+                lfo_c = next_c;
+                offset += sub;
+            }
+            self.write_pos = wp;
+            self.phase = (self.phase + phase_inc * frames as f64).rem_euclid(1.0);
+            if max_abs < 1e-7 {
+                self.quiet_frames = self.quiet_frames.saturating_add(frames);
+            } else {
+                self.quiet_frames = 0;
+            }
+            return;
+        }
 
         process_stereo_frames(ctx, inputs, output, |left, right| {
             if moving[0] {

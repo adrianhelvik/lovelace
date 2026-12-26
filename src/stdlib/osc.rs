@@ -1765,17 +1765,34 @@ impl TriangleCore {
     #[inline]
     fn advance(&mut self, inc: f64) {
         let inc = inc.clamp(-MAX_PHASE_INC, MAX_PHASE_INC);
+        // Fast path for the common positive-frequency case (`0 < inc < 0.5`):
+        // `start` is in `[0, 1)`, so only corners at `0.5` and `1.0` can be
+        // crossed, avoiding the 5-corner loop and `rem_euclid` per sample.
+        if inc > 0.0 {
+            let start = self.phase;
+            let unwrapped = start + inc;
+            if start < 0.5 && unwrapped >= 0.5 {
+                let ago = ((unwrapped - 0.5) / inc).min(0.999_999);
+                self.limiter.corner((-8.0 * inc) as f32, ago);
+            }
+            let p = if unwrapped >= 1.0 {
+                let ago = ((unwrapped - 1.0) / inc).min(0.999_999);
+                self.limiter.corner((8.0 * inc) as f32, ago);
+                unwrapped - 1.0
+            } else {
+                unwrapped
+            };
+            self.phase = p;
+            let naive = if p < 0.5 { 4.0 * p - 1.0 } else { 3.0 - 4.0 * p };
+            self.limiter.push(naive as f32);
+            return;
+        }
         let speed = inc.abs();
-        // The slope changes by 8 * speed per sample at each corner: down at
-        // the peak (phase 0.5), up at the trough (phase 0).
         let turn = (8.0 * speed) as f32;
         let start = self.phase;
         let unwrapped = start + inc;
         if speed > 0.0 {
-            let (lo, hi) = if inc > 0.0 { (start, unwrapped) } else { (unwrapped, start) };
-            // Corners at phases 0.5 + k, peaks, and k, troughs, inside the
-            // step. The step covers `lo < phase <= hi` in either direction,
-            // so a corner that the phase lands on exactly is counted once.
+            let (lo, hi) = (unwrapped, start);
             for corner in [0.5, 1.0, 1.5, 0.0, -0.5] {
                 if !(lo < corner && corner <= hi) {
                     continue;
@@ -2044,47 +2061,83 @@ impl Processor for SuperSaw {
         }
 
         // Fast path: no FM input (the common case for supersaw pads/leads).
-        if !use_embedded && inputs.is_empty() && self.voices.len() <= 16 {
+        // Voice-outer loop accumulates naive linear ramps in contiguous
+        // wrap-free segments (auto-vectorizing in NEON) while collecting the
+        // rare wrap events per frame for exact BandLimiter step stamping.
+        if !use_embedded
+            && inputs.is_empty()
+            && self.voices.len() <= 16
+            && frames <= 256
+            && self.freq > 0.0
+        {
             let n_voices = self.voices.len();
-            let mut incs = [0.0f64; 16];
-            let mut inv_incs = [0.0f64; 16];
-            let mut gains_l = [0.0f32; 16];
-            let mut gains_r = [0.0f32; 16];
             let inv_sr = 1.0 / ctx.sample_rate;
-            for (i, voice) in self.voices.iter().enumerate() {
-                let inc = (self.freq * voice.detune_ratio * inv_sr).clamp(-MAX_PHASE_INC, MAX_PHASE_INC);
-                incs[i] = inc;
-                inv_incs[i] = if inc != 0.0 { 1.0 / inc } else { 0.0 };
-                gains_l[i] = voice.pan_left as f32;
-                gains_r[i] = voice.pan_right as f32;
+            let mut sum_l = [0.0f32; 256];
+            let mut sum_r = [0.0f32; 256];
+            // Record (frame_idx, step_l, step_r, ago) for every wrap in this block.
+            let mut wraps: Vec<(u16, f32, f32, f64)> = Vec::new();
+            for voice in self.voices.iter_mut().take(n_voices) {
+                let inc = (self.freq * voice.detune_ratio * inv_sr).clamp(0.0, MAX_PHASE_INC);
+                let inv_inc = if inc > 0.0 { 1.0 / inc } else { 0.0 };
+                let gl = voice.pan_left as f32;
+                let gr = voice.pan_right as f32;
+                let inc_f32 = inc as f32;
+                let d_l = 2.0 * inc_f32 * gl;
+                let d_r = 2.0 * inc_f32 * gr;
+                let mut p = voice.phase;
+                let mut f = 0usize;
+                while f < frames {
+                    // How many steps from `p` until `p + inc >= 1.0`?
+                    let rem = frames - f;
+                    let safe = if inc > 0.0 {
+                        let until = ((1.0 - p) * inv_inc) as usize;
+                        // Subtract 1 to guard against f64 rounding on the boundary.
+                        until.saturating_sub(1).min(rem)
+                    } else {
+                        rem
+                    };
+                    if safe >= 4 {
+                        let base_naive = (2.0 * (p + inc) - 1.0) as f32;
+                        let base_l = base_naive * gl;
+                        let base_r = base_naive * gr;
+                        let sl = &mut sum_l[f..f + safe];
+                        let sr = &mut sum_r[f..f + safe];
+                        for k in 0..safe {
+                            let kf = k as f32;
+                            sl[k] += base_l + kf * d_l;
+                            sr[k] += base_r + kf * d_r;
+                        }
+                        p += inc * (safe as f64);
+                        f += safe;
+                    } else {
+                        p += inc;
+                        if p >= 1.0 {
+                            p -= 1.0;
+                            let ago = (p * inv_inc).min(0.999_999);
+                            wraps.push((f as u16, -2.0 * gl, -2.0 * gr, ago));
+                        }
+                        let naive = (2.0 * p - 1.0) as f32;
+                        sum_l[f] += naive * gl;
+                        sum_r[f] += naive * gr;
+                        f += 1;
+                    }
+                }
+                voice.phase = p;
+            }
+            if wraps.len() > 1 {
+                wraps.sort_unstable_by_key(|w| w.0);
             }
             let vg = voice_gain as f32;
+            let mut wi = 0usize;
             for frame_idx in 0..frames {
-                let (mut sum_l, mut sum_r) = (0.0f32, 0.0f32);
-                for i in 0..n_voices {
-                    let voice = &mut self.voices[i];
-                    let inc = incs[i];
-                    let mut p = voice.phase + inc;
-                    let gl = gains_l[i];
-                    let gr = gains_r[i];
-                    if p >= 1.0 {
-                        p -= 1.0;
-                        let ago = (p * inv_incs[i]).min(0.999_999);
-                        self.limiter_l.step(-2.0 * gl, ago);
-                        self.limiter_r.step(-2.0 * gr, ago);
-                    } else if p < 0.0 {
-                        p += 1.0;
-                        let ago = ((1.0 - p) * -inv_incs[i]).min(0.999_999);
-                        self.limiter_l.step(2.0 * gl, ago);
-                        self.limiter_r.step(2.0 * gr, ago);
-                    }
-                    voice.phase = p;
-                    let naive = (2.0 * p - 1.0) as f32;
-                    sum_l += naive * gl;
-                    sum_r += naive * gr;
+                while wi < wraps.len() && wraps[wi].0 as usize == frame_idx {
+                    let (_, sl, sr, ago) = wraps[wi];
+                    self.limiter_l.step(sl, ago);
+                    self.limiter_r.step(sr, ago);
+                    wi += 1;
                 }
-                self.limiter_l.push(sum_l);
-                self.limiter_r.push(sum_r);
+                self.limiter_l.push(sum_l[frame_idx]);
+                self.limiter_r.push(sum_r[frame_idx]);
                 let out_l = self.limiter_l.pop() * vg;
                 let out_r = self.limiter_r.pop() * vg;
                 let base = frame_idx * channels;

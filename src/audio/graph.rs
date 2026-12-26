@@ -939,6 +939,9 @@ pub struct SignalGraph {
     /// Precomputed topological waves of independent linear node chains for
     /// parallel execution in [`SignalGraph::process`].
     stages: Vec<Vec<Vec<NodeId>>>,
+    /// Pre-resolved node/input pointers matching `stages` (zero HashMap lookups
+    /// in steady-state `SignalGraph::process`; cleared on any topology/buffer change).
+    compiled_stages: Vec<Vec<ChainTask>>,
     /// Persistent spin-then-park worker pool, created lazily once a multi-chain
     /// graph has run enough blocks to amortize thread creation.
     worker_pool: Option<GraphWorkerPool>,
@@ -1001,8 +1004,6 @@ struct GraphWorkerPool {
     shared: Arc<PoolShared>,
     workers: Vec<JoinHandle<()>>,
     generation: usize,
-    /// Reusable per-stage task buffer so dispatch allocates nothing in steady state.
-    task_scratch: Vec<ChainTask>,
 }
 
 impl GraphWorkerPool {
@@ -1029,9 +1030,9 @@ impl GraphWorkerPool {
                 loop {
                     let mut cur_gen = shared_w.generation.load(Ordering::Acquire);
                     if cur_gen == seen_gen {
-                        // Brief spin keeps consecutive 256-sample offline blocks sub-microsecond
-                        // without touching the wake mutex.
-                        for _ in 0..1024 {
+                        // Very short spin (~0.5 us) avoids mutex traffic on fast back-to-back
+                        // stages without burning CPU or starving threads under load.
+                        for _ in 0..64 {
                             std::hint::spin_loop();
                             cur_gen = shared_w.generation.load(Ordering::Acquire);
                             if cur_gen != seen_gen {
@@ -1070,7 +1071,6 @@ impl GraphWorkerPool {
             shared,
             workers,
             generation: 0,
-            task_scratch: Vec::new(),
         }
     }
 
@@ -1152,7 +1152,7 @@ impl GraphWorkerPool {
         while self.shared.done_tasks.load(Ordering::Acquire) < len
             || self.shared.finished_workers.load(Ordering::Acquire) < target_workers
         {
-            if spins < 2048 {
+            if spins < 128 {
                 std::hint::spin_loop();
                 spins += 1;
             } else {
@@ -1216,6 +1216,7 @@ impl SignalGraph {
             master_levels: HashMap::new(),
             exclusive_bus_inputs: HashSet::new(),
             stages: Vec::new(),
+            compiled_stages: Vec::new(),
             worker_pool: None,
         }
     }
@@ -1386,6 +1387,7 @@ impl SignalGraph {
     /// before the pause. A node taken out and put back between two blocks
     /// missed nothing and keeps its state.
     fn refresh_live(&mut self) {
+        self.compiled_stages.clear();
         let live: Vec<NodeId> = if self.pinned.is_empty() && self.runs_unread {
             self.topology.clone()
         } else {
@@ -1550,6 +1552,7 @@ impl SignalGraph {
             if let Some(node) = self.nodes.get_mut(&id) {
                 let old = std::mem::replace(&mut node.processor, processor);
                 let old_buffer = if node.output.len() != buffer.len() {
+                    self.compiled_stages.clear();
                     std::mem::replace(&mut node.output, buffer)
                 } else {
                     buffer
@@ -1560,12 +1563,52 @@ impl SignalGraph {
             }
         }
 
-        let has_parallel_stage = self.stages.iter().any(|s| s.len() >= 2);
-        if has_parallel_stage && self.blocks_processed >= 8 && self.worker_pool.is_none() {
+        let max_stage_width = self.stages.iter().map(Vec::len).max().unwrap_or(0);
+        if max_stage_width >= 2 && self.blocks_processed >= 8 && self.worker_pool.is_none() {
             let avail = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-            if avail >= 2 {
-                self.worker_pool = Some(GraphWorkerPool::new((avail.min(6) - 1).max(1)));
+            let want = (max_stage_width - 1).min(avail.min(8).saturating_sub(1));
+            if want >= 1 {
+                self.worker_pool = Some(GraphWorkerPool::new(want));
             }
+        }
+
+        if self.compiled_stages.is_empty() && !self.stages.is_empty() {
+            self.compiled_stages = self
+                .stages
+                .iter()
+                .map(|stage| {
+                    stage
+                        .iter()
+                        .map(|chain| {
+                            let mut steps = Vec::with_capacity(chain.len());
+                            for &id in chain {
+                                if let Some(node_ref) = self.nodes.get(&id) {
+                                    let node_ptr = node_ref as *const SignalNode as *mut SignalNode;
+                                    let mut step_inputs = Vec::with_capacity(node_ref.inputs.len());
+                                    for input_id in &node_ref.inputs {
+                                        if let Some(input_node) = self.nodes.get(input_id) {
+                                            // SAFETY: `compiled_stages` is cleared on every node/edge
+                                            // mutation or output buffer reallocation.
+                                            let slice: &'static [f32] = unsafe {
+                                                std::slice::from_raw_parts(
+                                                    input_node.output.as_ptr(),
+                                                    input_node.output.len(),
+                                                )
+                                            };
+                                            step_inputs.push(slice);
+                                        }
+                                    }
+                                    steps.push(StepTask {
+                                        node: node_ptr,
+                                        inputs: step_inputs,
+                                    });
+                                }
+                            }
+                            ChainTask { steps }
+                        })
+                        .collect()
+                })
+                .collect();
         }
 
         if let Some(mut pool) = self.worker_pool.take() {
@@ -1580,80 +1623,30 @@ impl SignalGraph {
                 tempo_map_len: ctx.tempo_map.len(),
                 mod_sources_ptr: ctx.mod_sources.map_or(std::ptr::null(), |m| m as *const _),
             };
-            let mut tasks = std::mem::take(&mut pool.task_scratch);
-            for stage in &self.stages {
+            for stage in &self.compiled_stages {
                 if stage.len() == 1 {
-                    let mut inputs = std::mem::take(&mut self.input_scratch);
-                    for &id in &stage[0] {
-                        inputs.clear();
-                        if let Some(node) = self.nodes.get(&id) {
-                            for input_id in &node.inputs {
-                                if let Some(input_node) = self.nodes.get(input_id) {
-                                    let slice: &'static [f32] = unsafe {
-                                        std::slice::from_raw_parts(
-                                            input_node.output.as_ptr(),
-                                            input_node.output.len(),
-                                        )
-                                    };
-                                    inputs.push(slice);
-                                }
-                            }
-                        }
-                        if let Some(node) = self.nodes.get_mut(&id) {
-                            node.processor.process(ctx, &inputs, &mut node.output);
-                            node.ran = true;
-                        }
+                    for step in &stage[0].steps {
+                        // SAFETY: Single-chain stage runs exclusively on main thread.
+                        let node = unsafe { &mut *step.node };
+                        node.processor.process(ctx, &step.inputs, &mut node.output);
+                        node.ran = true;
                     }
-                    inputs.clear();
-                    self.input_scratch = inputs;
-                } else {
-                    // Reuse existing `ChainTask` / `StepTask` / `inputs` Vec capacities
-                    // so steady-state 256-sample blocks do zero heap allocations.
-                    if tasks.len() < stage.len() {
-                        tasks.resize_with(stage.len(), || ChainTask { steps: Vec::new() });
-                    }
-                    let task_count = stage.len();
-                    for (task_slot, chain) in tasks[..task_count].iter_mut().zip(stage.iter()) {
-                        let mut step_count = 0usize;
-                        for &id in chain {
-                            if let Some(node_ref) = self.nodes.get(&id) {
-                                let node_ptr = node_ref as *const SignalNode as *mut SignalNode;
-                                if step_count >= task_slot.steps.len() {
-                                    task_slot.steps.push(StepTask {
-                                        node: node_ptr,
-                                        inputs: Vec::with_capacity(node_ref.inputs.len()),
-                                    });
-                                } else {
-                                    task_slot.steps[step_count].node = node_ptr;
-                                    task_slot.steps[step_count].inputs.clear();
-                                }
-                                let step_inputs = &mut task_slot.steps[step_count].inputs;
-                                for input_id in &node_ref.inputs {
-                                    if let Some(input_node) = self.nodes.get(input_id) {
-                                        let slice: &'static [f32] = unsafe {
-                                            std::slice::from_raw_parts(
-                                                input_node.output.as_ptr(),
-                                                input_node.output.len(),
-                                            )
-                                        };
-                                        step_inputs.push(slice);
-                                    }
-                                }
-                                step_count += 1;
-                            }
-                        }
-                        task_slot.steps.truncate(step_count);
-                    }
-                    pool.execute(&tasks[..task_count], shared_ctx, ctx.buffers);
+                } else if !stage.is_empty() {
+                    pool.execute(stage, shared_ctx, ctx.buffers);
                 }
             }
-            for task in &mut tasks {
-                for step in &mut task.steps {
-                    step.inputs.clear();
-                }
-            }
-            pool.task_scratch = tasks;
             self.worker_pool = Some(pool);
+        } else if !self.compiled_stages.is_empty() {
+            for stage in &self.compiled_stages {
+                for chain in stage {
+                    for step in &chain.steps {
+                        // SAFETY: Single-threaded execution; pointers valid until topology change.
+                        let node = unsafe { &mut *step.node };
+                        node.processor.process(ctx, &step.inputs, &mut node.output);
+                        node.ran = true;
+                    }
+                }
+            }
         } else {
             let mut inputs = std::mem::take(&mut self.input_scratch);
             for idx in 0..self.live.len() {
