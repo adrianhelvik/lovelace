@@ -7,7 +7,7 @@
 //! - Per-video-frame audio-reactive signals (`bpm`, `beat`, `bar`, `beat_phase`,
 //!   `rms`, `peak`, `bass`, `mid`, `high`, `onset`, and isolated per-track `stems`)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use rustfft::{num_complex::Complex, FftPlanner};
@@ -154,9 +154,16 @@ pub fn render_source_for_video(
     let mut sections: Vec<VideoSection> = Vec::new();
     let mut captured_meta = false;
 
-    // Per-block (256 frames = 5.8ms) stem RMS history keyed by track name.
+    // Per-block (256 frames = 5.8ms) stem RMS history keyed by track/group/bus name.
+    // Indexed into dense Vecs to avoid per-block BTreeMap + String::clone allocations.
     let mut block_times_s: Vec<f64> = Vec::new();
-    let mut stem_blocks: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    let mut stem_names: Vec<String> = Vec::new();
+    let mut stem_index: HashMap<String, usize> = HashMap::new();
+    let mut stem_series: Vec<Vec<f32>> = Vec::new();
+    let mut scratch_val: Vec<f32> = Vec::new();
+    let mut scratch_seen: Vec<u32> = Vec::new();
+    let mut scratch_grp_pow: Vec<f32> = Vec::new();
+    let mut scratch_grp_seen: Vec<u32> = Vec::new();
     let mut block_idx = 0usize;
 
     let include_tail = duration_override.is_none();
@@ -174,40 +181,103 @@ pub fn render_source_for_video(
         }
         let block_t = engine.time_samples as f64 / sample_rate;
         block_times_s.push(block_t);
+        let gen = (block_idx + 1) as u32;
 
-        // Collect per-track stems, cross-section `group` stems, and post-FX
-        // `bus` stems so visuals can react to a single `$stem_<group>` or
-        // `$stem_<bus>` across the entire song.
-        let mut frame_stems: BTreeMap<String, f32> = BTreeMap::new();
-        let mut group_power: BTreeMap<String, f32> = BTreeMap::new();
+        let get_id = |name: &str,
+                          stem_names: &mut Vec<String>,
+                          stem_index: &mut HashMap<String, usize>,
+                          stem_series: &mut Vec<Vec<f32>>,
+                          scratch_val: &mut Vec<f32>,
+                          scratch_seen: &mut Vec<u32>,
+                          scratch_grp_pow: &mut Vec<f32>,
+                          scratch_grp_seen: &mut Vec<u32>|
+         -> usize {
+            if let Some(&id) = stem_index.get(name) {
+                return id;
+            }
+            let id = stem_names.len();
+            let owned = name.to_owned();
+            stem_names.push(owned.clone());
+            stem_index.insert(owned, id);
+            stem_series.push(vec![0.0; block_idx]);
+            scratch_val.push(0.0);
+            scratch_seen.push(0);
+            scratch_grp_pow.push(0.0);
+            scratch_grp_seen.push(0);
+            id
+        };
+
         for track in &engine.tracks {
             let rms = track.last_block_rms;
             if let Some(ref name) = track.name {
-                let entry = frame_stems.entry(name.clone()).or_insert(0.0);
-                *entry = (*entry * *entry + rms * rms).sqrt();
+                let id = get_id(
+                    name,
+                    &mut stem_names,
+                    &mut stem_index,
+                    &mut stem_series,
+                    &mut scratch_val,
+                    &mut scratch_seen,
+                    &mut scratch_grp_pow,
+                    &mut scratch_grp_seen,
+                );
+                if scratch_seen[id] != gen {
+                    scratch_seen[id] = gen;
+                    scratch_val[id] = rms;
+                } else {
+                    let prev = scratch_val[id];
+                    scratch_val[id] = (prev * prev + rms * rms).sqrt();
+                }
             }
             if let Some(ref group) = track.group {
-                let entry = group_power.entry(group.clone()).or_insert(0.0);
-                *entry += rms * rms;
+                let id = get_id(
+                    group,
+                    &mut stem_names,
+                    &mut stem_index,
+                    &mut stem_series,
+                    &mut scratch_val,
+                    &mut scratch_seen,
+                    &mut scratch_grp_pow,
+                    &mut scratch_grp_seen,
+                );
+                if scratch_grp_seen[id] != gen {
+                    scratch_grp_seen[id] = gen;
+                    scratch_grp_pow[id] = rms * rms;
+                } else {
+                    scratch_grp_pow[id] += rms * rms;
+                }
             }
         }
-        for (group_name, power) in group_power {
-            let rms = power.sqrt();
-            frame_stems
-                .entry(group_name)
-                .and_modify(|v| *v = v.max(rms))
-                .or_insert(rms);
+        for id in 0..stem_names.len() {
+            if scratch_grp_seen[id] == gen {
+                let rms = scratch_grp_pow[id].sqrt();
+                if scratch_seen[id] == gen {
+                    scratch_val[id] = scratch_val[id].max(rms);
+                } else {
+                    scratch_seen[id] = gen;
+                    scratch_val[id] = rms;
+                }
+            }
         }
         for (bus_name, &rms) in &engine.last_bus_rms {
-            frame_stems.insert(bus_name.clone(), rms);
+            let id = get_id(
+                bus_name,
+                &mut stem_names,
+                &mut stem_index,
+                &mut stem_series,
+                &mut scratch_val,
+                &mut scratch_seen,
+                &mut scratch_grp_pow,
+                &mut scratch_grp_seen,
+            );
+            scratch_seen[id] = gen;
+            scratch_val[id] = rms;
         }
-        for name in frame_stems.keys() {
-            stem_blocks
-                .entry(name.clone())
-                .or_insert_with(|| vec![0.0; block_idx]);
-        }
-        for (name, series) in stem_blocks.iter_mut() {
-            let val = frame_stems.get(name).copied().unwrap_or(0.0);
+        for (id, series) in stem_series.iter_mut().enumerate() {
+            let val = if scratch_seen[id] == gen {
+                scratch_val[id]
+            } else {
+                0.0
+            };
             series.push(val);
         }
         block_idx += 1;
@@ -222,6 +292,11 @@ pub fn render_source_for_video(
         &mut on_block,
         &mut observe,
     )?;
+
+    let stem_blocks: BTreeMap<String, Vec<f32>> = stem_names
+        .into_iter()
+        .zip(stem_series)
+        .collect();
 
     // Gently normalize output if peaks exceed 0.98 so exported video never clips.
     let max_abs = samples.iter().fold(0.0_f32, |acc, &x| acc.max(x.abs()));
@@ -378,14 +453,19 @@ fn analyze_frames(
     let n_video_frames = ((duration_s * fps).ceil() as usize).max(1);
     let sr = sample_rate as f64;
 
-    // Mono downmix for FFT analysis.
+    // Mono downmix for FFT analysis (fast stereo path).
     let mut mono = Vec::with_capacity(total_audio_frames);
-    for i in 0..total_audio_frames {
-        let mut sum = 0.0_f32;
-        for c in 0..channels {
-            sum += samples[i * channels + c];
+    if channels == 2 {
+        for pair in samples.chunks_exact(2) {
+            mono.push((pair[0] + pair[1]) * 0.5);
         }
-        mono.push(sum / channels as f32);
+    } else if channels <= 1 {
+        mono.extend_from_slice(&samples[..total_audio_frames]);
+    } else {
+        let inv_c = 1.0 / channels as f32;
+        for frame in samples.chunks_exact(channels) {
+            mono.push(frame.iter().sum::<f32>() * inv_c);
+        }
     }
 
     const FFT_N: usize = 1024;
@@ -400,65 +480,149 @@ fn analyze_frames(
     let bass_hi = ((250.0 / bin_hz).ceil() as usize).min(FFT_N / 2);
     let mid_hi = ((2500.0 / bin_hz).ceil() as usize).min(FFT_N / 2);
     let high_hi = ((14000.0 / bin_hz).ceil() as usize).min(FFT_N / 2);
+    let inv_bass_n = 1.0 / (bass_hi.saturating_sub(bass_lo).max(1) as f64);
+    let inv_mid_n = 1.0 / (mid_hi.saturating_sub(bass_hi).max(1) as f64);
+    let inv_high_n = 1.0 / (high_hi.saturating_sub(mid_hi).max(1) as f64);
 
-    let mut raw_rms = Vec::with_capacity(n_video_frames);
-    let mut raw_peak = Vec::with_capacity(n_video_frames);
-    let mut raw_bass = Vec::with_capacity(n_video_frames);
-    let mut raw_mid = Vec::with_capacity(n_video_frames);
-    let mut raw_high = Vec::with_capacity(n_video_frames);
-    let mut raw_onset = Vec::with_capacity(n_video_frames);
+    let mut raw_rms = vec![0.0_f64; n_video_frames];
+    let mut raw_peak = vec![0.0_f64; n_video_frames];
+    let mut raw_bass = vec![0.0_f64; n_video_frames];
+    let mut raw_mid = vec![0.0_f64; n_video_frames];
+    let mut raw_high = vec![0.0_f64; n_video_frames];
+    let mut raw_onset = vec![0.0_f64; n_video_frames];
 
-    let mut prev_mags = vec![0.0_f32; FFT_N / 2];
-    let mut fft_buf = vec![Complex::new(0.0_f32, 0.0_f32); FFT_N];
+    // Parallelize per-frame FFTs across CPU cores with a 1-frame warm-up per
+    // chunk so spectral-flux `prev_mags` is 100% bit-exact with serial order.
+    let n_threads = if n_video_frames >= 256 {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(n_video_frames / 64)
+            .max(1)
+    } else {
+        1
+    };
+    let chunk_len = n_video_frames.div_ceil(n_threads);
+    let mono_ref = &mono;
+    let hann_ref = &hann;
+    let fft_ref = &fft;
 
-    for frame_idx in 0..n_video_frames {
-        let t = frame_idx as f64 / fps;
-        let center = (t * sr).round() as isize;
-        let start = center - (FFT_N as isize / 2);
+    std::thread::scope(|scope| {
+        let mut rms_rest = raw_rms.as_mut_slice();
+        let mut peak_rest = raw_peak.as_mut_slice();
+        let mut bass_rest = raw_bass.as_mut_slice();
+        let mut mid_rest = raw_mid.as_mut_slice();
+        let mut high_rest = raw_high.as_mut_slice();
+        let mut onset_rest = raw_onset.as_mut_slice();
 
-        let mut sum_sq = 0.0_f64;
-        let mut peak = 0.0_f64;
-        for (i, slot) in fft_buf.iter_mut().enumerate() {
-            let idx = start + i as isize;
-            let sample = if idx >= 0 && (idx as usize) < mono.len() {
-                mono[idx as usize]
-            } else {
-                0.0
-            };
-            let s64 = sample as f64;
-            sum_sq += s64 * s64;
-            peak = peak.max(s64.abs());
-            *slot = Complex::new(sample * hann[i], 0.0);
+        let mut start_frame = 0usize;
+        while start_frame < n_video_frames {
+            let take = chunk_len.min(n_video_frames - start_frame);
+            let (rms_c, r) = rms_rest.split_at_mut(take);
+            rms_rest = r;
+            let (peak_c, r) = peak_rest.split_at_mut(take);
+            peak_rest = r;
+            let (bass_c, r) = bass_rest.split_at_mut(take);
+            bass_rest = r;
+            let (mid_c, r) = mid_rest.split_at_mut(take);
+            mid_rest = r;
+            let (high_c, r) = high_rest.split_at_mut(take);
+            high_rest = r;
+            let (onset_c, r) = onset_rest.split_at_mut(take);
+            onset_rest = r;
+
+            let f0 = start_frame;
+            start_frame += take;
+
+            scope.spawn(move || {
+                let mut prev_mags = vec![0.0_f32; FFT_N / 2];
+                let mut fft_buf = vec![Complex::new(0.0_f32, 0.0_f32); FFT_N];
+                let mut scratch = vec![Complex::new(0.0_f32, 0.0_f32); fft_ref.get_inplace_scratch_len()];
+
+                // Prime `prev_mags` from frame `f0 - 1` so flux at `f0` is exact.
+                if f0 > 0 {
+                    let t = (f0 - 1) as f64 / fps;
+                    let center = (t * sr).round() as isize;
+                    let start = center - (FFT_N as isize / 2);
+                    for (i, slot) in fft_buf.iter_mut().enumerate() {
+                        let idx = start + i as isize;
+                        let sample = if idx >= 0 && (idx as usize) < mono_ref.len() {
+                            mono_ref[idx as usize]
+                        } else {
+                            0.0
+                        };
+                        *slot = Complex::new(sample * hann_ref[i], 0.0);
+                    }
+                    fft_ref.process_with_scratch(&mut fft_buf, &mut scratch);
+                    for b in 1..(FFT_N / 2) {
+                        prev_mags[b] = fft_buf[b].norm();
+                    }
+                }
+
+                for local in 0..take {
+                    let frame_idx = f0 + local;
+                    let t = frame_idx as f64 / fps;
+                    let center = (t * sr).round() as isize;
+                    let start = center - (FFT_N as isize / 2);
+
+                    let mut sum_sq = 0.0_f64;
+                    let mut peak = 0.0_f64;
+                    if start >= 0 && (start as usize + FFT_N) <= mono_ref.len() {
+                        let slice = &mono_ref[start as usize..start as usize + FFT_N];
+                        for ((&sample, &win), slot) in
+                            slice.iter().zip(hann_ref.iter()).zip(fft_buf.iter_mut())
+                        {
+                            let s64 = sample as f64;
+                            sum_sq += s64 * s64;
+                            peak = peak.max(s64.abs());
+                            *slot = Complex::new(sample * win, 0.0);
+                        }
+                    } else {
+                        for (i, slot) in fft_buf.iter_mut().enumerate() {
+                            let idx = start + i as isize;
+                            let sample = if idx >= 0 && (idx as usize) < mono_ref.len() {
+                                mono_ref[idx as usize]
+                            } else {
+                                0.0
+                            };
+                            let s64 = sample as f64;
+                            sum_sq += s64 * s64;
+                            peak = peak.max(s64.abs());
+                            *slot = Complex::new(sample * hann_ref[i], 0.0);
+                        }
+                    }
+                    fft_ref.process_with_scratch(&mut fft_buf, &mut scratch);
+
+                    let mut bass_e = 0.0_f64;
+                    let mut mid_e = 0.0_f64;
+                    let mut high_e = 0.0_f64;
+                    let mut flux = 0.0_f64;
+                    for b in 1..(FFT_N / 2) {
+                        let mag = fft_buf[b].norm();
+                        let diff = (mag - prev_mags[b]).max(0.0);
+                        flux += diff as f64;
+                        prev_mags[b] = mag;
+
+                        let p = (mag as f64) * (mag as f64);
+                        if b >= bass_lo && b < bass_hi {
+                            bass_e += p;
+                        } else if b >= bass_hi && b < mid_hi {
+                            mid_e += p;
+                        } else if b >= mid_hi && b < high_hi {
+                            high_e += p;
+                        }
+                    }
+
+                    rms_c[local] = (sum_sq / FFT_N as f64).sqrt();
+                    peak_c[local] = peak;
+                    bass_c[local] = (bass_e * inv_bass_n).sqrt();
+                    mid_c[local] = (mid_e * inv_mid_n).sqrt();
+                    high_c[local] = (high_e * inv_high_n).sqrt();
+                    onset_c[local] = flux;
+                }
+            });
         }
-        fft.process(&mut fft_buf);
-
-        let mut bass_e = 0.0_f64;
-        let mut mid_e = 0.0_f64;
-        let mut high_e = 0.0_f64;
-        let mut flux = 0.0_f64;
-        for b in 1..(FFT_N / 2) {
-            let mag = fft_buf[b].norm();
-            let diff = (mag - prev_mags[b]).max(0.0);
-            flux += diff as f64;
-            prev_mags[b] = mag;
-
-            let p = (mag as f64) * (mag as f64);
-            if b >= bass_lo && b < bass_hi {
-                bass_e += p;
-            } else if b >= bass_hi && b < mid_hi {
-                mid_e += p;
-            } else if b >= mid_hi && b < high_hi {
-                high_e += p;
-            }
-        }
-
-        raw_rms.push((sum_sq / FFT_N as f64).sqrt());
-        raw_peak.push(peak);
-        raw_bass.push((bass_e / (bass_hi.saturating_sub(bass_lo).max(1) as f64)).sqrt());
-        raw_mid.push((mid_e / (mid_hi.saturating_sub(bass_hi).max(1) as f64)).sqrt());
-        raw_high.push((high_e / (high_hi.saturating_sub(mid_hi).max(1) as f64)).sqrt());
-        raw_onset.push(flux);
-    }
+    });
 
     // Normalize each series cleanly by its 96th percentile so visuals span 0..1 naturally.
     let norm_rms = normalize_envelope(&raw_rms, 0.96, 0.35);

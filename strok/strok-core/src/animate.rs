@@ -1028,7 +1028,7 @@ pub fn evaluate_source_at(
 /// Apply `scene.timeline` (if present) at timestamp `t` seconds and resolve
 /// color tokens against `scheme` (or any active `scheme` morph track).
 pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) -> Result<Scene> {
-    let Some(timeline) = scene.timeline.as_ref() else {
+    let Some(timeline) = scene.timeline.as_ref().filter(|tl| !tl.tracks.is_empty()) else {
         return resolve::apply_scheme(scene, scheme);
     };
 

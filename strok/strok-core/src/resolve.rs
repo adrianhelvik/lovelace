@@ -73,7 +73,7 @@ pub fn resolve_scene(scene: &Scene) -> String {
     let mut svg_defs: Vec<SvgDef> = Vec::new();
 
     // Pass 1: resolve all nodes, collecting gradient defs
-    let mut body = String::new();
+    let mut body = String::with_capacity(65536);
     for node in &scene.nodes {
         resolve_node(scene, node, 1, &mut body, &mut bboxes, &mut svg_defs);
     }
@@ -83,7 +83,10 @@ pub fn resolve_scene(scene: &Scene) -> String {
         Some(c) if c.w > 0.0 && c.h > 0.0 => (c.x, c.y, c.w, c.h),
         _ => (0.0, 0.0, w, h),
     };
-    let mut svg = format!(
+    let mut svg = String::with_capacity(body.len() + svg_defs.len() * 128 + 256);
+    use std::fmt::Write as _;
+    let _ = writeln!(
+        svg,
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"{} {} {} {}\">",
         types::fmt_num(w),
         types::fmt_num(h),
@@ -92,12 +95,16 @@ pub fn resolve_scene(scene: &Scene) -> String {
         types::fmt_num(vw),
         types::fmt_num(vh),
     );
-    svg.push('\n');
 
     if !svg_defs.is_empty() {
+        let mut seen_ids = std::collections::HashSet::with_capacity(svg_defs.len());
         svg.push_str("  <defs>\n");
-        for (_, def) in &svg_defs {
-            svg.push_str(&format!("    {}\n", def));
+        for (id, def) in &svg_defs {
+            if seen_ids.insert(id.as_str()) {
+                svg.push_str("    ");
+                svg.push_str(def);
+                svg.push('\n');
+            }
         }
         svg.push_str("  </defs>\n");
     }
@@ -695,9 +702,6 @@ fn resolve_node(
             emit_svg_blend(group.blend, svg);
             svg.push_str(">\n");
 
-            // Collect child names before resolving (for bbox offset)
-            let child_names = collect_node_names(scene, &group.children);
-
             for child in &group.children {
                 resolve_node(scene, child, indent + 1, svg, bboxes, svg_defs);
             }
@@ -705,13 +709,17 @@ fn resolve_node(
             // The box of the things inside, as they lie before the group is
             // turned, so that a turned group does not grow twice.
             let whole = box_around(&group.children, bboxes);
-            move_boxes(&child_names, &t, bboxes);
+            if t != crate::attrs::IDENTITY {
+                let child_names = collect_node_names(scene, &group.children);
+                move_boxes(&child_names, &t, bboxes);
+            }
             if let Some((x0, y0, x1, y1)) = whole {
                 let whole = crate::attrs::transform_bbox(&t, x0, y0, x1, y1);
                 bboxes.insert(group.name.clone(), whole);
             }
 
-            svg.push_str(&format!("{}  </g>\n", prefix));
+            svg.push_str(&prefix);
+            svg.push_str("  </g>\n");
         }
         SceneNode::Boolean(boolean) => {
             resolve_boolean(scene, boolean, &prefix, svg, bboxes, svg_defs);
@@ -897,37 +905,66 @@ fn resolve_instance(
 
 /// Collect all named nodes recursively (for bbox offset after group transform).
 fn collect_node_names(scene: &Scene, nodes: &[SceneNode]) -> Vec<String> {
-    let mut names = Vec::new();
+    let mut names = Vec::with_capacity(nodes.len() * 2);
+    collect_node_names_into(scene, nodes, None, &mut names);
+    names
+}
+
+fn collect_node_names_into(
+    scene: &Scene,
+    nodes: &[SceneNode],
+    prefix: Option<&str>,
+    names: &mut Vec<String>,
+) {
+    let push_name = |names: &mut Vec<String>, name: &str| {
+        if let Some(p) = prefix {
+            let mut s = String::with_capacity(p.len() + 1 + name.len());
+            s.push_str(p);
+            s.push('.');
+            s.push_str(name);
+            names.push(s);
+        } else {
+            names.push(name.to_owned());
+        }
+    };
     for node in nodes {
         match node {
-            SceneNode::Place(p) => names.push(p.name.clone()),
+            SceneNode::Place(p) => push_name(names, &p.name),
             SceneNode::Group(g) => {
-                names.push(g.name.clone());
-                names.extend(collect_node_names(scene, &g.children));
+                push_name(names, &g.name);
+                collect_node_names_into(scene, &g.children, prefix, names);
             }
             SceneNode::Boolean(b) => {
-                names.push(b.name.clone());
-                names.extend(collect_node_names(scene, &b.children));
+                push_name(names, &b.name);
+                collect_node_names_into(scene, &b.children, prefix, names);
             }
-            SceneNode::Link(l) => names.push(l.name.clone()),
+            SceneNode::Link(l) => push_name(names, &l.name),
             SceneNode::Frame(fr) => {
-                names.push(fr.name.clone());
-                names.extend(collect_node_names(scene, &fr.children));
+                push_name(names, &fr.name);
+                collect_node_names_into(scene, &fr.children, prefix, names);
             }
             SceneNode::Instance(i) => {
-                names.push(i.name.clone());
+                push_name(names, &i.name);
                 if let Some(component) = scene.find_component(&i.component) {
-                    let inside = collect_node_names(scene, &component.children);
-                    names.extend(inside.iter().map(|n| format!("{}.{n}", i.name)));
+                    let sub_prefix = match prefix {
+                        Some(p) => format!("{p}.{}", i.name),
+                        None => i.name.clone(),
+                    };
+                    collect_node_names_into(scene, &component.children, Some(&sub_prefix), names);
                 }
             }
             SceneNode::World(w) => {
-                names.push(w.name.clone());
-                names.extend(w.things.iter().map(|t| format!("{}.{}", w.name, t.name)));
+                push_name(names, &w.name);
+                for t in &w.things {
+                    let sub = match prefix {
+                        Some(p) => format!("{p}.{}.{}", w.name, t.name),
+                        None => format!("{}.{}", w.name, t.name),
+                    };
+                    names.push(sub);
+                }
             }
         }
     }
-    names
 }
 
 /// Resolve a non-destructive boolean block. Its children stay readable in the

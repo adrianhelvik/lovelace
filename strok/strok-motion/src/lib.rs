@@ -192,11 +192,13 @@ impl Drop for TempFileGuard {
 }
 
 /// Materialize an ffmpeg-readable audio path. For `.lace` scores, writes the
-/// already-rendered in-process PCM samples to a temporary WAV cleaned up on drop.
+/// already-rendered in-process PCM samples (sliced to `span` when rendering a
+/// passage) to a temporary WAV cleaned up on drop.
 fn prepare_ffmpeg_audio_input(
     audio_path: &Path,
     bundle: Option<&VideoAudioBundle>,
-) -> Result<(PathBuf, Option<TempFileGuard>)> {
+    slice_range: Option<(f64, f64)>,
+) -> Result<(PathBuf, Option<TempFileGuard>, bool)> {
     if is_lovelace_path(audio_path) {
         let b = bundle.ok_or_else(|| {
             anyhow::anyhow!("Lovelace score '{}' was not rendered", audio_path.display())
@@ -210,14 +212,24 @@ fn prepare_ffmpeg_audio_input(
             std::process::id(),
             nanos
         ));
-        lovelace::write_wav(&tmp, &b.samples, b.sample_rate, b.channels as u16)
+        let channels = b.channels.max(1);
+        let (samples, pre_sliced) = if let Some((start_s, end_s)) = slice_range {
+            let sr = f64::from(b.sample_rate);
+            let total_frames = b.samples.len() / channels;
+            let f0 = ((start_s.max(0.0) * sr).round() as usize).min(total_frames);
+            let f1 = (((end_s.max(start_s) + 0.1) * sr).ceil() as usize).min(total_frames);
+            (&b.samples[f0 * channels..f1 * channels], true)
+        } else {
+            (b.samples.as_slice(), false)
+        };
+        lovelace::write_wav(&tmp, samples, b.sample_rate, channels as u16)
             .map_err(|e| anyhow::anyhow!("failed to write temporary Lovelace WAV: {e}"))?;
-        return Ok((tmp.clone(), Some(TempFileGuard(tmp))));
+        return Ok((tmp.clone(), Some(TempFileGuard(tmp)), pre_sliced));
     }
     if !audio_path.exists() {
         bail!("audio file '{}' not found", audio_path.display());
     }
-    Ok((audio_path.to_path_buf(), None))
+    Ok((audio_path.to_path_buf(), None, false))
 }
 
 /// Preloaded shot inside a compiled [`SequencePlan`].
@@ -567,7 +579,11 @@ impl RenderPlan {
                     if let Ok((svg, _, _)) =
                         render_frame_svg(source, file_path.as_deref(), tc, scheme_override)
                     {
+                        let has_video = svg.contains("strok-video://");
                         svgs.push(svg);
+                        if !has_video {
+                            break;
+                        }
                     }
                 }
             }
@@ -591,7 +607,11 @@ impl RenderPlan {
                         if let Ok((svg, _, _)) =
                             render_frame_svg(&shot.source, Some(&shot.path), tc, sc)
                         {
+                            let has_video = svg.contains("strok-video://");
                             svgs.push(svg);
+                            if !has_video {
+                                break;
+                            }
                         }
                     }
                 }
@@ -635,24 +655,17 @@ impl RenderPlan {
             ),
             Self::Sequence {
                 shots, fps, track, ..
-            } => {
-                let (rgba, _) = render_sequence_rgba(
-                    ctx,
-                    shots,
-                    t,
-                    *fps,
-                    track,
-                    w,
-                    h,
-                    render_opts,
-                    scheme_override,
-                )?;
-                Ok(strok_render::straight_rgba_to_yuv420p(
-                    &rgba,
-                    w as usize,
-                    h as usize,
-                ))
-            }
+            } => render_sequence_yuv420p(
+                ctx,
+                shots,
+                t,
+                *fps,
+                track,
+                w,
+                h,
+                render_opts,
+                scheme_override,
+            ),
         }
     }
 
@@ -762,6 +775,79 @@ impl RenderPlan {
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_sequence_yuv420p(
+    ctx: &RenderContext,
+    shots: &[LoadedShot],
+    t: f64,
+    fps: f64,
+    track: &Soundtrack,
+    w: u32,
+    h: u32,
+    render_opts: &RenderOptions,
+    scheme_override: Option<&str>,
+) -> Result<Vec<u8>> {
+    let clamped_t = t.max(0.0);
+    let mut active: Vec<&LoadedShot> = shots
+        .iter()
+        .filter(|s| clamped_t >= s.start && clamped_t < s.end)
+        .collect();
+    if active.is_empty() {
+        if let Some(last) = shots.last() {
+            active.push(last);
+        } else {
+            bail!("sequence has no shots");
+        }
+    }
+    if active.len() == 1 {
+        let shot = active[0];
+        let in_fade_in = matches!(shot.transition_in, Transition::Fade { duration, .. } if {
+            let dur_s = track.end(shot.start, duration) - shot.start;
+            let half = if shot.index == 0 { dur_s } else { dur_s * 0.5 };
+            half > 0.0 && (clamped_t - shot.start) < half
+        });
+        let in_fade_out = shots.get(shot.index + 1).is_some_and(|next_shot| {
+            matches!(next_shot.transition_in, Transition::Fade { duration, .. } if {
+                let half = (track.end(next_shot.start, duration) - next_shot.start) * 0.5;
+                half > 0.0 && (shot.end - clamped_t) < half
+            })
+        });
+        if !in_fade_in && !in_fade_out {
+            let local_t = (clamped_t - shot.start).clamp(0.0, shot.duration);
+            let sc = scheme_override.or(shot.scheme.as_deref());
+            let mut shot_opts = render_opts.clone();
+            shot_opts.resources_dir = shot.path.parent().map(|p| p.to_path_buf());
+            return render_exposure_yuv420p(
+                ctx,
+                &shot.source,
+                Some(&shot.path),
+                sc,
+                fps,
+                (w, h),
+                &shot_opts,
+                |offset| track.shot_context(shot.start, local_t + offset, shot.duration, fps),
+            )
+            .with_context(|| format!("failed to rasterize shot {}", shot.index + 1));
+        }
+    }
+    let (rgba, _) = render_sequence_rgba(
+        ctx,
+        shots,
+        t,
+        fps,
+        track,
+        w,
+        h,
+        render_opts,
+        scheme_override,
+    )?;
+    Ok(strok_render::straight_rgba_to_yuv420p(
+        &rgba,
+        w as usize,
+        h as usize,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1495,16 +1581,22 @@ fn encode_plan(
     }
 
     let track = plan.track();
+    let slice_range = opts.passage.is_some().then_some((span.start, span.end));
     let audio_input = match track
         .path
         .as_deref()
         .or(opts.fallback_audio.as_deref())
         .filter(|_| !matches!(format, VideoFormat::Gif))
     {
-        Some(path) => Some(prepare_ffmpeg_audio_input(path, track.bundle.as_deref())?),
+        Some(path) => Some(prepare_ffmpeg_audio_input(
+            path,
+            track.bundle.as_deref(),
+            slice_range,
+        )?),
         None => None,
     };
-    let audio_path = audio_input.as_ref().map(|(p, _)| p.as_path());
+    let audio_path = audio_input.as_ref().map(|(p, _, _)| p.as_path());
+    let audio_pre_sliced = audio_input.as_ref().is_some_and(|(_, _, s)| *s);
 
     let pipe_yuv420p = matches!(format, VideoFormat::Mp4);
     let mut cmd = Command::new("ffmpeg");
@@ -1530,7 +1622,11 @@ fn encode_plan(
         if opts.passage.is_some() {
             // These are input options for the soundtrack only. The picture
             // was already evaluated at its original global timestamps.
-            cmd.args(["-ss", &span.start.to_string(), "-t", &duration.to_string()]);
+            if audio_pre_sliced {
+                cmd.args(["-t", &duration.to_string()]);
+            } else {
+                cmd.args(["-ss", &span.start.to_string(), "-t", &duration.to_string()]);
+            }
         }
         cmd.arg("-i").arg(ap);
         if opts.passage.is_some() {

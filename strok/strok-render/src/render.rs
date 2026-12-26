@@ -8,7 +8,7 @@ use strok_core::shader::{FinishJob, ShaderJob, SHADER_HREF};
 use strok_core::world::{WorldJob, WORLD_HREF};
 use thiserror::Error;
 
-use crate::opacity::Painted;
+use crate::opacity::{Painted, SpriteCache};
 
 #[derive(Debug, Error)]
 pub enum RenderError {
@@ -117,6 +117,7 @@ struct CachedBackdrop {
 pub struct RenderContext {
     fontdb: Arc<OnceLock<Arc<resvg::usvg::fontdb::Database>>>,
     backdrop: Arc<Mutex<Option<BackdropCache>>>,
+    sprites: Arc<SpriteCache>,
 }
 
 fn empty_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
@@ -137,6 +138,7 @@ impl RenderContext {
         Self {
             fontdb: Arc::new(OnceLock::new()),
             backdrop: Arc::new(Mutex::new(None)),
+            sprites: Arc::new(SpriteCache::default()),
         }
     }
 
@@ -195,7 +197,9 @@ impl RenderContext {
         opts: &RenderOptions,
     ) -> Result<Vec<u8>, RenderError> {
         let pixmap = self.render_svg_to_pixmap(svg, target_w, target_h, doc_w, doc_h, opts)?;
-        encode_pixmap_png(&pixmap)
+        let png = encode_pixmap_png(&pixmap);
+        crate::opacity::release_layer(pixmap);
+        png
     }
 
     /// Render an SVG string to straight-alpha RGBA8 bytes (`target_w * target_h * 4`).
@@ -225,11 +229,13 @@ impl RenderContext {
         opts: &RenderOptions,
     ) -> Result<Vec<u8>, RenderError> {
         let pixmap = self.render_svg_to_pixmap(svg, target_w, target_h, doc_w, doc_h, opts)?;
-        Ok(premultiplied_rgba_to_yuv420p(
+        let yuv = premultiplied_rgba_to_yuv420p(
             pixmap.data(),
             target_w as usize,
             target_h as usize,
-        ))
+        );
+        crate::opacity::release_layer(pixmap);
+        Ok(yuv)
     }
 
     fn render_svg_to_pixmap(
@@ -400,7 +406,7 @@ impl RenderContext {
             return Err(RenderError::Shader(message));
         }
 
-        let mut pixmap = resvg::tiny_skia::Pixmap::new(target_w, target_h)
+        let mut pixmap = crate::opacity::acquire_layer(target_w, target_h)
             .ok_or_else(|| RenderError::Render("failed to create pixmap".to_string()))?;
 
         if let Some(ref bg) = opts.background {
@@ -413,7 +419,13 @@ impl RenderContext {
             let painted = painted
                 .lock()
                 .map_err(|e| RenderError::Render(e.to_string()))?;
-            crate::opacity::render(&tree, transform, &painted, &mut pixmap)
+            crate::opacity::render_with_cache(
+                &tree,
+                transform,
+                &painted,
+                Some(&self.sprites),
+                &mut pixmap,
+            )
         };
         if !drawn {
             return Ok(None);
@@ -492,7 +504,13 @@ impl RenderContext {
                 let tree = resvg::usvg::Tree::from_str(&suffix_svg, &opt)
                     .map_err(|e| RenderError::SvgParse(e.to_string()))?;
                 let empty_painted = Painted::default();
-                if !crate::opacity::render(&tree, transform, &empty_painted, &mut pixmap) {
+                if !crate::opacity::render_with_cache(
+                    &tree,
+                    transform,
+                    &empty_painted,
+                    Some(&self.sprites),
+                    &mut pixmap,
+                ) {
                     return Ok(None);
                 }
             }

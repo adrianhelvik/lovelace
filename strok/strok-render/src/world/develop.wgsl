@@ -149,8 +149,8 @@ fn plan(@builtin(global_invocation_id) id: vec3u) {
     }
   }
   // Five rounds of smoothing reach far beyond these 25 pixels, as long as the
-  // surface goes on.
-  let borrowed = max(friends, 1.0) * select(1.0, 12.0, friends > 12.0);
+  // surface goes on. Smoothly ramp borrowed support instead of a 12x cliff.
+  let borrowed = max(friends, 1.0) * mix(1.0, 12.0, smoothstep(4.0, 12.0, friends));
   let error = sqrt(noise / weights / borrowed);
   bright /= weights;
   // Drawings are not smoothed, and not dimmed by the exposure either.

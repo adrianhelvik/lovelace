@@ -50,6 +50,9 @@ pub struct Frame {
     pub thin: u32,
     pub place: [f32; 4],
     pub ground: [f32; 4],
+    /// World-space AABB of all `SEES_THIN` instances (for fast shadow-ray culling).
+    pub thin_min: [f32; 4],
+    pub thin_max: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
@@ -74,6 +77,58 @@ pub struct Surface {
     pub picture: [u32; 4],
     /// Roughness and metal, the relief of a normal map, and the glow.
     pub maps: [[u32; 4]; 3],
+}
+
+impl Surface {
+    /// Bitmask of features and procedural texture indices used by `surfaces`
+    /// and `frame`, for WGSL `override` specialization of `trace.wgsl`.
+    pub fn specialization_key(frame: &Frame, surfaces: &[Self]) -> (u32, u32) {
+        let mut features = 0u32;
+        if frame.sun_light[3] > 0.0 {
+            features |= 1 << 0; // HAS_SUN
+        }
+        if frame.thin != 0 || surfaces.iter().any(|s| s.clear > 0.0) {
+            features |= 1 << 1; // HAS_THIN
+        }
+        if surfaces.iter().any(|s| s.soft > 0.0) {
+            features |= 1 << 2; // HAS_SOFT
+        }
+        if surfaces.iter().any(|s| s.wear > 0.0) {
+            features |= 1 << 3; // HAS_WEAR
+        }
+        if surfaces.iter().any(|s| s.coat > 0.0) {
+            features |= 1 << 4; // HAS_COAT
+        }
+        if surfaces.iter().any(|s| s.fuzz > 0.0) {
+            features |= 1 << 5; // HAS_FUZZ
+        }
+        if surfaces.iter().any(|s| s.maps[1][1] != 0) {
+            features |= 1 << 6; // HAS_RELIEF
+        }
+        if surfaces.iter().any(|s| s.maps[0][1] != 0) {
+            features |= 1 << 7; // HAS_ROUGH_MAP
+        }
+        if surfaces.iter().any(|s| (s.flags & CATCHER) != 0) {
+            features |= 1 << 8; // HAS_CATCHER
+        }
+        if surfaces.iter().any(|s| (s.flags & GROUND) != 0) {
+            features |= 1 << 9; // HAS_GROUND
+        }
+        if surfaces.iter().any(|s| (s.flags & MODEL) != 0) {
+            features |= 1 << 10; // HAS_MODEL
+        }
+        if frame.sky[2] > 0.0 || frame.backdrop[3] < 0.5 || frame.sun_light[3] > 0.0 {
+            features |= 1 << 11; // HAS_SKY
+        }
+        let tex_mask = surfaces.iter().fold(0u32, |mask, s| {
+            if s.texture > 0 && s.texture < 32 {
+                mask | (1u32 << s.texture)
+            } else {
+                mask
+            }
+        });
+        (features, tex_mask)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
@@ -678,6 +733,8 @@ impl Layout {
             thin: u32::from(self.items.iter().any(|i| i.mask & SEES_THIN != 0)),
             place: with(place, 0.0),
             ground: with(open.map(|e| std::f64::consts::PI / e.max(1e-9)), 0.0),
+            thin_min: [f32::INFINITY; 4],
+            thin_max: [f32::NEG_INFINITY; 4],
         }
     }
 }

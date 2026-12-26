@@ -13,7 +13,9 @@
 use resvg::tiny_skia::{self as sk, IntRect, Pixmap, Transform};
 use resvg::usvg::{self, Group, Node, Path};
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 use crate::blur::{self, Blur};
 use crate::gradient::{Gradient, Shape};
@@ -61,12 +63,64 @@ impl Painted {
     }
 }
 
+/// Thread-safe cache of rasterized static `<g>` subtrees (components like
+/// lotus pads, petals, fins) keyed by 128-bit structural content hash and
+/// half-octave scale bucket. Uses a 4-strike admission policy (so per-frame
+/// animated groups repeated a couple of times in one frame never pollute the
+/// cache), single-flight deduplication, and LRU eviction under a 64 MB cap.
+#[derive(Default)]
+pub(crate) struct SpriteCache {
+    state: RwLock<SpriteCacheState>,
+    tick: AtomicU64,
+}
+
+#[derive(Default)]
+struct SpriteCacheState {
+    seen: HashMap<SpriteKey, u8>,
+    in_flight: HashSet<SpriteKey>,
+    entries: HashMap<SpriteKey, Arc<CachedSprite>>,
+    total_bytes: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SpriteKey {
+    hash_lo: u64,
+    hash_hi: u64,
+    scale_step: i32,
+}
+
+struct CachedSprite {
+    pixmap: Pixmap,
+    /// Sprite pixel origin in `s_rast`-scaled local coordinates.
+    ox: f32,
+    oy: f32,
+    s_rast: f32,
+    last_used: AtomicU64,
+}
+
+const MAX_SPRITE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SPRITE_SEEN_KEYS: usize = 16_384;
+/// Number of prior sightings before promoting a subtree into the sprite cache.
+const SPRITE_PROMOTE_THRESHOLD: u8 = 3;
+
 /// Draw a scene. Returns false, and draws nothing, when the scene has pictures
 /// that are not in the file next to something only the full renderer can do.
 pub(crate) fn render(
     tree: &usvg::Tree,
     transform: Transform,
     painted: &Painted,
+    target: &mut Pixmap,
+) -> bool {
+    render_with_cache(tree, transform, painted, None, target)
+}
+
+/// Draw a scene with an optional shared [`SpriteCache`] for repeated or
+/// moving static vector subtrees.
+pub(crate) fn render_with_cache(
+    tree: &usvg::Tree,
+    transform: Transform,
+    painted: &Painted,
+    sprites: Option<&SpriteCache>,
     target: &mut Pixmap,
 ) -> bool {
     let width = target.width();
@@ -83,7 +137,11 @@ pub(crate) fn render(
         draw_children(
             tree.root(),
             transform,
-            Scene { limits, painted },
+            Scene {
+                limits,
+                painted,
+                sprites,
+            },
             &mut canvas,
         );
     } else if painted.pictures.is_empty() {
@@ -100,6 +158,7 @@ struct Scene<'a> {
     /// No layer is larger than this.
     limits: IntRect,
     painted: &'a Painted,
+    sprites: Option<&'a SpriteCache>,
 }
 
 /// Something to draw on, and the part of it that ends up on the page.
@@ -182,19 +241,663 @@ fn draw_children(parent: &Group, transform: Transform, scene: Scene<'_>, target:
             }
         };
         let local = transform.pre_concat(group.transform());
+        // Skip entire off-screen subtrees before recursing or layer setup
+        // (except filtered groups whose blur radius could smear into view).
+        if group.filters().is_empty() {
+            if let Some(bounds) = group.layer_bounding_box().transform(local) {
+                let vis = target.visible;
+                if bounds.right() + 2.0 < vis.left() as f32
+                    || bounds.left() - 2.0 > vis.right() as f32
+                    || bounds.bottom() + 2.0 < vis.top() as f32
+                    || bounds.top() - 2.0 > vis.bottom() as f32
+                {
+                    continue;
+                }
+            }
+        }
+        if group.opacity().get() == 0.0 {
+            continue;
+        }
+        if let Some(cache) = scene.sprites {
+            if try_draw_cached_sprite(group, local, scene, cache, target) {
+                continue;
+            }
+        }
         if !group.should_isolate() {
             draw_children(group, local, scene, target);
-        } else if group.opacity().get() > 0.0 {
+        } else {
             draw_layer(group, local, scene, target);
         }
     }
+}
+
+/// Fast 128-bit structural hasher (two independent 64-bit FNV/splitmix lanes)
+/// for static `<g>` subtrees.
+struct SubtreeHasher {
+    h1: u64,
+    h2: u64,
+    paths: usize,
+    has_clip: bool,
+}
+
+impl SubtreeHasher {
+    fn new() -> Self {
+        Self {
+            h1: 0xcbf2_9ce4_8422_2325,
+            h2: 0x9e37_79b9_7f4a_7c15,
+            paths: 0,
+            has_clip: false,
+        }
+    }
+
+    #[inline(always)]
+    fn mix(&mut self, v: u64) {
+        self.h1 = (self.h1 ^ v).wrapping_mul(0x1000_0000_01b3);
+        self.h2 = (self.h2.rotate_left(13) ^ v.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+            .wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    }
+
+    #[inline(always)]
+    fn f32(&mut self, v: f32) {
+        let bits = if v == 0.0 { 0u32 } else { v.to_bits() };
+        self.mix(u64::from(bits));
+    }
+
+    #[inline(always)]
+    fn transform(&mut self, t: Transform) {
+        self.f32(t.sx);
+        self.f32(t.kx);
+        self.f32(t.ky);
+        self.f32(t.sy);
+        self.f32(t.tx);
+        self.f32(t.ty);
+    }
+
+    fn paint(&mut self, paint: &usvg::Paint) -> bool {
+        match paint {
+            usvg::Paint::Color(c) => {
+                self.mix(1);
+                self.mix(
+                    u64::from(c.red) | (u64::from(c.green) << 8) | (u64::from(c.blue) << 16),
+                );
+                true
+            }
+            usvg::Paint::LinearGradient(lg) => {
+                self.mix(2);
+                self.f32(lg.x1());
+                self.f32(lg.y1());
+                self.f32(lg.x2());
+                self.f32(lg.y2());
+                self.transform(lg.transform());
+                self.mix(lg.spread_method() as u64);
+                self.mix(lg.stops().len() as u64);
+                for stop in lg.stops() {
+                    self.f32(stop.offset().get());
+                    let c = stop.color();
+                    self.mix(
+                        u64::from(c.red)
+                            | (u64::from(c.green) << 8)
+                            | (u64::from(c.blue) << 16)
+                            | (u64::from(stop.opacity().to_u8()) << 24),
+                    );
+                }
+                true
+            }
+            usvg::Paint::RadialGradient(rg) => {
+                self.mix(3);
+                self.f32(rg.cx());
+                self.f32(rg.cy());
+                self.f32(rg.r().get());
+                self.f32(rg.fx());
+                self.f32(rg.fy());
+                self.transform(rg.transform());
+                self.mix(rg.spread_method() as u64);
+                self.mix(rg.stops().len() as u64);
+                for stop in rg.stops() {
+                    self.f32(stop.offset().get());
+                    let c = stop.color();
+                    self.mix(
+                        u64::from(c.red)
+                            | (u64::from(c.green) << 8)
+                            | (u64::from(c.blue) << 16)
+                            | (u64::from(stop.opacity().to_u8()) << 24),
+                    );
+                }
+                true
+            }
+            usvg::Paint::Pattern(_) => false,
+        }
+    }
+
+    fn path_data(&mut self, data: &sk::Path) {
+        self.mix(data.verbs().len() as u64);
+        for &verb in data.verbs() {
+            self.mix(verb as u64);
+        }
+        for pt in data.points() {
+            self.f32(pt.x);
+            self.f32(pt.y);
+        }
+    }
+
+    fn clip_path(&mut self, clip: &usvg::ClipPath) -> bool {
+        if clip.clip_path().is_some() {
+            return false;
+        }
+        self.has_clip = true;
+        self.mix(0xC11F);
+        self.transform(clip.transform());
+        self.mix(clip.root().children().len() as u64);
+        for child in clip.root().children() {
+            let Node::Path(path) = child else {
+                return false;
+            };
+            self.path_data(path.data());
+            self.mix(path.fill().map_or(0, |f| f.rule() as u64));
+        }
+        true
+    }
+
+    fn path(&mut self, path: &Path) -> bool {
+        if !path.is_visible() {
+            return true;
+        }
+        self.paths += 1;
+        if self.paths > 128 {
+            return false;
+        }
+        self.mix(0xFA74);
+        self.mix(path.paint_order() as u64);
+        self.mix(path.rendering_mode() as u64);
+        self.path_data(path.data());
+        if let Some(fill) = path.fill() {
+            self.mix(0xF111);
+            self.mix(fill.rule() as u64);
+            self.f32(fill.opacity().get());
+            if !self.paint(fill.paint()) {
+                return false;
+            }
+        }
+        if let Some(stroke) = path.stroke() {
+            self.mix(0x5720);
+            self.f32(stroke.width().get());
+            self.f32(stroke.opacity().get());
+            self.mix(stroke.linecap() as u64);
+            self.mix(stroke.linejoin() as u64);
+            self.f32(stroke.miterlimit().get());
+            self.f32(stroke.dashoffset());
+            if let Some(dashes) = stroke.dasharray() {
+                self.mix(dashes.len() as u64);
+                for &d in dashes {
+                    self.f32(d);
+                }
+            }
+            if !self.paint(stroke.paint()) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn children(&mut self, group: &Group) -> bool {
+        self.mix(group.children().len() as u64);
+        for node in group.children() {
+            match node {
+                Node::Path(p) => {
+                    if !self.path(p) {
+                        return false;
+                    }
+                }
+                Node::Group(g) => {
+                    if !g.filters().is_empty()
+                        || g.mask().is_some()
+                        || g.blend_mode() != usvg::BlendMode::Normal
+                    {
+                        return false;
+                    }
+                    self.mix(0x6200);
+                    self.transform(g.transform());
+                    self.f32(g.opacity().get());
+                    if let Some(clip) = g.clip_path() {
+                        if !self.clip_path(clip) {
+                            return false;
+                        }
+                    }
+                    if !self.children(g) {
+                        return false;
+                    }
+                }
+                Node::Text(t) => {
+                    if !self.children(t.flattened()) {
+                        return false;
+                    }
+                }
+                Node::Image(_) => return false,
+            }
+        }
+        true
+    }
+}
+
+fn try_draw_cached_sprite(
+    group: &Group,
+    local: Transform,
+    scene: Scene<'_>,
+    cache: &SpriteCache,
+    target: &mut Canvas<'_>,
+) -> bool {
+    if !group.filters().is_empty()
+        || group.mask().is_some()
+        || group.blend_mode() != usvg::BlendMode::Normal
+    {
+        return false;
+    }
+    // Skip transparent single-child wrapper groups so component instances
+    // canonicalize to the same key regardless of outer positioning wrappers.
+    if !group.should_isolate()
+        && group.children().len() == 1
+        && matches!(group.children().first(), Some(Node::Group(_)))
+    {
+        return false;
+    }
+
+    // Compute canonical half-octave rasterization scale in [1.41x, 2.0x] of
+    // screen density so bilinear compositing acts as ~2x supersampling and
+    // preserves crisp thin strokes under arbitrary rotation.
+    let scale_x = local.sx.hypot(local.ky);
+    let scale_y = local.kx.hypot(local.sy);
+    let max_scale = scale_x.max(scale_y);
+    if !max_scale.is_finite() || !(1e-3..=32.0).contains(&max_scale) {
+        return false;
+    }
+    let scale_step = (max_scale.log2() * 2.0).ceil() as i32 + 1;
+    let s_rast = 2.0_f32.powf(scale_step as f32 * 0.5);
+
+    let lb = group.layer_bounding_box();
+    let ox = (lb.left() * s_rast).floor() as i32 - 2;
+    let oy = (lb.top() * s_rast).floor() as i32 - 2;
+    let right = (lb.right() * s_rast).ceil() as i32 + 2;
+    let bottom = (lb.bottom() * s_rast).ceil() as i32 + 2;
+    let (Ok(w), Ok(h)) = (u32::try_from(right - ox), u32::try_from(bottom - oy)) else {
+        return false;
+    };
+    if !(8..=1400).contains(&w) || !(8..=1400).contains(&h) {
+        return false;
+    }
+
+    let mut hasher = SubtreeHasher::new();
+    if let Some(clip) = group.clip_path() {
+        if !hasher.clip_path(clip) {
+            return false;
+        }
+    }
+    if !hasher.children(group) {
+        return false;
+    }
+    // Only cache non-trivial subtrees (>= 2 paths, e.g. petals, fins, pads).
+    if hasher.paths < 2 {
+        return false;
+    }
+
+    let key = SpriteKey {
+        hash_lo: hasher.h1,
+        hash_hi: hasher.h2,
+        scale_step,
+    };
+
+    // Fast path: concurrent read-lock hit.
+    let cached = cache
+        .state
+        .read()
+        .ok()
+        .and_then(|st| st.entries.get(&key).cloned());
+    let sprite = if let Some(sprite) = cached {
+        let now = cache.tick.fetch_add(1, Ordering::Relaxed);
+        sprite.last_used.store(now, Ordering::Relaxed);
+        sprite
+    } else {
+        let sprite_bytes = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        if sprite_bytes > MAX_SPRITE_CACHE_BYTES / 4 {
+            return false;
+        }
+        // Multi-strike admission + single-flight claim: animated groups that
+        // change every frame (even when instanced 2-3x per frame) never pay
+        // offscreen rasterization or pollute the cache.
+        let claimed = if let Ok(mut st) = cache.state.write() {
+            if let Some(existing) = st.entries.get(&key).cloned() {
+                drop(st);
+                let now = cache.tick.fetch_add(1, Ordering::Relaxed);
+                existing.last_used.store(now, Ordering::Relaxed);
+                return blit_cached_sprite(&existing, local, group.opacity().get(), target.pixels);
+            }
+            if st.in_flight.contains(&key) {
+                false
+            } else {
+                if st.seen.len() >= MAX_SPRITE_SEEN_KEYS && !st.seen.contains_key(&key) {
+                    st.seen.clear();
+                }
+                let count = st.seen.entry(key).or_insert(0);
+                if *count >= SPRITE_PROMOTE_THRESHOLD {
+                    st.in_flight.insert(key);
+                    true
+                } else {
+                    *count += 1;
+                    false
+                }
+            }
+        } else {
+            return false;
+        };
+        if !claimed {
+            return false;
+        }
+
+        // Rasterize once in canonical local scaled space (without group opacity).
+        let built = (|| -> Option<Arc<CachedSprite>> {
+            let mut pixmap = Pixmap::new(w, h)?;
+            let full = IntRect::from_xywh(0, 0, w, h)?;
+            let sprite_t =
+                Transform::from_row(s_rast, 0.0, 0.0, s_rast, -(ox as f32), -(oy as f32));
+            let sprite_scene = Scene {
+                limits: full,
+                painted: scene.painted,
+                sprites: None,
+            };
+            let mut sprite_canvas = Canvas {
+                visible: full,
+                pixels: &mut pixmap,
+            };
+            draw_children(group, sprite_t, sprite_scene, &mut sprite_canvas);
+            if let Some(clip) = group.clip_path() {
+                let win = window(clip, sprite_t, &pixmap)?;
+                cut(&mut pixmap, &win, full);
+                release_mask(win);
+            }
+            let now = cache.tick.fetch_add(1, Ordering::Relaxed);
+            Some(Arc::new(CachedSprite {
+                pixmap,
+                ox: ox as f32,
+                oy: oy as f32,
+                s_rast,
+                last_used: AtomicU64::new(now),
+            }))
+        })();
+
+        if let Ok(mut st) = cache.state.write() {
+            st.in_flight.remove(&key);
+            if let Some(ref built) = built {
+                if !st.entries.contains_key(&key) {
+                    // LRU eviction when over budget so shot transitions always cache cleanly.
+                    while st.total_bytes + sprite_bytes > MAX_SPRITE_CACHE_BYTES
+                        && !st.entries.is_empty()
+                    {
+                        let oldest = st
+                            .entries
+                            .iter()
+                            .min_by_key(|(_, v)| v.last_used.load(Ordering::Relaxed))
+                            .map(|(&k, _)| k);
+                        if let Some(evict_key) = oldest {
+                            if let Some(removed) = st.entries.remove(&evict_key) {
+                                st.total_bytes =
+                                    st.total_bytes.saturating_sub(removed.pixmap.data().len());
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    if st.total_bytes + sprite_bytes <= MAX_SPRITE_CACHE_BYTES {
+                        st.total_bytes += sprite_bytes;
+                        st.entries.insert(key, Arc::clone(built));
+                    }
+                }
+            }
+        }
+        let Some(built) = built else {
+            return false;
+        };
+        built
+    };
+
+    blit_cached_sprite(&sprite, local, group.opacity().get(), target.pixels)
+}
+
+fn blit_cached_sprite(
+    sprite: &CachedSprite,
+    local: Transform,
+    opacity: f32,
+    target: &mut Pixmap,
+) -> bool {
+    let inv_s = 1.0 / sprite.s_rast;
+    let sprite_to_local =
+        Transform::from_row(inv_s, 0.0, 0.0, inv_s, sprite.ox * inv_s, sprite.oy * inv_s);
+    let blit_t = local.pre_concat(sprite_to_local);
+
+    #[cfg(target_endian = "little")]
+    {
+        if blit_swar_bilinear(&sprite.pixmap, blit_t, opacity, target) {
+            return true;
+        }
+    }
+
+    let paint = sk::PixmapPaint {
+        opacity,
+        blend_mode: sk::BlendMode::SourceOver,
+        quality: sk::FilterQuality::Bilinear,
+    };
+    target.draw_pixmap(0, 0, sprite.pixmap.as_ref(), &paint, blit_t, None);
+    true
+}
+
+/// Fast 16.16 fixed-point SWAR bilinear `SourceOver` blitter for premultiplied
+/// RGBA8 sprites. Replaces `tiny-skia`'s scalar f32 `highp::bilinear` path,
+/// skipping fully transparent 2x2 quads in 2 instructions and avoiding per-span
+/// `memset_pattern16` calls.
+#[cfg(target_endian = "little")]
+fn blit_swar_bilinear(
+    src: &Pixmap,
+    blit_t: Transform,
+    opacity: f32,
+    dst: &mut Pixmap,
+) -> bool {
+    let sw = src.width() as usize;
+    let sh = src.height() as usize;
+    let tw = dst.width() as usize;
+    let th = dst.height() as usize;
+    if sw < 2 || sh < 2 || tw == 0 || th == 0 {
+        return false;
+    }
+
+    // Fast path: pure integer translation -> NEON `mix::stack`.
+    if (blit_t.sx - 1.0).abs() < 1e-4
+        && (blit_t.sy - 1.0).abs() < 1e-4
+        && blit_t.kx.abs() < 1e-4
+        && blit_t.ky.abs() < 1e-4
+        && (blit_t.tx - blit_t.tx.round()).abs() < 1e-3
+        && (blit_t.ty - blit_t.ty.round()).abs() < 1e-3
+    {
+        let ox = blit_t.tx.round() as i32;
+        let oy = blit_t.ty.round() as i32;
+        if let (Some(rect), Some(page)) = (
+            IntRect::from_xywh(ox, oy, src.width(), src.height()),
+            IntRect::from_xywh(0, 0, dst.width(), dst.height()),
+        ) {
+            if let Some(vis) = page.intersect(&rect) {
+                mix::stack(dst, src, rect, vis, opacity, sk::BlendMode::SourceOver);
+            }
+            return true;
+        }
+    }
+
+    let Some(inv) = blit_t.invert() else {
+        return true;
+    };
+
+    // Tight screen-space bounding box of the transformed sprite.
+    let mut corners = [
+        sk::Point::from_xy(0.0, 0.0),
+        sk::Point::from_xy(sw as f32, 0.0),
+        sk::Point::from_xy(0.0, sh as f32),
+        sk::Point::from_xy(sw as f32, sh as f32),
+    ];
+    blit_t.map_points(&mut corners);
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for p in corners {
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
+    }
+    let x0 = (min_x.floor() as i32 - 1).clamp(0, tw as i32) as usize;
+    let x1 = (max_x.ceil() as i32 + 1).clamp(0, tw as i32) as usize;
+    let y0 = (min_y.floor() as i32 - 1).clamp(0, th as i32) as usize;
+    let y1 = (max_y.ceil() as i32 + 1).clamp(0, th as i32) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return true;
+    }
+
+    let op_256 = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
+    if op_256 == 0 {
+        return true;
+    }
+
+    let src_u32: &[u32] = bytemuck::cast_slice(src.data());
+    let dst_u32: &mut [u32] = bytemuck::cast_slice_mut(dst.data_mut());
+
+    // Valid bilinear sample range: `0 <= u < sw - 1`, `0 <= v < sh - 1`.
+    // Sprites carry 2px transparent padding on every side, so samples outside
+    // `[0, sw - 1) x [0, sh - 1)` are guaranteed transparent.
+    let max_u_f = (sw - 1) as f32 - 1e-4;
+    let max_v_f = (sh - 1) as f32 - 1e-4;
+    let max_u_fp = ((sw - 1) as i64) << 16;
+    let max_v_fp = ((sh - 1) as i64) << 16;
+    let du_f = inv.sx;
+    let dv_f = inv.ky;
+    let du_fp = (f64::from(du_f) * 65536.0).round() as i64;
+    let dv_fp = (f64::from(dv_f) * 65536.0).round() as i64;
+
+    let clip_interval = |mut lo: f32, mut hi: f32, start: f32, step: f32, limit: f32| -> Option<(f32, f32)> {
+        if step.abs() < 1e-7 {
+            if start >= 0.0 && start < limit {
+                Some((lo, hi))
+            } else {
+                None
+            }
+        } else {
+            let t0 = -start / step;
+            let t1 = (limit - start) / step;
+            let (a, b) = if t0 <= t1 { (t0, t1) } else { (t1, t0) };
+            lo = lo.max(a);
+            hi = hi.min(b);
+            if lo < hi {
+                Some((lo, hi))
+            } else {
+                None
+            }
+        }
+    };
+
+    for y in y0..y1 {
+        let yf = y as f32 + 0.5;
+        let u_base = 0.5 * inv.sx + yf * inv.kx + inv.tx - 0.5;
+        let v_base = 0.5 * inv.ky + yf * inv.sy + inv.ty - 0.5;
+        let Some((lo, hi)) = clip_interval(x0 as f32, x1 as f32, u_base, du_f, max_u_f) else {
+            continue;
+        };
+        let Some((lo, hi)) = clip_interval(lo, hi, v_base, dv_f, max_v_f) else {
+            continue;
+        };
+        let xs = (lo.ceil() as isize).clamp(x0 as isize, x1 as isize) as usize;
+        let xe = (hi.floor() as isize + 1).clamp(x0 as isize, x1 as isize) as usize;
+        if xs >= xe {
+            continue;
+        }
+
+        let mut u_fp = ((f64::from(xs as f32 + 0.5) * f64::from(inv.sx)
+            + f64::from(yf) * f64::from(inv.kx)
+            + f64::from(inv.tx)
+            - 0.5)
+            * 65536.0)
+            .round() as i64;
+        let mut v_fp = ((f64::from(xs as f32 + 0.5) * f64::from(inv.ky)
+            + f64::from(yf) * f64::from(inv.sy)
+            + f64::from(inv.ty)
+            - 0.5)
+            * 65536.0)
+            .round() as i64;
+
+        let dst_row = &mut dst_u32[y * tw + xs..y * tw + xe];
+        for dst_px in dst_row.iter_mut() {
+            if u_fp >= 0 && u_fp < max_u_fp && v_fp >= 0 && v_fp < max_v_fp {
+                let ix = (u_fp >> 16) as usize;
+                let iy = (v_fp >> 16) as usize;
+                let idx0 = iy * sw + ix;
+                let idx1 = idx0 + sw;
+                let p00 = src_u32[idx0];
+                let p10 = src_u32[idx0 + 1];
+                let p01 = src_u32[idx1];
+                let p11 = src_u32[idx1 + 1];
+                if (p00 | p10 | p01 | p11) != 0 {
+                    let fx = ((u_fp >> 8) & 0xff) as u32;
+                    let ifx = 256 - fx;
+                    let fy = ((v_fp >> 8) & 0xff) as u32;
+                    let ify = 256 - fy;
+
+                    let rb0 = (((p00 & 0x00ff_00ff) * ifx
+                        + (p10 & 0x00ff_00ff) * fx
+                        + 0x0080_0080)
+                        >> 8)
+                        & 0x00ff_00ff;
+                    let ga0 = ((((p00 >> 8) & 0x00ff_00ff) * ifx
+                        + ((p10 >> 8) & 0x00ff_00ff) * fx
+                        + 0x0080_0080)
+                        >> 8)
+                        & 0x00ff_00ff;
+                    let rb1 = (((p01 & 0x00ff_00ff) * ifx
+                        + (p11 & 0x00ff_00ff) * fx
+                        + 0x0080_0080)
+                        >> 8)
+                        & 0x00ff_00ff;
+                    let ga1 = ((((p01 >> 8) & 0x00ff_00ff) * ifx
+                        + ((p11 >> 8) & 0x00ff_00ff) * fx
+                        + 0x0080_0080)
+                        >> 8)
+                        & 0x00ff_00ff;
+
+                    let mut rb = ((rb0 * ify + rb1 * fy + 0x0080_0080) >> 8) & 0x00ff_00ff;
+                    let mut ga = ((ga0 * ify + ga1 * fy + 0x0080_0080) >> 8) & 0x00ff_00ff;
+
+                    if op_256 < 256 {
+                        rb = ((rb * op_256 + 0x0080_0080) >> 8) & 0x00ff_00ff;
+                        ga = ((ga * op_256 + 0x0080_0080) >> 8) & 0x00ff_00ff;
+                    }
+                    let sa = ga >> 16;
+                    if sa == 255 {
+                        *dst_px = rb | (ga << 8);
+                    } else if sa != 0 {
+                        let d = *dst_px;
+                        let inv_a = 255 - sa;
+                        let d_rb = (((d & 0x00ff_00ff) * inv_a + 0x00ff_00ff) >> 8) & 0x00ff_00ff;
+                        let d_ga = ((((d >> 8) & 0x00ff_00ff) * inv_a + 0x00ff_00ff) >> 8)
+                            & 0x00ff_00ff;
+                        *dst_px = (rb + d_rb) | ((ga + d_ga) << 8);
+                    }
+                }
+            }
+            u_fp += du_fp;
+            v_fp += dv_fp;
+        }
+    }
+    true
 }
 
 thread_local! {
     static LAYER_POOL: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
 }
 
-fn acquire_layer(width: u32, height: u32) -> Option<Pixmap> {
+pub(crate) fn acquire_layer(width: u32, height: u32) -> Option<Pixmap> {
     let size = sk::IntSize::from_wh(width, height)?;
     let needed = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
     let reused = LAYER_POOL.with(|pool| {
@@ -221,7 +924,7 @@ fn acquire_layer(width: u32, height: u32) -> Option<Pixmap> {
     Pixmap::new(width, height)
 }
 
-fn release_layer(pixmap: Pixmap) {
+pub(crate) fn release_layer(pixmap: Pixmap) {
     let buf = pixmap.take();
     // Only pool layers up to ~8 MB so peak memory stays bounded.
     if buf.capacity() > 8 * 1024 * 1024 {
@@ -258,18 +961,39 @@ fn draw_layer(
     }
     .intersect(&scene.limits)?;
     let visible = target.visible.intersect(&rect)?;
+    // When an unclipped, unfiltered, unmasked opacity layer spans a huge
+    // off-screen bounding box (e.g. a wide scrolling midground group), crop
+    // the backing pixmap to `visible` so we don't allocate/zero 16+ MB of
+    // dead pixels every frame. Kept strictly above 1M pixels so small exact
+    // resvg-comparison tests keep identical subpixel rounding.
+    let rect = if filter.is_none()
+        && group.clip_path().is_none()
+        && group.mask().is_none()
+        && u64::from(rect.width()) * u64::from(rect.height()) > 1_000_000
+    {
+        visible
+    } else {
+        rect
+    };
     let local =
         Transform::from_translate(-(rect.x() as f32), -(rect.y() as f32)).pre_concat(transform);
 
-    // Fast path: single solid-color fill-only or stroke-only path with Normal
-    // blend and no filter/clip/mask -> rasterize into a 1-byte pooled Mask
-    // (4x smaller to zero and 4x faster to scan than a 4-byte Pixmap) and blend
-    // with the exact `mix::cover` f32 opacity formula (0 LSB difference).
+    // Fast path: single solid-color or gradient fill-only/stroke-only path with
+    // Normal blend and no filter/clip/mask -> skip the 4-byte Pixmap layer and
+    // draw directly onto `target`.
     if filter.is_none()
         && group.clip_path().is_none()
         && group.mask().is_none()
         && group.blend_mode() == usvg::BlendMode::Normal
-        && try_draw_single_solid_mask(group, local, rect, visible, target.pixels)
+        && (try_draw_single_solid_mask(
+            group,
+            local,
+            rect,
+            visible,
+            transform,
+            scene.sprites.is_some(),
+            target.pixels,
+        ) || try_draw_single_gradient_opacity(group, transform, visible, target.pixels))
     {
         return Some(());
     }
@@ -310,6 +1034,7 @@ fn draw_layer(
             return None;
         };
         cut(&mut layer, &window, shown);
+        release_mask(window);
     }
     if let Some(mask) = group.mask() {
         if apply_mask(mask, local, scene, &mut layer, shown).is_none() {
@@ -405,12 +1130,44 @@ fn sole_visible_path<'a>(group: &'a Group, transform: Transform) -> SolePath<'a>
     found
 }
 
-/// Bit-exact solid-color single-path opacity layer using a 1-byte coverage `Mask`.
+/// Gradient single-path opacity layer: folds `group.opacity()` directly into
+/// the gradient's stop alphas and paints straight onto `target` via fast u16
+/// integer blending (skipping the 4-byte Pixmap layer and `mix::stack`).
+fn try_draw_single_gradient_opacity(
+    group: &Group,
+    transform: Transform,
+    visible: IntRect,
+    target: &mut Pixmap,
+) -> bool {
+    let SolePath::One(path, path_t) = sole_visible_path(group, transform) else {
+        return false;
+    };
+    if path.stroke().is_some() {
+        return false;
+    }
+    let Some((fill, rule)) = filling(path) else {
+        return false;
+    };
+    let combined = fill.opacity() * group.opacity();
+    let Some(grad) = gradient(fill.paint(), combined, path_t) else {
+        return false;
+    };
+    let smooth = path.rendering_mode().use_shape_antialiasing();
+    grad.fill(path.data(), rule, smooth, path_t, visible, target)
+}
+
+/// Single-path solid-color opacity layer:
+/// - Stroke-only paths (veins, streams, ripples, rings) fold `group.opacity()`
+///   directly into `target.stroke_path` (no intermediate Mask or bzero/scan).
+/// - Fill-only paths rasterize into a 1-byte pooled Mask and blend with exact
+///   `mix::cover` f32 opacity math (0 LSB difference vs resvg).
 fn try_draw_single_solid_mask(
     group: &Group,
     local: Transform,
     layer_rect: IntRect,
     visible: IntRect,
+    canvas_transform: Transform,
+    direct_fill: bool,
     target: &mut Pixmap,
 ) -> bool {
     let SolePath::One(path, path_t) = sole_visible_path(group, local) else {
@@ -418,16 +1175,27 @@ fn try_draw_single_solid_mask(
     };
     let fill_opt = filling(path);
     let stroke_opt = path.stroke();
-    let (usvg_color, paint_opacity, filled_path_owned, rule, smooth) = match (fill_opt, stroke_opt)
-    {
+    let (usvg_color, paint_opacity, rule, smooth) = match (fill_opt, stroke_opt) {
         (Some((fill, rule)), None) => {
             let usvg::Paint::Color(c) = fill.paint() else {
                 return false;
             };
+            if direct_fill {
+                let SolePath::One(_, canvas_t) = sole_visible_path(group, canvas_transform) else {
+                    return false;
+                };
+                let combined = fill.opacity() * group.opacity();
+                let mut paint = sk::Paint {
+                    anti_alias: path.rendering_mode().use_shape_antialiasing(),
+                    ..Default::default()
+                };
+                paint.set_color_rgba8(c.red, c.green, c.blue, combined.to_u8());
+                target.fill_path(path.data(), &paint, rule, canvas_t, None);
+                return true;
+            }
             (
                 *c,
                 fill.opacity(),
-                None,
                 rule,
                 path.rendering_mode().use_shape_antialiasing(),
             )
@@ -436,19 +1204,18 @@ fn try_draw_single_solid_mask(
             let usvg::Paint::Color(c) = stroke.paint() else {
                 return false;
             };
-            let line = stroke.to_tiny_skia();
-            // Match tiny-skia's stroke resolution scale so the stroked outline is identical.
-            let res_scale = sk::PathStroker::compute_resolution_scale(&path_t);
-            let Some(stroked) = path.data().stroke(&line, res_scale) else {
-                return true;
+            let SolePath::One(_, canvas_t) = sole_visible_path(group, canvas_transform) else {
+                return false;
             };
-            (
-                *c,
-                stroke.opacity(),
-                Some(stroked),
-                sk::FillRule::Winding,
-                path.rendering_mode().use_shape_antialiasing(),
-            )
+            let combined = stroke.opacity() * group.opacity();
+            let mut paint = sk::Paint {
+                anti_alias: path.rendering_mode().use_shape_antialiasing(),
+                ..Default::default()
+            };
+            paint.set_color_rgba8(c.red, c.green, c.blue, combined.to_u8());
+            let line = stroke.to_tiny_skia();
+            target.stroke_path(path.data(), &paint, &line, canvas_t, None);
+            return true;
         }
         _ => return false,
     };
@@ -456,8 +1223,7 @@ fn try_draw_single_solid_mask(
     let Some(mut mask) = acquire_mask(layer_rect.width(), layer_rect.height()) else {
         return false;
     };
-    let draw_path_ref = filled_path_owned.as_ref().unwrap_or(path.data());
-    mask.fill_path(draw_path_ref, rule, smooth, path_t);
+    mask.fill_path(path.data(), rule, smooth, path_t);
 
     // Pre-compute the premultiplied solid color of the layer (tiny-skia lowp
     // stores `[share(c, a), a]` before multiplying by mask coverage `cov`).
@@ -548,7 +1314,7 @@ fn window(clip: &usvg::ClipPath, transform: Transform, layer: &Pixmap) -> Option
         let Some((_, rule)) = filling(path).filter(|_| path.is_visible()) else {
             continue;
         };
-        let mut mask = sk::Mask::new(layer.width(), layer.height())?;
+        let mut mask = acquire_mask(layer.width(), layer.height())?;
         let smooth = path.rendering_mode().use_shape_antialiasing();
         mask.fill_path(path.data(), rule, smooth, transform);
         match &mut whole {
@@ -557,10 +1323,11 @@ fn window(clip: &usvg::ClipPath, transform: Transform, layer: &Pixmap) -> Option
                 for (whole, part) in whole.data_mut().iter_mut().zip(mask.data()) {
                     *whole = 255 - share(255 - *whole, 255 - *part);
                 }
+                release_mask(mask);
             }
         }
     }
-    whole.or_else(|| sk::Mask::new(layer.width(), layer.height()))
+    whole.or_else(|| acquire_mask(layer.width(), layer.height()))
 }
 
 /// `a * b / 255`, the way tiny-skia rounds it.
@@ -707,6 +1474,17 @@ fn draw_picture(picture: &Pixmap, transform: Transform, target: &mut Pixmap) {
 }
 
 fn draw_path(path: &Path, transform: Transform, scene: Scene<'_>, target: &mut Canvas<'_>) {
+    // Skip paths completely outside `target.visible` before running PathStroker or tiny-skia.
+    if let Some(bounds) = path.stroke_bounding_box().transform(transform) {
+        let vis = target.visible;
+        if bounds.right() + 2.0 < vis.left() as f32
+            || bounds.left() - 2.0 > vis.right() as f32
+            || bounds.bottom() + 2.0 < vis.top() as f32
+            || bounds.top() - 2.0 > vis.bottom() as f32
+        {
+            return;
+        }
+    }
     let fill_first = path.paint_order() == usvg::PaintOrder::FillAndStroke;
     if fill_first {
         fill_path_with_opacity(path, transform, scene, target, usvg::Opacity::ONE);

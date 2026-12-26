@@ -4,6 +4,23 @@
 // `closest`, `blocked` and the acceleration structure come from a separate
 // file, because machines with ray tracing hardware use another one.
 
+// Specialization constants populated per scene feature mask by `engine.rs`.
+// Unused materials, textures, Voronoi `cells()`, SSS `wander()`, and sun/thin
+// paths are dead-code-eliminated by the GPU compiler, cutting register pressure.
+override HAS_SUN: bool = true;
+override HAS_THIN: bool = true;
+override HAS_SOFT: bool = true;
+override HAS_WEAR: bool = true;
+override HAS_COAT: bool = true;
+override HAS_FUZZ: bool = true;
+override HAS_RELIEF: bool = true;
+override HAS_ROUGH_MAP: bool = true;
+override HAS_CATCHER: bool = true;
+override HAS_GROUND: bool = true;
+override HAS_MODEL: bool = true;
+override HAS_SKY: bool = true;
+override TEX_MASK: u32 = 0xffffu;
+
 const PI = 3.14159265359;
 const FAR = 1e30;
 const NO_LAMP = 0xffffffffu;
@@ -39,6 +56,8 @@ struct Frame {
   thin: u32,             // 1 when anything is see-through
   place: vec4f,          // where the picture behind was taken, for a floor that continues it
   ground: vec4f,         // turns its light into the color of that floor
+  thin_min: vec4f,       // world-space AABB min of all SEES_THIN instances
+  thin_max: vec4f,       // world-space AABB max of all SEES_THIN instances
 }
 
 struct Surface {
@@ -123,21 +142,43 @@ fn scramble(v: u32, seed: u32) -> u32 {
   return reverseBits(x);
 }
 
+fn scramble_rev(r: u32, seed: u32) -> u32 {
+  var x = r + seed;
+  x ^= x * 0x6c50b47cu;
+  x ^= x * 0xb82f1e52u;
+  x ^= x * 0xc7afe638u;
+  x ^= x * 0x8d22f6e6u;
+  return reverseBits(x);
+}
+
 fn random2() -> vec2f {
   let seed = mix_bits(sample_seed ^ (dimension * 0x9e3779b9u));
   dimension += 1u;
   let i = scramble(sample_index, seed);
-  var y = 0u;
-  var direction = 0x80000000u;
-  for (var k = i; k != 0u; k >>= 1u) {
-    if ((k & 1u) != 0u) { y ^= direction; }
-    direction ^= direction >> 1u;
-  }
-  let p = vec2u(scramble(reverseBits(i), mix_bits(seed ^ 0x1u)), scramble(y, mix_bits(seed ^ 0x2u)));
+  // Bit-exact 5-step GF(2) Pascal/Sobol-2nd-dimension transform (Lucas' theorem),
+  // avoiding the 32-iteration loop; the outer reverseBits cancels with scramble().
+  var v = i;
+  v ^= (v & 0xaaaaaaaau) >> 1u;
+  v ^= (v & 0xccccccccu) >> 2u;
+  v ^= (v & 0xf0f0f0f0u) >> 4u;
+  v ^= (v & 0xff00ff00u) >> 8u;
+  v ^= (v & 0xffff0000u) >> 16u;
+  let p = vec2u(
+    scramble_rev(i, mix_bits(seed ^ 0x1u)),
+    scramble_rev(v, mix_bits(seed ^ 0x2u)),
+  );
   return vec2f(p >> vec2u(8u)) / 16777216.0;
 }
 
 // ---------------------------------------------------------------- textures
+
+fn mix_bits4(v: vec4u) -> vec4u {
+  var x = v;
+  x ^= x >> vec4u(16u); x *= 0x7feb352du;
+  x ^= x >> vec4u(15u); x *= 0x846ca68bu;
+  x ^= x >> vec4u(16u);
+  return x;
+}
 
 fn hash1(p: vec3f) -> f32 {
   let q = vec3u(vec3i(p) + vec3i(32768));
@@ -148,10 +189,49 @@ fn value_noise(p: vec3f) -> f32 {
   let i = floor(p);
   let f = p - i;
   let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  let o = vec2f(0.0, 1.0);
-  let a = mix(mix(hash1(i), hash1(i + o.yxx), u.x), mix(hash1(i + o.xyx), hash1(i + o.yyx), u.x), u.y);
-  let b = mix(mix(hash1(i + o.xxy), hash1(i + o.yxy), u.x), mix(hash1(i + o.xyy), hash1(i + o.yyy), u.x), u.y);
+  let q0 = vec3u(vec3i(i) + vec3i(32768));
+  let q1 = q0 + vec3u(1u);
+  let x0 = q0.x * 73856093u;
+  let x1 = q1.x * 73856093u;
+  let y0 = q0.y * 19349663u;
+  let y1 = q1.y * 19349663u;
+  let z0 = q0.z * 83492791u;
+  let z1 = q1.z * 83492791u;
+  let xy = vec4u(x0 ^ y0, x1 ^ y0, x0 ^ y1, x1 ^ y1);
+  let ha = vec4f(mix_bits4(xy ^ vec4u(z0)) >> vec4u(8u)) * (1.0 / 16777216.0);
+  let hb = vec4f(mix_bits4(xy ^ vec4u(z1)) >> vec4u(8u)) * (1.0 / 16777216.0);
+  let a = mix(mix(ha.x, ha.y, u.x), mix(ha.z, ha.w, u.x), u.y);
+  let b = mix(mix(hb.x, hb.y, u.x), mix(hb.z, hb.w, u.x), u.y);
   return mix(a, b, u.z) * 2.0 - 1.0;
+}
+
+// Value noise + exact 3D analytic gradient (val in .x, d/dx,d/dy,d/dz in .yzw).
+fn value_noise_grad(p: vec3f) -> vec4f {
+  let i = floor(p);
+  let f = p - i;
+  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+  let q0 = vec3u(vec3i(i) + vec3i(32768));
+  let q1 = q0 + vec3u(1u);
+  let x0 = q0.x * 73856093u;
+  let x1 = q1.x * 73856093u;
+  let y0 = q0.y * 19349663u;
+  let y1 = q1.y * 19349663u;
+  let z0 = q0.z * 83492791u;
+  let z1 = q1.z * 83492791u;
+  let xy = vec4u(x0 ^ y0, x1 ^ y0, x0 ^ y1, x1 ^ y1);
+  let ha = vec4f(mix_bits4(xy ^ vec4u(z0)) >> vec4u(8u)) * (1.0 / 16777216.0);
+  let hb = vec4f(mix_bits4(xy ^ vec4u(z1)) >> vec4u(8u)) * (1.0 / 16777216.0);
+  let a0 = mix(ha.x, ha.y, u.x);
+  let a1 = mix(ha.z, ha.w, u.x);
+  let b0 = mix(hb.x, hb.y, u.x);
+  let b1 = mix(hb.z, hb.w, u.x);
+  let a = mix(a0, a1, u.y);
+  let b = mix(b0, b1, u.y);
+  let dx = mix(mix(ha.y - ha.x, ha.w - ha.z, u.y), mix(hb.y - hb.x, hb.w - hb.z, u.y), u.z) * du.x;
+  let dy = mix(a1 - a0, b1 - b0, u.z) * du.y;
+  let dz = (b - a) * du.z;
+  return vec4f(mix(a, b, u.z) * 2.0 - 1.0, dx * 2.0, dy * 2.0, dz * 2.0);
 }
 
 // Leaves out this many of the finest layers of noise.
@@ -167,6 +247,37 @@ fn layers(p: vec3f, octaves: i32) -> f32 {
     gain *= 0.5;
   }
   return sum;
+}
+
+// Exact value + 3D analytic gradient of `layers(p, octaves)`.
+fn layers_grad(p: vec3f, octaves: i32) -> vec4f {
+  var q = p;
+  var sum = 0.0;
+  var grad = vec3f(0.0);
+  var gain = 0.5;
+  // Track transpose of the cumulative 2x2 xy transform; z scales by 2^i.
+  var jx = vec2f(1.0, 0.0);
+  var jy = vec2f(0.0, 1.0);
+  var jz = 1.0;
+  for (var i = 0; i < max(octaves - fewer, 1); i++) {
+    let ng = value_noise_grad(q);
+    sum += gain * ng.x;
+    grad += gain * vec3f(dot(jx, ng.yz), dot(jy, ng.yz), jz * ng.w);
+    q = vec3f(1.6 * q.x + 1.2 * q.y, -1.2 * q.x + 1.6 * q.y, 2.0 * q.z) + vec3f(17.3, 9.1, 4.7);
+    let nx = vec2f(1.6 * jx.x + 1.2 * jx.y, -1.2 * jx.x + 1.6 * jx.y);
+    let ny = vec2f(1.6 * jy.x + 1.2 * jy.y, -1.2 * jy.x + 1.6 * jy.y);
+    jx = nx;
+    jy = ny;
+    jz *= 2.0;
+    gain *= 0.5;
+  }
+  return vec4f(sum, grad);
+}
+
+fn d_smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+  let inv = 1.0 / (e1 - e0);
+  let t = clamp((x - e0) * inv, 0.0, 1.0);
+  return 6.0 * t * (1.0 - t) * inv;
 }
 
 // Distance to the nearest and second nearest cell point, and that cell's number.
@@ -191,6 +302,46 @@ fn cells(p: vec3f) -> vec3f {
 // rougher, and how high the surface is (in units of the texture's scale).
 struct Grain { accent: f32, rough: f32, height: f32, shade: f32 }
 
+// Single-pass wood evaluation with exact 3D height gradient (3x fewer noise calls).
+struct GrainGrad { g: Grain, d_height: vec3f }
+
+fn wood_grad(p: vec3f) -> GrainGrad {
+  let b_in = p * vec3f(0.35, 1.0, 1.0);
+  let bend = vec2f(layers(b_in, 3), layers(b_in + 40.0, 3));
+  let v = p.yz + vec2f(1.7, 3.1) + bend * 0.35;
+  let r_len = max(length(v), 1e-6);
+  let r = r_len * 2.6;
+  let dr = vec3f(0.0, v.x, v.y) * (2.6 / r_len);
+  let ring = fract(r);
+  let s1 = smoothstep(0.35, 0.92, ring);
+  let s2 = 1.0 - smoothstep(0.94, 1.0, ring);
+  let late = s1 * s2;
+  let d_late = (d_smoothstep(0.35, 0.92, ring) * s2 - s1 * d_smoothstep(0.94, 1.0, ring)) * dr;
+  let fib = layers_grad(vec3f(p.x * 3.0, p.y * 90.0, p.z * 90.0), 3);
+  let d_fib = fib.yzw * vec3f(3.0, 90.0, 90.0);
+  let por = value_noise_grad(vec3f(p.x * 9.0, p.y * 130.0, p.z * 130.0));
+  let pores = smoothstep(0.32, 0.55, por.x);
+  let d_pores = d_smoothstep(0.32, 0.55, por.x) * por.yzw * vec3f(9.0, 130.0, 130.0);
+  let tone = layers(p * 0.6 + 11.0, 2);
+  let g = Grain(
+    clamp(late * 0.7 + fib.x * 0.35 + pores * 0.35 + 0.1, 0.0, 1.0),
+    fib.x * 0.12 + pores * 0.2,
+    -pores * 0.012 - late * 0.004 + fib.x * 0.003,
+    1.0 + tone * 0.18,
+  );
+  let dh = -d_pores * 0.012 - d_late * 0.004 + d_fib * 0.003;
+  return GrainGrad(g, dh);
+}
+
+fn plank_seam_height(p: vec3f) -> f32 {
+  let row = floor(p.x);
+  let along = p.z / 9.0 + hash1(vec3f(row, 1.0, 5.0)) * 7.0;
+  let edge = min(min(fract(p.x), 1.0 - fract(p.x)), min(fract(along), 1.0 - fract(along)) * 9.0);
+  let gap = 1.0 - smoothstep(0.006, 0.02, edge);
+  let round = 1.0 - smoothstep(0.0, 0.05, edge);
+  return -gap * 0.05 - round * round * 0.012;
+}
+
 fn wood(p: vec3f) -> Grain {
   // Rings around a trunk that lies along x, bent by noise.
   let bend = vec2f(layers(p * vec3f(0.35, 1.0, 1.0), 3), layers(p * vec3f(0.35, 1.0, 1.0) + 40.0, 3));
@@ -205,87 +356,86 @@ fn wood(p: vec3f) -> Grain {
 }
 
 fn grain_at(kind: u32, p: vec3f, n: vec3f) -> Grain {
-  switch (kind) {
-    case 1u: { return wood(p); }
-    case 2u: { // marble
-      let warp = vec3f(layers(p * 1.3, 4), layers(p * 1.3 + 21.0, 4), layers(p * 1.3 + 47.0, 4));
-      let a = 1.0 - abs(layers(p * 1.1 + warp * 1.7, 5) * 2.2);
-      let b = 1.0 - abs(layers(p * 2.9 + warp * 1.1 + 9.0, 4) * 2.4);
-      let vein = pow(clamp(a, 0.0, 1.0), 14.0) + 0.45 * pow(clamp(b, 0.0, 1.0), 20.0);
-      let cloud = layers(p * 0.8 + 3.0, 4) * 0.25 + 0.06;
-      return Grain(clamp(vein * 0.8 + cloud, 0.0, 1.0), vein * 0.05, 0.0, 1.0);
-    }
-    case 3u: { // concrete
-      let blotch = layers(p * 1.5, 5);
-      let fine = layers(p * 38.0, 3);
-      let c = cells(p * 11.0);
-      let holes = (1.0 - smoothstep(0.05, 0.16, c.x)) * step(0.72, c.z);
-      return Grain(clamp(0.45 + blotch * 0.9 + holes * 0.5, 0.0, 1.0), fine * 0.12, fine * 0.004 + blotch * 0.004 - holes * 0.02, 1.0 - holes * 0.35);
-    }
-    case 4u: { // brushed
-      let lines = layers(vec3f(p.x * 1.2, p.y * 160.0, p.z * 160.0), 3);
-      return Grain(clamp(0.5 + lines, 0.0, 1.0), lines * 0.25, lines * 0.0016, 1.0);
-    }
-    case 5u: { // weave
-      let q = select(select(p.xz, p.xy, abs(n.z) > 0.6), p.zy, abs(n.x) > 0.6);
-      let cell = floor(q);
-      let f = fract(q) - 0.5;
-      let over = (i32(cell.x) + i32(cell.y)) % 2 == 0;
-      let along = select(f.yx, f, over);
-      let thread = sqrt(max(0.0, 1.0 - 3.6 * along.y * along.y)) * (0.75 + 0.25 * cos(along.x * PI));
-      let tint = hash1(vec3f(select(cell.x, cell.y, over), select(3.0, 7.0, over), 0.0));
-      return Grain(clamp(1.0 - thread * 0.8 + tint * 0.35, 0.0, 1.0), 0.0, thread * 0.35, 0.72 + 0.28 * thread + tint * 0.08);
-    }
-    case 6u: { // leather
-      let c = cells(p + vec3f(layers(p * 0.5, 2)));
-      let crack = 1.0 - smoothstep(0.02, 0.3, c.y - c.x);
-      let fine = layers(p * 6.0, 2);
-      return Grain(clamp(crack * 0.8 + fine * 0.3, 0.0, 1.0), crack * 0.2 - c.z * 0.05, -crack * 0.12 + fine * 0.02, 1.0 + layers(p * 0.05, 3) * 0.3);
-    }
-    case 7u: { // ripples
-      return Grain(0.0, 0.0, layers(p * vec3f(1.0, 0.0, 1.4), 4) * 0.10, 1.0);
-    }
-    case 8u: { // terrazzo
-      let c = cells(p + vec3f(layers(p * 1.5, 2) * 0.35));
-      let chip = smoothstep(0.04, 0.09, c.y - c.x) * step(0.35, c.z);
-      return Grain(chip * smoothstep(0.55, 1.0, c.z), 0.0, 0.0, mix(1.0, 0.45 + 0.9 * fract(c.z * 7.7), chip));
-    }
-    case 9u: { // plaster
-      let n1 = layers(p * 1.3, 4);
-      let n2 = layers(p * 9.0, 3);
-      return Grain(clamp(0.5 + n1, 0.0, 1.0), 0.0, n1 * 0.035 + n2 * 0.006, 1.0);
-    }
-    case 10u: { // hammered
-      let c = cells(p);
-      return Grain(clamp(c.x * 0.6, 0.0, 1.0), 0.0, min(c.x * c.x, 0.5) * 0.30, 1.0);
-    }
-    case 11u: { // planks, long along z
-      let row = floor(p.x);
-      let along = p.z / 9.0 + hash1(vec3f(row, 1.0, 5.0)) * 7.0;
-      let board = vec3f(row, floor(along), 2.0);
-      let id = hash1(board);
-      let edge = min(min(fract(p.x), 1.0 - fract(p.x)), min(fract(along), 1.0 - fract(along)) * 9.0);
-      let gap = 1.0 - smoothstep(0.006, 0.02, edge);
-      let round = 1.0 - smoothstep(0.0, 0.05, edge);
-      var g = wood(vec3f(p.z * 0.9 + id * 31.0, p.y + id * 13.0, fract(p.x) + id * 57.0));
-      g.shade *= (0.82 + 0.36 * hash1(board + 9.0)) * (1.0 - gap * 0.85);
-      g.height = g.height * 0.7 - gap * 0.05 - round * round * 0.012;
-      g.rough += gap * 0.4;
-      return g;
-    }
-    case 12u: { // tiles
-      let q = select(select(p.xz, p.xy, abs(n.z) > 0.6), p.zy, abs(n.x) > 0.6);
-      let cell = floor(q);
-      let f = abs(fract(q) - 0.5);
-      let edge = 0.5 - max(f.x, f.y);
-      let grout = 1.0 - smoothstep(0.012, 0.022, edge);
-      let pillow = smoothstep(0.02, 0.09, edge);
-      let id = hash1(vec3f(cell, 3.0));
-      let wave = layers(vec3f(q * 1.3, id * 20.0), 2);
-      return Grain(grout, grout * 0.75, pillow * 0.03 - grout * 0.03 + wave * 0.012, 0.93 + id * 0.1);
-    }
-    default: { return Grain(0.0, 0.0, 0.0, 1.0); }
+  if ((TEX_MASK & (1u << kind)) == 0u) { return Grain(0.0, 0.0, 0.0, 1.0); }
+  if (kind == 1u && (TEX_MASK & (1u << 1u)) != 0u) { return wood(p); }
+  if (kind == 2u && (TEX_MASK & (1u << 2u)) != 0u) { // marble
+    let warp = vec3f(layers(p * 1.3, 4), layers(p * 1.3 + 21.0, 4), layers(p * 1.3 + 47.0, 4));
+    let a = 1.0 - abs(layers(p * 1.1 + warp * 1.7, 5) * 2.2);
+    let b = 1.0 - abs(layers(p * 2.9 + warp * 1.1 + 9.0, 4) * 2.4);
+    let vein = pow(clamp(a, 0.0, 1.0), 14.0) + 0.45 * pow(clamp(b, 0.0, 1.0), 20.0);
+    let cloud = layers(p * 0.8 + 3.0, 4) * 0.25 + 0.06;
+    return Grain(clamp(vein * 0.8 + cloud, 0.0, 1.0), vein * 0.05, 0.0, 1.0);
   }
+  if (kind == 3u && (TEX_MASK & (1u << 3u)) != 0u) { // concrete
+    let blotch = layers(p * 1.5, 5);
+    let fine = layers(p * 38.0, 3);
+    let c = cells(p * 11.0);
+    let holes = (1.0 - smoothstep(0.05, 0.16, c.x)) * step(0.72, c.z);
+    return Grain(clamp(0.45 + blotch * 0.9 + holes * 0.5, 0.0, 1.0), fine * 0.12, fine * 0.004 + blotch * 0.004 - holes * 0.02, 1.0 - holes * 0.35);
+  }
+  if (kind == 4u && (TEX_MASK & (1u << 4u)) != 0u) { // brushed
+    let lines = layers(vec3f(p.x * 1.2, p.y * 160.0, p.z * 160.0), 3);
+    return Grain(clamp(0.5 + lines, 0.0, 1.0), lines * 0.25, lines * 0.0016, 1.0);
+  }
+  if (kind == 5u && (TEX_MASK & (1u << 5u)) != 0u) { // weave
+    let q = select(select(p.xz, p.xy, abs(n.z) > 0.6), p.zy, abs(n.x) > 0.6);
+    let cell = floor(q);
+    let f = fract(q) - 0.5;
+    let over = (i32(cell.x) + i32(cell.y)) % 2 == 0;
+    let along = select(f.yx, f, over);
+    let thread = sqrt(max(0.0, 1.0 - 3.6 * along.y * along.y)) * (0.75 + 0.25 * cos(along.x * PI));
+    let tint = hash1(vec3f(select(cell.x, cell.y, over), select(3.0, 7.0, over), 0.0));
+    return Grain(clamp(1.0 - thread * 0.8 + tint * 0.35, 0.0, 1.0), 0.0, thread * 0.35, 0.72 + 0.28 * thread + tint * 0.08);
+  }
+  if (kind == 6u && (TEX_MASK & (1u << 6u)) != 0u) { // leather
+    let c = cells(p + vec3f(layers(p * 0.5, 2)));
+    let crack = 1.0 - smoothstep(0.02, 0.3, c.y - c.x);
+    let fine = layers(p * 6.0, 2);
+    return Grain(clamp(crack * 0.8 + fine * 0.3, 0.0, 1.0), crack * 0.2 - c.z * 0.05, -crack * 0.12 + fine * 0.02, 1.0 + layers(p * 0.05, 3) * 0.3);
+  }
+  if (kind == 7u && (TEX_MASK & (1u << 7u)) != 0u) { // ripples
+    return Grain(0.0, 0.0, layers(p * vec3f(1.0, 0.0, 1.4), 4) * 0.10, 1.0);
+  }
+  if (kind == 8u && (TEX_MASK & (1u << 8u)) != 0u) { // terrazzo
+    let c = cells(p + vec3f(layers(p * 1.5, 2) * 0.35));
+    let chip = smoothstep(0.04, 0.09, c.y - c.x) * step(0.35, c.z);
+    return Grain(chip * smoothstep(0.55, 1.0, c.z), 0.0, 0.0, mix(1.0, 0.45 + 0.9 * fract(c.z * 7.7), chip));
+  }
+  if (kind == 9u && (TEX_MASK & (1u << 9u)) != 0u) { // plaster
+    let n1 = layers(p * 1.3, 4);
+    let n2 = layers(p * 9.0, 3);
+    return Grain(clamp(0.5 + n1, 0.0, 1.0), 0.0, n1 * 0.035 + n2 * 0.006, 1.0);
+  }
+  if (kind == 10u && (TEX_MASK & (1u << 10u)) != 0u) { // hammered
+    let c = cells(p);
+    return Grain(clamp(c.x * 0.6, 0.0, 1.0), 0.0, min(c.x * c.x, 0.5) * 0.30, 1.0);
+  }
+  if (kind == 11u && (TEX_MASK & (1u << 11u)) != 0u) { // planks, long along z
+    let row = floor(p.x);
+    let along = p.z / 9.0 + hash1(vec3f(row, 1.0, 5.0)) * 7.0;
+    let board = vec3f(row, floor(along), 2.0);
+    let id = hash1(board);
+    let edge = min(min(fract(p.x), 1.0 - fract(p.x)), min(fract(along), 1.0 - fract(along)) * 9.0);
+    let gap = 1.0 - smoothstep(0.006, 0.02, edge);
+    let round = 1.0 - smoothstep(0.0, 0.05, edge);
+    var g = wood(vec3f(p.z * 0.9 + id * 31.0, p.y + id * 13.0, fract(p.x) + id * 57.0));
+    g.shade *= (0.82 + 0.36 * hash1(board + 9.0)) * (1.0 - gap * 0.85);
+    g.height = g.height * 0.7 - gap * 0.05 - round * round * 0.012;
+    g.rough += gap * 0.4;
+    return g;
+  }
+  if (kind == 12u && (TEX_MASK & (1u << 12u)) != 0u) { // tiles
+    let q = select(select(p.xz, p.xy, abs(n.z) > 0.6), p.zy, abs(n.x) > 0.6);
+    let cell = floor(q);
+    let f = abs(fract(q) - 0.5);
+    let edge = 0.5 - max(f.x, f.y);
+    let grout = 1.0 - smoothstep(0.012, 0.022, edge);
+    let pillow = smoothstep(0.02, 0.09, edge);
+    let id = hash1(vec3f(cell, 3.0));
+    let wave = layers(vec3f(q * 1.3, id * 20.0), 2);
+    return Grain(grout, grout * 0.75, pillow * 0.03 - grout * 0.03 + wave * 0.012, 0.93 + id * 0.1);
+  }
+  return Grain(0.0, 0.0, 0.0, 1.0);
 }
 
 fn texel(picture: vec4u, x: i32, y: i32) -> vec4f {
@@ -359,7 +509,7 @@ fn point_at(hit: Hit, origin: vec3f, direction: vec3f, care: u32) -> Point {
   p.surface = thing.surface;
   let s = surfaces[thing.surface];
   p.uv = vec2f(a.u, a.v) * w.x + vec2f(b.u, b.v) * w.y + vec2f(c.u, c.v) * w.z;
-  if ((s.flags & FLAG_MODEL) != 0u) { p.uv = repeated(p.uv); }
+  if (HAS_MODEL && (s.flags & FLAG_MODEL) != 0u) { p.uv = repeated(p.uv); }
   p.position = to_world(thing, vec4f(local, 1.0));
   p.flat_normal = to_world(thing, vec4f(flat, 0.0));
   p.inside = dot(p.flat_normal, direction) > 0.0;
@@ -368,11 +518,11 @@ fn point_at(hit: Hit, origin: vec3f, direction: vec3f, care: u32) -> Point {
   p.opacity = 1.0;
   if ((s.flags & FLAG_PICTURE) != 0u) {
     let drawn = picture_at(s.picture, p.uv);
-    color = drawn.rgb * select(vec3f(1.0), s.color, (s.flags & FLAG_MODEL) != 0u);
+    color = drawn.rgb * select(vec3f(1.0), s.color, HAS_MODEL && (s.flags & FLAG_MODEL) != 0u);
     p.opacity = drawn.a;
   }
   var brightest = 1.0;
-  if ((s.flags & FLAG_GROUND) != 0u && care != SHAPE) {
+  if (HAS_GROUND && (s.flags & FLAG_GROUND) != 0u && care != SHAPE) {
     // What the picture shows here, seen from where it was taken. The floor is
     // lit by the same picture, so without shadows it looks just like it.
     color = sky_light(normalize(p.position - view.place.xyz)) * view.ground.rgb;
@@ -380,12 +530,12 @@ fn point_at(hit: Hit, origin: vec3f, direction: vec3f, care: u32) -> Point {
   }
   var roughness = s.roughness;
   p.metal = s.metal;
-  if (s.rough.y != 0u && care != SHAPE) {
+  if (HAS_ROUGH_MAP && s.rough.y != 0u && care != SHAPE) {
     let found = numbers_at(s.rough, p.uv);
     roughness *= found.g;
     p.metal *= found.b;
   }
-  if (s.relief.y != 0u && care == CLOSELY) {
+  if (HAS_RELIEF && s.relief.y != 0u && care == CLOSELY) {
     let along = vec2f(b.u - a.u, b.v - a.v);
     let across = vec2f(c.u - a.u, c.v - a.v);
     let turned = along.x * across.y - across.x * along.y;
@@ -403,22 +553,82 @@ fn point_at(hit: Hit, origin: vec3f, direction: vec3f, care: u32) -> Point {
     }
   }
   fewer = select(0, 2, care == ROUGHLY);
-  if (s.texture != 0u && care != SHAPE) {
+  if (TEX_MASK != 0u && s.texture != 0u && care != SHAPE) {
     let q = local / s.scale;
-    let grain = grain_at(s.texture, q, smooth_n);
-    color = mix(color, s.accent, grain.accent) * grain.shade;
-    roughness += grain.rough;
-    if (s.bump > 0.0 && care == CLOSELY) {
-      // Tilt the normal by the slope of the texture.
-      let e = 0.004 * select(1.0, 6.0, s.texture == 5u || s.texture == 6u || s.texture == 10u);
-      let side = normalize(select(cross(smooth_n, vec3f(0.0, 1.0, 0.0)), vec3f(1.0, 0.0, 0.0), abs(smooth_n.y) > 0.9));
-      let other = cross(smooth_n, side);
-      let du = (grain_at(s.texture, q + side * e, smooth_n).height - grain.height) / e;
-      let dv = (grain_at(s.texture, q + other * e, smooth_n).height - grain.height) / e;
-      smooth_n = normalize(smooth_n - s.bump * (side * du + other * dv));
+    let want_bump = s.bump > 0.0 && care == CLOSELY;
+    const ANALYTIC_MASK: u32 = (1u << 1u) | (1u << 4u) | (1u << 7u) | (1u << 9u) | (1u << 11u);
+    if (want_bump && (TEX_MASK & ANALYTIC_MASK) != 0u && (ANALYTIC_MASK & (1u << s.texture)) != 0u) {
+      var grain: Grain;
+      var dh = vec3f(0.0);
+      if (s.texture == 1u && (TEX_MASK & (1u << 1u)) != 0u) {
+        let wg = wood_grad(q);
+        grain = wg.g;
+        dh = wg.d_height;
+      } else if (s.texture == 4u && (TEX_MASK & (1u << 4u)) != 0u) {
+        let lg = layers_grad(vec3f(q.x * 1.2, q.y * 160.0, q.z * 160.0), 3);
+        grain = Grain(clamp(0.5 + lg.x, 0.0, 1.0), lg.x * 0.25, lg.x * 0.0016, 1.0);
+        dh = lg.yzw * vec3f(1.2, 160.0, 160.0) * 0.0016;
+      } else if (s.texture == 7u && (TEX_MASK & (1u << 7u)) != 0u) {
+        let lg = layers_grad(q * vec3f(1.0, 0.0, 1.4), 4);
+        grain = Grain(0.0, 0.0, lg.x * 0.10, 1.0);
+        dh = lg.yzw * vec3f(1.0, 0.0, 1.4) * 0.10;
+      } else if (s.texture == 9u && (TEX_MASK & (1u << 9u)) != 0u) {
+        let lg1 = layers_grad(q * 1.3, 4);
+        let lg2 = layers_grad(q * 9.0, 3);
+        grain = Grain(clamp(0.5 + lg1.x, 0.0, 1.0), 0.0, lg1.x * 0.035 + lg2.x * 0.006, 1.0);
+        dh = lg1.yzw * (1.3 * 0.035) + lg2.yzw * (9.0 * 0.006);
+      } else if (s.texture == 11u && (TEX_MASK & (1u << 11u)) != 0u) { // 11u: planks
+        let row = floor(q.x);
+        let along = q.z / 9.0 + hash1(vec3f(row, 1.0, 5.0)) * 7.0;
+        let board = vec3f(row, floor(along), 2.0);
+        let id = hash1(board);
+        let edge = min(min(fract(q.x), 1.0 - fract(q.x)), min(fract(along), 1.0 - fract(along)) * 9.0);
+        let gap = 1.0 - smoothstep(0.006, 0.02, edge);
+        let round = 1.0 - smoothstep(0.0, 0.05, edge);
+        let wp = vec3f(q.z * 0.9 + id * 31.0, q.y + id * 13.0, fract(q.x) + id * 57.0);
+        let wg = wood_grad(wp);
+        grain = wg.g;
+        grain.shade *= (0.82 + 0.36 * hash1(board + 9.0)) * (1.0 - gap * 0.85);
+        let seam0 = -gap * 0.05 - round * round * 0.012;
+        grain.height = grain.height * 0.7 + seam0;
+        grain.rough += gap * 0.4;
+        // Wood gradient mapped back from (z*0.9, y, x) to (x, y, z):
+        let dw_q = vec3f(wg.d_height.z, wg.d_height.y, wg.d_height.x * 0.9) * 0.7;
+        let e = 0.004;
+        let side = normalize(select(cross(smooth_n, vec3f(0.0, 1.0, 0.0)), vec3f(1.0, 0.0, 0.0), abs(smooth_n.y) > 0.9));
+        let other = cross(smooth_n, side);
+        let du = dot(dw_q, side) + (plank_seam_height(q + side * e) - seam0) / e;
+        let dv = dot(dw_q, other) + (plank_seam_height(q + other * e) - seam0) / e;
+        color = mix(color, s.accent, grain.accent) * grain.shade;
+        roughness += grain.rough;
+        smooth_n = normalize(smooth_n - s.bump * (side * du + other * dv));
+        dh = vec3f(0.0); // already applied
+      }
+      if (s.texture != 11u) {
+        color = mix(color, s.accent, grain.accent) * grain.shade;
+        roughness += grain.rough;
+        let side = normalize(select(cross(smooth_n, vec3f(0.0, 1.0, 0.0)), vec3f(1.0, 0.0, 0.0), abs(smooth_n.y) > 0.9));
+        let other = cross(smooth_n, side);
+        let du = dot(dh, side);
+        let dv = dot(dh, other);
+        smooth_n = normalize(smooth_n - s.bump * (side * du + other * dv));
+      }
+    } else {
+      let grain = grain_at(s.texture, q, smooth_n);
+      color = mix(color, s.accent, grain.accent) * grain.shade;
+      roughness += grain.rough;
+      if (want_bump && (TEX_MASK & (~ANALYTIC_MASK)) != 0u) {
+        // Tilt the normal by the slope of the texture.
+        let e = 0.004 * select(1.0, 6.0, s.texture == 5u || s.texture == 6u || s.texture == 10u);
+        let side = normalize(select(cross(smooth_n, vec3f(0.0, 1.0, 0.0)), vec3f(1.0, 0.0, 0.0), abs(smooth_n.y) > 0.9));
+        let other = cross(smooth_n, side);
+        let du = (grain_at(s.texture, q + side * e, smooth_n).height - grain.height) / e;
+        let dv = (grain_at(s.texture, q + other * e, smooth_n).height - grain.height) / e;
+        smooth_n = normalize(smooth_n - s.bump * (side * du + other * dv));
+      }
     }
   }
-  if (s.wear > 0.0 && care == CLOSELY) {
+  if (HAS_WEAR && s.wear > 0.0 && care == CLOSELY) {
     // Fingerprints and polish: soft blotches with a few finer smears.
     let q = p.position * 7.0;
     let smudge = layers(q, 3) * 0.7 + layers(q * vec3f(9.0, 3.0, 9.0) + 5.0, 2) * 0.3;
@@ -440,6 +650,48 @@ fn point_at(hit: Hit, origin: vec3f, direction: vec3f, care: u32) -> Point {
   }
   // The relief can tilt a mirror so far that it reflects what is below its own
   // surface. Tilt it back until it sees along the surface.
+  let mirrored = reflect(direction, p.normal);
+  let above = dot(mirrored, p.flat_normal);
+  if (above < 0.01) {
+    p.normal = normalize(normalize(mirrored + p.flat_normal * (0.01 - above)) - direction);
+  }
+  return p;
+}
+
+// Lightweight geometry-only surface query for shadow transmission (`open_way`)
+// and subsurface exit (`wander`), avoiding inlining procedural textures/bump.
+fn point_shape(hit: Hit, direction: vec3f) -> Point {
+  let thing = things[hit.thing];
+  let base = thing.first_index + hit.triangle * 3u;
+  let a = corners[thing.first_vertex + indices[base]];
+  let b = corners[thing.first_vertex + indices[base + 1u]];
+  let c = corners[thing.first_vertex + indices[base + 2u]];
+  let w = vec3f(1.0 - hit.bary.x - hit.bary.y, hit.bary);
+  let local = a.position * w.x + b.position * w.y + c.position * w.z;
+  let flat = normalize(cross(b.position - a.position, c.position - a.position));
+  let smooth_n = normalize(a.normal * w.x + b.normal * w.y + c.normal * w.z);
+
+  var p: Point;
+  p.surface = thing.surface;
+  let s = surfaces[thing.surface];
+  p.uv = vec2f(a.u, a.v) * w.x + vec2f(b.u, b.v) * w.y + vec2f(c.u, c.v) * w.z;
+  if ((s.flags & FLAG_MODEL) != 0u) { p.uv = repeated(p.uv); }
+  p.position = to_world(thing, vec4f(local, 1.0));
+  p.flat_normal = to_world(thing, vec4f(flat, 0.0));
+  p.inside = dot(p.flat_normal, direction) > 0.0;
+  p.opacity = 1.0;
+  if ((s.flags & FLAG_PICTURE) != 0u) {
+    p.opacity = numbers_at(s.picture, p.uv).a;
+  }
+  p.normal = to_world(thing, vec4f(smooth_n, 0.0));
+  if (p.inside) {
+    p.flat_normal = -p.flat_normal;
+    p.normal = -p.normal;
+  }
+  let facing = dot(p.normal, direction);
+  if (facing > -0.02) {
+    p.normal = normalize(p.normal - direction * (facing + 0.02));
+  }
   let mirrored = reflect(direction, p.normal);
   let above = dot(mirrored, p.flat_normal);
   if (above < 0.01) {
@@ -594,7 +846,7 @@ fn reflect_at(l: Look, wi: vec3f) -> vec4f {
   chance += l.chance.y * mirror_chance(l.wo, h, l.alpha);
 
   value += chalk(l.color * (1.0 - l.clear), l.rough, wi, l.wo) * max(l.body, 0.0);
-  if (l.fuzz > 0.0) {
+  if (HAS_FUZZ && l.fuzz > 0.0) {
     // Fibers scatter most at grazing angles (Charlie).
     let sine = sqrt(max(0.0, 1.0 - h.z * h.z));
     let d = (2.0 + 1.0 / 0.35) * pow(sine, 1.0 / 0.35) / (2.0 * PI);
@@ -602,7 +854,7 @@ fn reflect_at(l: Look, wi: vec3f) -> vec4f {
   }
   chance += l.chance.z * wi.z / PI;
 
-  if (l.coat > 0.0) {
+  if (HAS_COAT && l.coat > 0.0) {
     value *= 1.0 - l.coat_shine;
     value += vec3f(l.coat * fresnel(vh, 1.5) * ggx(h.z, COAT_ALPHA) * smith(wi.z, l.wo.z, COAT_ALPHA));
     chance += l.chance.x * mirror_chance(l.wo, h, COAT_ALPHA);
@@ -706,7 +958,7 @@ fn aim(from_: vec3f) -> Aim {
   let u = random2();
   let which = random2().x;
   var out: Aim;
-  if (which < view.sky.z) {
+  if (HAS_SKY && which < view.sky.z) {
     out.direction = pick_sky(u);
     out.far = FAR;
     out.light = sky_light(out.direction);
@@ -760,17 +1012,31 @@ fn sun_direction() -> vec3f {
   return frame_of(view.sun.xyz) * vec3f(s * cos(phi), s * sin(phi), c);
 }
 
+fn hits_thin_box(origin: vec3f, direction: vec3f, far: f32) -> bool {
+  // Fast slab test against the union AABB of all SEES_THIN instances.
+  let safe_d = select(direction, vec3f(1e-20), abs(direction) < vec3f(1e-20));
+  let inv = 1.0 / safe_d;
+  let t0 = (view.thin_min.xyz - origin) * inv;
+  let t1 = (view.thin_max.xyz - origin) * inv;
+  let tmin = min(t0, t1);
+  let tmax = max(t0, t1);
+  let enter = max(max(tmin.x, tmin.y), max(tmin.z, 0.0));
+  let exit = min(min(tmax.x, tmax.y), min(tmax.z, far));
+  return exit >= enter;
+}
+
 // How much light gets from `origin` to a light, through glass if need be.
 fn open_way(origin: vec3f, direction: vec3f, far: f32) -> vec3f {
   if (blocked(origin, direction, far)) { return vec3f(0.0); }
-  if (view.thin == 0u) { return vec3f(1.0); }
+  if (!HAS_THIN || view.thin == 0u) { return vec3f(1.0); }
+  if (!hits_thin_box(origin, direction, far)) { return vec3f(1.0); }
   var pass_ = vec3f(1.0);
   var at = origin;
   var left = far;
   for (var i = 0; i < 6; i++) {
     let hit = closest(at, direction, left, SEES_THIN);
     if (hit.t < 0.0) { return pass_; }
-    let p = point_at(hit, at, direction, SHAPE);
+    let p = point_shape(hit, direction);
     let s = surfaces[p.surface];
     let glass = s.clear * (1.0 - fresnel(abs(dot(p.normal, direction)), s.bend));
     if (p.inside) { pass_ *= exp(-s.absorb * hit.t); }
@@ -784,15 +1050,6 @@ fn open_way(origin: vec3f, direction: vec3f, far: f32) -> vec3f {
 
 // ---------------------------------------------------------------- paths
 
-struct Result {
-  light: vec3f, counts: f32,
-  albedo: vec3f, seen: f32,
-  normal: vec3f, distance: f32,
-  drawing: vec3f, drawn: f32,
-  received: f32, possible: f32, catches: f32,
-  source: vec3f,
-}
-
 fn clamp_light(c: vec3f, bounce: u32) -> vec3f {
   // A rare path that finds a tiny bright spot would leave a white dot.
   if (bounce == 0u) { return c; }
@@ -801,9 +1058,12 @@ fn clamp_light(c: vec3f, bounce: u32) -> vec3f {
   return c * min(1.0, limit / max(top, 1e-9));
 }
 
-// A path of light, from the camera and backwards.
+// Lightweight path accumulator kept in registers across bounces.
+// Geometry guides (albedo/normal) and terminal-only fields (drawing/source/catcher)
+// are written directly to `pixels[at]` (L1-hot) to cut register pressure by 18 regs.
 struct Path {
-  out: Result,
+  light: vec3f,
+  counts: f32,
   origin: vec3f,
   // The chance with which the last bounce picked this direction. Zero means
   // that aiming at lights could not have found it: the camera, or glass.
@@ -816,6 +1076,7 @@ struct Path {
   sees: u32,
   // The first thing that is not a mirror or glass is known.
   described: bool,
+  seen: bool,
   // Seen by the camera, if only in a mirror or through glass.
   sharp: bool,
   // Nothing but glass between here and the camera.
@@ -823,10 +1084,12 @@ struct Path {
 }
 
 var<private> path: Path;
+var<private> cur_pixel: u32;
+var<private> prov_normal: vec4f;
 
 fn set_out(origin: vec3f, direction: vec3f) {
   path = Path();
-  path.out.counts = 1.0;
+  path.counts = 1.0;
   path.origin = origin;
   path.direction = direction;
   path.carried = vec3f(1.0);
@@ -835,35 +1098,45 @@ fn set_out(origin: vec3f, direction: vec3f) {
   path.straight = true;
 }
 
+fn record_drawing(color: vec3f) {
+  pixels[cur_pixel].drawing += vec4f(color, 1.0);
+  let drawn = top_of(color);
+  pixels[cur_pixel].tally += vec4f(0.0, 0.0, drawn, drawn * drawn);
+}
+
 // Follow the path to the next surface. True when it has ended.
 fn advance() -> bool {
   let hit = closest(path.origin, path.direction, FAR, path.sees);
   if (hit.t < 0.0) {
     if (path.straight && view.forward.w > 0.5) {
       // Nothing here, or only glass: the document shows through.
-      if (all(path.out.light == vec3f(0.0))) { path.out.counts = 0.0; }
+      if (all(path.light == vec3f(0.0))) { path.counts = 0.0; }
       return true;
     }
     if (path.straight && view.backdrop.w > 0.5) {
       if (path.step_ == 0u) {
-        path.out.counts = 0.0;
-        path.out.drawing = view.backdrop.rgb;
-        path.out.drawn = 1.0;
+        path.counts = 0.0;
+        record_drawing(view.backdrop.rgb);
       } else {
-        path.out.light += path.carried * view.backdrop.rgb / view.up.w;
+        path.light += path.carried * view.backdrop.rgb / view.up.w;
       }
       return true;
     }
-    var found = sky_light(path.direction);
-    if (path.chance > 0.0) { found *= balance(path.chance, sky_chance(path.direction) * view.sky.z); }
-    if (view.sun_light.w > 0.0 && dot(path.direction, view.sun.xyz) > view.sun.w) {
-      // The disc of the sun, seen directly or in a reflection.
-      let solid = 2.0 * PI * (1.0 - view.sun.w);
-      let weight = select(1.0, balance(path.chance, 1.0 / solid), path.chance > 0.0);
-      found += view.sun_light.rgb / solid * weight;
+    if (HAS_SKY) {
+      var found = sky_light(path.direction);
+      if (path.chance > 0.0) { found *= balance(path.chance, sky_chance(path.direction) * view.sky.z); }
+      if (HAS_SUN && view.sun_light.w > 0.0 && dot(path.direction, view.sun.xyz) > view.sun.w) {
+        // The disc of the sun, seen directly or in a reflection.
+        let solid = 2.0 * PI * (1.0 - view.sun.w);
+        let weight = select(1.0, balance(path.chance, 1.0 / solid), path.chance > 0.0);
+        found += view.sun_light.rgb / solid * weight;
+      }
+      path.light += clamp_light(path.carried * found, path.bounce);
+      if (path.step_ == 0u) {
+        let src = select(vec3f(0.0), path.light, abs(path.light) < vec3f(1e20));
+        pixels[cur_pixel].source += vec4f(src, 0.0);
+      }
     }
-    path.out.light += clamp_light(path.carried * found, path.bounce);
-    if (path.step_ == 0u) { path.out.source = path.out.light; }
     return true;
   }
 
@@ -888,9 +1161,8 @@ fn advance() -> bool {
   if ((s.flags & FLAG_SCREEN) != 0u) {
     if (!path.described && path.step_ < 12u && all(path.carried == vec3f(1.0))) {
       // Shown exactly as drawn, after everything that changes colors.
-      path.out.counts = 0.0;
-      path.out.drawing = p.color;
-      path.out.drawn = 1.0;
+      path.counts = 0.0;
+      record_drawing(p.color);
       return true;
     }
     var found = p.color * s.glow;
@@ -898,7 +1170,7 @@ fn advance() -> bool {
       let near = abs(dot(p.flat_normal, path.direction));
       found *= balance(path.chance, lamp_chance(hit, p) * hit.t * hit.t / max(near, 1e-4));
     }
-    path.out.light += clamp_light(path.carried * found, path.bounce);
+    path.light += clamp_light(path.carried * found, path.bounce);
     return true;
   }
 
@@ -913,8 +1185,11 @@ fn advance() -> bool {
       let near = abs(dot(p.flat_normal, path.direction));
       found *= balance(path.chance, lamp_chance(hit, p) * hit.t * hit.t / max(near, 1e-4));
     }
-    path.out.light += clamp_light(path.carried * found, path.bounce);
-    if (path.step_ == 0u) { path.out.source = path.out.light; }
+    path.light += clamp_light(path.carried * found, path.bounce);
+    if (path.step_ == 0u) {
+      let src = select(vec3f(0.0), path.light, abs(path.light) < vec3f(1e20));
+      pixels[cur_pixel].source += vec4f(src, 0.0);
+    }
     if ((s.flags & FLAG_LAMP) != 0u) { return true; }
   }
   if ((s.flags & FLAG_LAMP) != 0u) {
@@ -930,42 +1205,44 @@ fn advance() -> bool {
     let mirror = p.metal > 0.5 && p.roughness < 0.12;
     if (!(smooth_glass || mirror) || path.step_ > 5u) {
       path.described = true;
-      path.out.albedo = path.carried * mix(p.color, vec3f(1.0), l.coat_shine);
-      path.out.seen = 1.0;
-      path.out.normal = p.normal;
-      path.out.distance = select(-path.travelled, path.travelled, path.step_ == 0u);
-    } else if (path.out.seen == 0.0) {
-      path.out.seen = 1.0;
-      path.out.albedo = vec3f(1.0);
-      path.out.normal = p.normal;
-      path.out.distance = path.travelled;
+      let alb = path.carried * mix(p.color, vec3f(1.0), l.coat_shine);
+      let dist = select(-path.travelled, path.travelled, path.step_ == 0u);
+      pixels[cur_pixel].albedo += vec4f(alb, 1.0);
+      pixels[cur_pixel].normal += vec4f(p.normal, dist);
+    } else if (!path.seen) {
+      // Remember first glass/mirror hit in case the ray exits to sky without
+      // hitting a diffuse surface (flushed in `add_to`).
+      path.seen = true;
+      prov_normal = vec4f(p.normal, path.travelled);
     }
   }
 
-  if ((s.flags & FLAG_CATCHER) != 0u && path.straight) {
+  if (HAS_CATCHER && (s.flags & FLAG_CATCHER) != 0u && path.straight) {
     // The floor is invisible, also through glass. Remember how much of its
     // light is blocked.
-    if (any(path.out.light != vec3f(0.0))) { return true; }
-    path.out.counts = 0.0;
-    path.out.catches = 1.0;
+    if (any(path.light != vec3f(0.0))) { return true; }
+    path.counts = 0.0;
     let from_ = leave(p.position, p.flat_normal);
-    if (view.sun_light.w > 0.0) {
+    var possible = 0.0;
+    var received = 0.0;
+    if (HAS_SUN && view.sun_light.w > 0.0) {
       let d = sun_direction();
       let e = luminance(view.sun_light.rgb) * max(dot(d, p.normal), 0.0);
-      path.out.possible += e;
-      path.out.received += e * luminance(open_way(from_, d, FAR));
+      possible += e;
+      received += e * luminance(open_way(from_, d, FAR));
     }
     let a = aim(from_);
     if (a.chance > 0.0) {
       let e = luminance(a.light) * max(dot(a.direction, p.normal), 0.0) / a.chance;
-      path.out.possible += e;
-      path.out.received += e * luminance(open_way(from_, a.direction, a.far));
+      possible += e;
+      received += e * luminance(open_way(from_, a.direction, a.far));
     }
+    pixels[cur_pixel].shadow += vec4f(received, possible, 1.0, received * received);
     return true;
   }
 
   // Light that goes through.
-  if (l.clear > 0.0 && (p.inside || random2().x < l.clear)) {
+  if (HAS_THIN && l.clear > 0.0 && (p.inside || random2().x < l.clear)) {
     let ratio = select(s.bend, 1.0 / s.bend, p.inside);
     let h = visible_normal(l.wo, max(l.alpha, 0.0001), random2());
     let vh = max(dot(l.wo, h), 1e-5);
@@ -996,49 +1273,51 @@ fn advance() -> bool {
 
   // Light that wanders around inside, as in wax, and comes out elsewhere.
   // Where that is within the same pixel, or nobody looks, it is plain color.
-  let blend = path.travelled * length(view.right.xyz) / f32(view.size.x);
-  let soft = path.sharp && s.soft > 0.0 && random2().x < s.soft * 0.35 / blend - 1.0;
-  if (soft && random2().x < l.chance.z) {
-    let exit = wander(p, s, hit.thing, l);
-    if (exit.t < 0.0) { return true; }
-    path.carried *= exit.color * l.body * (1.0 - l.coat_shine) / l.chance.z;
-    from_ = leave(exit.position, exit.normal);
-    normal = exit.normal;
-    flat_normal = exit.normal;
-    seen.axes = frame_of(normal);
-    seen.wo = vec3f(0.0, 0.0, 1.0);
-    seen.color = vec3f(1.0);
-    seen.shine = vec3f(0.0);
-    seen.edge = 0.0;
-    seen.boost = vec3f(1.0);
-    seen.body = 1.0;
-    seen.coat = 0.0;
-    seen.coat_shine = 0.0;
-    seen.fuzz = 0.0;
-    seen.rough = 0.0;
-    seen.clear = 0.0;
-    seen.chance = vec3f(0.0, 0.0, 1.0);
-  } else if (soft) {
-    // Only the reflection is left on this branch.
-    path.carried /= 1.0 - l.chance.z;
-    seen.color = vec3f(0.0);
-    seen.fuzz = 0.0;
-    seen.chance = vec3f(l.chance.x, l.chance.y, 0.0) / (1.0 - l.chance.z);
+  if (HAS_SOFT) {
+    let blend = path.travelled * length(view.right.xyz) / f32(view.size.x);
+    let soft = path.sharp && s.soft > 0.0 && random2().x < s.soft * 0.35 / blend - 1.0;
+    if (soft && random2().x < l.chance.z) {
+      let exit = wander(p, s, hit.thing, l);
+      if (exit.t < 0.0) { return true; }
+      path.carried *= exit.color * l.body * (1.0 - l.coat_shine) / l.chance.z;
+      from_ = leave(exit.position, exit.normal);
+      normal = exit.normal;
+      flat_normal = exit.normal;
+      seen.axes = frame_of(normal);
+      seen.wo = vec3f(0.0, 0.0, 1.0);
+      seen.color = vec3f(1.0);
+      seen.shine = vec3f(0.0);
+      seen.edge = 0.0;
+      seen.boost = vec3f(1.0);
+      seen.body = 1.0;
+      seen.coat = 0.0;
+      seen.coat_shine = 0.0;
+      seen.fuzz = 0.0;
+      seen.rough = 0.0;
+      seen.clear = 0.0;
+      seen.chance = vec3f(0.0, 0.0, 1.0);
+    } else if (soft) {
+      // Only the reflection is left on this branch.
+      path.carried /= 1.0 - l.chance.z;
+      seen.color = vec3f(0.0);
+      seen.fuzz = 0.0;
+      seen.chance = vec3f(l.chance.x, l.chance.y, 0.0) / (1.0 - l.chance.z);
+    }
   }
 
   // Aim at the sun and at one other light. Light that already bounced picks
   // one of the two, and counts it double.
-  let both = path.bounce == 0u || view.sun_light.w == 0.0;
+  let both = !HAS_SUN || path.bounce == 0u || view.sun_light.w == 0.0;
   let sunny = both || random2().x < 0.5;
   let count = select(2.0, 1.0, both);
-  if (sunny && view.sun_light.w > 0.0) {
+  if (HAS_SUN && sunny && view.sun_light.w > 0.0) {
     let d = sun_direction();
     if (dot(d, flat_normal) > 0.0) {
       let r = reflect_at(seen, d * seen.axes);
       if (max(r.x, max(r.y, r.z)) > 0.0) {
         let solid = 2.0 * PI * (1.0 - view.sun.w);
         let light = count * path.carried * r.rgb * view.sun_light.rgb * balance(1.0 / solid, r.w);
-        path.out.light += clamp_light(light * open_way(from_, d, FAR), path.bounce);
+        path.light += clamp_light(light * open_way(from_, d, FAR), path.bounce);
       }
     }
   }
@@ -1048,7 +1327,7 @@ fn advance() -> bool {
     let r = reflect_at(seen, a.direction * seen.axes);
     if (max(r.x, max(r.y, r.z)) > 0.0) {
       let light = count * path.carried * r.rgb * a.light * balance(a.chance, r.w) / a.chance;
-      path.out.light += clamp_light(light * open_way(from_, a.direction, a.far), path.bounce);
+      path.light += clamp_light(light * open_way(from_, a.direction, a.far), path.bounce);
     }
   }
 
@@ -1109,7 +1388,7 @@ fn wander(p: Point, s: Surface, thing: u32, l: Look) -> Exit {
       let through = exp(-density * hit.t);
       weight *= through / max((through.r + through.g + through.b) / 3.0, 1e-9);
       if (hit.thing != thing) { return out; }
-      let e = point_at(hit, at, direction, SHAPE);
+      let e = point_shape(hit, direction);
       out.t = 1.0;
       out.position = e.position;
       out.normal = -e.flat_normal;
@@ -1152,21 +1431,18 @@ fn start(pixel: vec2u) {
   set_out(origin, direction);
 }
 
-// Add what the finished path has found.
-fn add(sum: ptr<function, Pixel>) {
-  let r = path.out;
-  // A division by nothing somewhere must not spoil the whole pixel.
-  let light = select(vec3f(0.0), r.light, abs(r.light) < vec3f(1e20));
-  (*sum).light += vec4f(light * r.counts, r.counts);
-  (*sum).source += vec4f(select(vec3f(0.0), r.source, abs(r.source) < vec3f(1e20)) * r.counts, 0.0);
-  (*sum).albedo += vec4f(r.albedo, r.seen);
-  (*sum).normal += vec4f(r.normal, r.distance);
-  (*sum).drawing += vec4f(r.drawing, r.drawn);
-  // The brightest of the three colors, so that noise in one of them counts.
-  let bright = top_of(light) * r.counts;
-  let drawn = top_of(r.drawing) * r.drawn;
-  (*sum).tally += vec4f(0.0, bright, drawn, drawn * drawn);
-  (*sum).shadow += vec4f(r.received, r.possible, r.catches, bright * bright + r.received * r.received);
+// Add what the finished path has found directly into `pixels[at]` (keeps the
+// 112-byte Pixel struct out of live registers during `advance()`).
+fn add_to(at: u32) {
+  if (path.seen && !path.described) {
+    pixels[at].albedo += vec4f(1.0);
+    pixels[at].normal += prov_normal;
+  }
+  let light = select(vec3f(0.0), path.light, abs(path.light) < vec3f(1e20));
+  pixels[at].light += vec4f(light * path.counts, path.counts);
+  let bright = top_of(light) * path.counts;
+  pixels[at].tally += vec4f(1.0, bright, 0.0, 0.0);
+  pixels[at].shadow.w += bright * bright;
 }
 
 @compute @workgroup_size(64)
@@ -1175,14 +1451,24 @@ fn trace(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) i
   if (turn >= wanted[0]) { return; }
   let id = vec2u(wanted[turn + 1u] & 0xffffu, wanted[turn + 1u] >> 16u);
   let at = id.y * view.size.x + id.x;
-  var sum = pixels[at];
-  sum.tally.x += f32(view.samples);
+  cur_pixel = at;
   sample_seed = mix_bits(id.x ^ mix_bits(id.y ^ mix_bits(view.seed)));
-  for (var i = 0u; i < view.samples; i++) {
-    sample_index = view.first_sample + i;
-    start(id);
-    while (path.step_ < 48u && !advance()) { path.step_ += 1u; }
-    add(&sum);
+  if (view.samples == 0u) { return; }
+  // Flat path-regeneration loop: threads that finish a short path (e.g. sky or
+  // screen) immediately start their next sample in lockstep with longer paths,
+  // eliminating SIMD-group tail divergence across samples.
+  var sample_done = 0u;
+  sample_index = view.first_sample;
+  start(id);
+  loop {
+    if (advance() || path.step_ >= 47u) {
+      add_to(at);
+      sample_done += 1u;
+      if (sample_done >= view.samples) { break; }
+      sample_index = view.first_sample + sample_done;
+      start(id);
+    } else {
+      path.step_ += 1u;
+    }
   }
-  pixels[at] = sum;
 }

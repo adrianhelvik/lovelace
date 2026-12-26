@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -90,18 +91,36 @@ impl Label {
 /// both of them, and then the sound.
 fn write(file: &Path, label: &Label, song: &VideoAudioBundle) -> std::io::Result<()> {
     let notes = serde_json::to_vec(song)?;
-    let mut bytes = Vec::with_capacity(16 + label.0.len() + notes.len() + song.samples.len() * 4);
-    bytes.extend((label.0.len() as u64).to_le_bytes());
-    bytes.extend((notes.len() as u64).to_le_bytes());
-    bytes.extend(label.0.as_bytes());
-    bytes.extend(notes);
-    bytes.extend(song.samples.iter().flat_map(|s| s.to_le_bytes()));
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
     // Another run may be reading or writing the same song.
     let draft = file.with_extension(format!("{}.draft", std::process::id()));
-    fs::write(&draft, bytes)?;
+    {
+        let mut out = BufWriter::with_capacity(1 << 20, fs::File::create(&draft)?);
+        out.write_all(&(label.0.len() as u64).to_le_bytes())?;
+        out.write_all(&(notes.len() as u64).to_le_bytes())?;
+        out.write_all(label.0.as_bytes())?;
+        out.write_all(&notes)?;
+        #[cfg(target_endian = "little")]
+        {
+            // SAFETY: f32 has no padding and on little-endian matches to_le_bytes().
+            let raw = unsafe {
+                std::slice::from_raw_parts(
+                    song.samples.as_ptr().cast::<u8>(),
+                    std::mem::size_of_val(song.samples.as_slice()),
+                )
+            };
+            out.write_all(raw)?;
+        }
+        #[cfg(not(target_endian = "little"))]
+        {
+            for s in &song.samples {
+                out.write_all(&s.to_le_bytes())?;
+            }
+        }
+        out.flush()?;
+    }
     fs::rename(&draft, file)
 }
 

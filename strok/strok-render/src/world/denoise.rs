@@ -352,34 +352,46 @@ impl Denoiser {
             sources.push((layer, layer.shader(first)));
             first += layer.weights();
         }
-        let make = |source: &str| {
-            let source = wgpu::ShaderModuleDescriptor {
-                label: Some("denoiser"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            };
-            // Code that stops endless loops also keeps the card from unrolling
-            // short ones, and then a picture takes four times as long.
-            let checks = wgpu::ShaderRuntimeChecks {
-                force_loop_bounding: false,
-                ..wgpu::ShaderRuntimeChecks::checked()
-            };
-            // SAFETY: every loop in these shaders counts up to a constant.
-            #[allow(unsafe_code)]
-            let module = unsafe { device.create_shader_module_trusted(source, checks) };
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("denoiser"),
-                layout: Some(&shared),
-                module: &module,
-                entry_point: Some("layer"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    zero_initialize_workgroup_memory: false,
-                    ..Default::default()
-                },
-                cache: None,
-            })
-        };
-        let layers = sources.iter().map(|(l, source)| (*l, make(source)));
-        let layers = layers.collect();
+        // Compile all 17 denoiser layer shaders/pipelines in parallel across cores.
+        let layers: Vec<(Layer, wgpu::ComputePipeline)> = std::thread::scope(|scope| {
+            let shared_ref = &shared;
+            let handles: Vec<_> = sources
+                .iter()
+                .map(|(l, source)| {
+                    let l = *l;
+                    scope.spawn(move || {
+                        let source = wgpu::ShaderModuleDescriptor {
+                            label: Some("denoiser"),
+                            source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
+                        };
+                        let checks = wgpu::ShaderRuntimeChecks {
+                            force_loop_bounding: false,
+                            ..wgpu::ShaderRuntimeChecks::checked()
+                        };
+                        // SAFETY: every loop in these shaders counts up to a constant.
+                        #[allow(unsafe_code)]
+                        let module = unsafe { device.create_shader_module_trusted(source, checks) };
+                        let pipeline =
+                            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                                label: Some("denoiser"),
+                                layout: Some(shared_ref),
+                                module: &module,
+                                entry_point: Some("layer"),
+                                compilation_options: wgpu::PipelineCompilationOptions {
+                                    zero_initialize_workgroup_memory: false,
+                                    ..Default::default()
+                                },
+                                cache: None,
+                            });
+                        (l, pipeline)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .collect()
+        });
         let weights = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("denoiser weights"),
             contents: WEIGHTS,

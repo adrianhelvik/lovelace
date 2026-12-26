@@ -23,13 +23,13 @@ use crate::shader::{gpu, Gpu};
 use crate::MediaResolver;
 
 /// How long the card may work before it gets a chance to draw the screen.
-const TURN: Duration = Duration::from_millis(120);
+const TURN: Duration = Duration::from_millis(250);
 /// As in `trace.wgsl`. A card takes at most 65535 groups in a row.
 const GROUPS_IN_ROW: u32 = 1024;
 const BYTES_PER_PIXEL: u64 = 112;
 /// The first look at where the picture is still noisy comes after this many
 /// samples, and the next ones each time the number has doubled.
-const FIRST_LOOK: u32 = 16;
+const FIRST_LOOK: u32 = 8;
 /// How far apart the pixels are that each round of smoothing averages. The first
 /// rounds smooth light, and the rest the finished color.
 const SMOOTH: [i32; 8] = [1, 2, 4, 8, 16, 1, 2, 4];
@@ -63,7 +63,10 @@ const FINISHED_BYTES: usize = 256 << 20;
 
 pub(super) struct Engine {
     gpu: &'static Gpu,
-    trace: wgpu::ComputePipeline,
+    trace_module: wgpu::ShaderModule,
+    trace_bind_layout: wgpu::BindGroupLayout,
+    trace_pipeline_layout: wgpu::PipelineLayout,
+    traces: Mutex<HashMap<(u32, u32), Arc<wgpu::ComputePipeline>>>,
     layout: wgpu::BindGroupLayout,
     prepare: wgpu::ComputePipeline,
     plan: wgpu::ComputePipeline,
@@ -274,15 +277,28 @@ impl Engine {
         }
         let device = &gpu.device;
         let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let module = |label, source: &str| {
+        let module_checked = |label, source: &str| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(source.to_string().into()),
             })
         };
-        let tracer = module("world light", &tracer());
-        let darkroom = module("world picture", include_str!("develop.wgsl"));
-
+        let module_unbounded = |label, source: &str| {
+            let desc = wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.to_string().into()),
+            };
+            // Every loop in `develop.wgsl` is a fixed 5x5 stencil (-2..=2).
+            let checks = wgpu::ShaderRuntimeChecks {
+                force_loop_bounding: false,
+                ..wgpu::ShaderRuntimeChecks::checked()
+            };
+            // SAFETY: every loop in `develop.wgsl` has constant bounds.
+            #[allow(unsafe_code)]
+            unsafe {
+                device.create_shader_module_trusted(desc, checks)
+            }
+        };
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -313,7 +329,7 @@ impl Engine {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |module, name, layout| {
+        let pipeline = |module: &wgpu::ShaderModule, name, layout| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(name),
                 layout,
@@ -326,15 +342,69 @@ impl Engine {
                 cache: None,
             })
         };
+        let trace_bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("world light"),
+            entries: &[
+                entry(0, uniform),
+                entry(1, read),
+                entry(2, read),
+                entry(3, read),
+                entry(4, read),
+                entry(5, read),
+                entry(6, read),
+                entry(7, read),
+                entry(8, write),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::AccelerationStructure {
+                        vertex_return: false,
+                    },
+                    count: None,
+                },
+                entry(10, read),
+            ],
+        });
+        let trace_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("world light"),
+                bind_group_layouts: &[Some(&trace_bind_layout)],
+                immediate_size: 0,
+            });
+        // Compile tracer module, darkroom, and the 17 denoiser pipelines in parallel!
+        let (trace_module, dark, denoiser) = std::thread::scope(|scope| {
+            let trace_h = scope.spawn(|| module_checked("world light", &tracer()));
+            let dark_h = scope.spawn(|| {
+                let darkroom = module_unbounded("world picture", include_str!("develop.wgsl"));
+                (
+                    pipeline(&darkroom, "prepare", Some(&shared)),
+                    pipeline(&darkroom, "plan", Some(&shared)),
+                    pipeline(&darkroom, "smooth_out", Some(&shared)),
+                    pipeline(&darkroom, "color_in", Some(&shared)),
+                    pipeline(&darkroom, "develop", Some(&shared)),
+                )
+            });
+            let denoiser = Denoiser::new(gpu);
+            let trace_module = trace_h.join();
+            let dark = dark_h.join();
+            (trace_module, dark, denoiser)
+        });
+        let trace_module =
+            trace_module.map_err(|_| "tracer module thread panicked".to_string())?;
+        let (prepare, plan, smooth, color, develop) =
+            dark.map_err(|_| "darkroom pipeline thread panicked".to_string())?;
         let made = Self {
             gpu,
-            trace: pipeline(&tracer, "trace", None),
-            prepare: pipeline(&darkroom, "prepare", Some(&shared)),
-            plan: pipeline(&darkroom, "plan", Some(&shared)),
-            smooth: pipeline(&darkroom, "smooth_out", Some(&shared)),
-            color: pipeline(&darkroom, "color_in", Some(&shared)),
-            develop: pipeline(&darkroom, "develop", Some(&shared)),
-            denoiser: Denoiser::new(gpu),
+            trace_module,
+            trace_bind_layout,
+            trace_pipeline_layout,
+            traces: Mutex::default(),
+            prepare,
+            plan,
+            smooth,
+            color,
+            develop,
+            denoiser,
             layout,
             kept: Mutex::default(),
         };
@@ -460,10 +530,38 @@ impl Engine {
             surfaces.push(surface);
         }
         let mut lamps = layout.lamps(&mut placed, &meshes, &brightness);
-        let frame = layout.frame(job, size, &sky, &lamps);
+        let mut frame = layout.frame(job, size, &sky, &lamps);
+        if frame.thin != 0 {
+            let mut tmin = [f32::INFINITY; 3];
+            let mut tmax = [f32::NEG_INFINITY; 3];
+            for (i, item) in layout.items.iter().enumerate() {
+                if item.mask & scene::SEES_THIN == 0 {
+                    continue;
+                }
+                let r = placed[i].rows;
+                for v in &meshes[i].vertices {
+                    let p = v.position;
+                    let wx = r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3];
+                    let wy = r[4] * p[0] + r[5] * p[1] + r[6] * p[2] + r[7];
+                    let wz = r[8] * p[0] + r[9] * p[1] + r[10] * p[2] + r[11];
+                    tmin[0] = tmin[0].min(wx);
+                    tmin[1] = tmin[1].min(wy);
+                    tmin[2] = tmin[2].min(wz);
+                    tmax[0] = tmax[0].max(wx);
+                    tmax[1] = tmax[1].max(wy);
+                    tmax[2] = tmax[2].max(wz);
+                }
+            }
+            const PAD: f32 = 1e-3;
+            frame.thin_min = [tmin[0] - PAD, tmin[1] - PAD, tmin[2] - PAD, 0.0];
+            frame.thin_max = [tmax[0] + PAD, tmax[1] + PAD, tmax[2] + PAD, 0.0];
+        }
         if lamps.is_empty() {
             lamps.push(scene::Lamp::zeroed());
         }
+
+        let spec_key = scene::Surface::specialization_key(&frame, &surfaces);
+        let trace_pipeline = self.trace_pipeline(spec_key);
 
         let device = &self.gpu.device;
         let fixed = |label, bytes: &[u8]| {
@@ -501,7 +599,7 @@ impl Engine {
         }
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("world light"),
-            layout: &self.trace.get_bind_group_layout(0),
+            layout: &self.trace_bind_layout,
             entries: &[
                 whole(0, &view),
                 whole(1, &geometry.corners),
@@ -527,7 +625,7 @@ impl Engine {
         // them out since the last frame, and the things would be missing.
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.trace);
+            pass.set_pipeline(&trace_pipeline);
             pass.set_bind_group(0, &bindings, &[]);
             pass.dispatch_workgroups(0, 0, 0);
         }
@@ -537,11 +635,56 @@ impl Engine {
             wanted: Vec::new(),
             pace: TURN.as_secs_f64() / 4.0 / f64::from(size[0] * size[1]),
             view,
+            trace_pipeline,
             bindings,
             canvas,
         };
         self.start_over(&mut shot);
         Ok(shot)
+    }
+
+    fn trace_pipeline(&self, key: (u32, u32)) -> Arc<wgpu::ComputePipeline> {
+        if let Ok(cache) = self.traces.lock() {
+            if let Some(p) = cache.get(&key) {
+                return Arc::clone(p);
+            }
+        }
+        let (features, tex_mask) = key;
+        let bit = |n: u32| f64::from(u8::from((features & (1 << n)) != 0));
+        let constants = [
+            ("HAS_SUN", bit(0)),
+            ("HAS_THIN", bit(1)),
+            ("HAS_SOFT", bit(2)),
+            ("HAS_WEAR", bit(3)),
+            ("HAS_COAT", bit(4)),
+            ("HAS_FUZZ", bit(5)),
+            ("HAS_RELIEF", bit(6)),
+            ("HAS_ROUGH_MAP", bit(7)),
+            ("HAS_CATCHER", bit(8)),
+            ("HAS_GROUND", bit(9)),
+            ("HAS_MODEL", bit(10)),
+            ("HAS_SKY", bit(11)),
+            ("TEX_MASK", f64::from(tex_mask)),
+        ];
+        let pipeline = Arc::new(
+            self.gpu
+                .device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("trace"),
+                    layout: Some(&self.trace_pipeline_layout),
+                    module: &self.trace_module,
+                    entry_point: Some("trace"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &constants,
+                        zero_initialize_workgroup_memory: false,
+                    },
+                    cache: None,
+                }),
+        );
+        if let Ok(mut cache) = self.traces.lock() {
+            cache.insert(key, Arc::clone(&pipeline));
+        }
+        pipeline
     }
 }
 
@@ -553,6 +696,7 @@ pub(super) struct Shot<'a> {
     /// How many seconds the card needs for one sample of one pixel.
     pace: f64,
     view: wgpu::Buffer,
+    trace_pipeline: Arc<wgpu::ComputePipeline>,
     bindings: wgpu::BindGroup,
     canvas: &'a Canvas,
 }
@@ -584,7 +728,7 @@ impl Engine {
                 .queue
                 .write_buffer(&shot.view, 0, bytemuck::bytes_of(&shot.frame));
             let started = Instant::now();
-            self.submit(&self.trace, &shot.bindings, groups)?;
+            self.submit(&shot.trace_pipeline, &shot.bindings, groups)?;
             let paths = f64::from(shot.frame.samples) * f64::from(pixels);
             shot.pace = (started.elapsed().as_secs_f64() / paths).max(1e-12);
         }
@@ -595,8 +739,14 @@ impl Engine {
     fn plan(&self, shot: &mut Shot<'_>) -> Result<(), String> {
         let canvas = shot.canvas;
         let bindings = self.darkroom(shot, [0, 0], 0);
-        self.submit(&self.plan, &bindings, shot.groups())?;
+        let groups = shot.groups();
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.plan);
+            pass.set_bind_group(0, &bindings, &[]);
+            pass.dispatch_workgroups(groups[0], groups[1], 1);
+        }
         encoder.copy_buffer_to_buffer(&canvas.page, 0, &canvas.readback, 0, None);
         self.gpu.queue.submit([encoder.finish()]);
         let page = self.read(&canvas.readback)?;
