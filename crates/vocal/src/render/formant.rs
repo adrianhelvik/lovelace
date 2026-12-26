@@ -42,9 +42,10 @@ pub(super) fn shift_formants(channels: &mut [Vec<f32>], controls: &Controls, voi
         return;
     }
     let length = voiced.len();
-    let frames = Frames::new(sample_rate);
+    let frames = Frames::cached(sample_rate);
     let mut input = vec![Complex::new(0.0f32, 0.0); frames.size];
     let mut spectrum = vec![Complex::new(0.0f32, 0.0); frames.size];
+    let mut scratch = frames.make_scratch();
     let mut gains = vec![0.0f32; frames.size / 2 + 1];
 
     for channel in channels.iter_mut() {
@@ -59,7 +60,7 @@ pub(super) fn shift_formants(channels: &mut [Vec<f32>], controls: &Controls, voi
             let has_voiced = voiced[covered.clone()].iter().any(|&v| v > 0.0);
             let has_unvoiced = voiced[covered].iter().any(|&v| v < 1.0);
             frames.read(channel, start, &mut input);
-            frames.forward(&mut input);
+            frames.forward_with_scratch(&mut input, &mut scratch);
 
             let f0 = if has_voiced { frames.target_f0(controls, start) } else { 0.0 };
             if f0 > 0.0 {
@@ -70,7 +71,7 @@ pub(super) fn shift_formants(channels: &mut [Vec<f32>], controls: &Controls, voi
                 }
                 spectrum.copy_from_slice(&input);
                 scale_bins(&mut spectrum, &gains);
-                frames.add_back(&mut spectrum, start, &mut voiced_change, 1.0);
+                frames.add_back_with_scratch(&mut spectrum, &mut scratch, start, &mut voiced_change, 1.0);
             }
 
             if has_unvoiced {
@@ -88,7 +89,7 @@ pub(super) fn shift_formants(channels: &mut [Vec<f32>], controls: &Controls, voi
                 }
                 spectrum.copy_from_slice(&input);
                 scale_bins(&mut spectrum, &gains);
-                frames.add_back(&mut spectrum, start, &mut unvoiced_change, 1.0);
+                frames.add_back_with_scratch(&mut spectrum, &mut scratch, start, &mut unvoiced_change, 1.0);
             }
         }
         for (n, sample) in channel.iter_mut().enumerate() {

@@ -171,17 +171,23 @@ fn resonance(c: Controls, hz: f32, bin_hz: f32, gains: &mut [f32]) -> bool {
     if hz < 55.0 || (c.metal == 0.0 && c.twang == 0.0) {
         return false;
     }
+    const DB_TO_LN: f32 = std::f32::consts::LN_10 / 20.0;
     let metal = c.metal * c.metal;
     let presence = c.twang * (6.0 + 12.0 * c.twang);
-    let bell = |x: f32| (1.0 - x * x).max(0.0).powi(2);
-    let width = (0.62 * hz).max(60.0);
+    let bell = |x: f32| {
+        let v = (1.0 - x * x).max(0.0);
+        v * v
+    };
+    let inv_width = 1.0 / (0.62 * hz).max(60.0);
+    let two_hz = 2.0 * hz;
+    const INV_FOCUS_W: f32 = 1.0 / 1700.0;
     for (i, gain) in gains.iter_mut().enumerate() {
         let bin = i as f32 * bin_hz;
-        let first = bell((bin - hz) / width);
-        let second = bell((bin - 2.0 * hz) / width);
-        let focus = bell((bin - 2900.0) / 1700.0);
+        let first = bell((bin - hz) * inv_width);
+        let second = bell((bin - two_hz) * inv_width);
+        let focus = bell((bin - 2900.0) * INV_FOCUS_W);
         let db = metal * (5.0 * second - 7.5 * first) + presence * focus;
-        *gain = 10.0_f32.powf(db / 20.0);
+        *gain = if db == 0.0 { 1.0 } else { (db * DB_TO_LN).exp() };
     }
     true
 }
@@ -197,6 +203,8 @@ fn shape_vowel(
     bin_hz: f32,
     gains: &mut [f32],
 ) {
+    const DB_TO_LN: f32 = std::f32::consts::LN_10 / 20.0;
+    const TEN_OVER_LN10: f32 = 10.0 * std::f32::consts::LOG10_E;
     let openness = smooth((first - 380.0) / 310.0);
     let back = 1.0 - smooth((second - 1230.0) / 940.0);
     let close_front = (1.0 - back) * (1.0 - smooth((first - 310.0) / 155.0));
@@ -208,34 +216,51 @@ fn shape_vowel(
     let f1 = ((first + 34.0 - 76.0 * close_front) * scale).max(1.075 * hz);
     let f2 = second * scale;
     let f3 = third * scale;
-    let weight = c.support * (1.0 - 0.40 * c.metal);
+    let weight_ln = c.support * (1.0 - 0.40 * c.metal) * DB_TO_LN;
     let to_centre = (-c.vibrato_offset.clamp(-0.56, 0.56) / 12.0).exp2();
-    let bell = |x: f32| (1.0 - x * x).max(0.0).powi(2);
-    let band = |f: f32, low: f32, high: f32| smooth((f - low) / 420.0) * smooth((high - f) / 550.0);
+    let bell = |x: f32| {
+        let v = (1.0 - x * x).max(0.0);
+        v * v
+    };
+    const INV_420: f32 = 1.0 / 420.0;
+    const INV_550: f32 = 1.0 / 550.0;
+    const INV_430: f32 = 1.0 / 430.0;
+    const INV_1200: f32 = 1.0 / 1200.0;
+    let inv_w1 = 1.0 / (280.0 + 40.0 * openness - 120.0 * close_front);
+    let inv_w2 = 1.0 / (245.0 + 100.0 * back + 360.0 * close_front);
+    let inv_w3 = 1.0 / (435.0 + 180.0 * close_front);
+    let c_low = 5.8 + 3.6 * openness + 3.0 * effort + 5.0 * close_front;
+    let c_mid = 4.7 + 1.9 * back + 3.9 * effort + 11.0 * close_front;
+    let c_up = 1.8 - back + 1.5 * effort + 10.4 * close_front;
+    let f1_live = f1 * (1.0 + 0.125 * effort);
+    let f2_live = f2 * (1.0 + 0.052 * effort);
+    let f3_live = f3 * (1.0 - 0.024 * effort);
+    const INV_C1: f32 = 1.0 / 82.0;
+    const INV_C2: f32 = 1.0 / 105.0;
+    const INV_C3: f32 = 1.0 / 150.0;
     for (i, gain) in gains.iter_mut().enumerate() {
         let f = i as f32 * bin_hz;
-        let low = bell((f - f1) / (280.0 + 40.0 * openness - 120.0 * close_front));
-        let middle = bell((f - f2) / (245.0 + 100.0 * back + 360.0 * close_front));
-        let upper = bell((f - f3) / (435.0 + 180.0 * close_front));
-        let db = (5.8 + 3.6 * openness + 3.0 * effort + 5.0 * close_front) * low
-            + (4.7 + 1.9 * back + 3.9 * effort + 11.0 * close_front) * middle
-            + (1.8 - back + 1.5 * effort + 10.4 * close_front) * upper
-            - 4.8 * openness * smooth((f1 - f) / 430.0)
-            - 5.0 * back * band(f, f2, f3)
-            - 6.0 * close_front * band(f, f1, f2)
-            - 2.5 * smooth((f - 3450.0) / 1200.0);
-        // Compare the power of this partial at the note centre with its
-        // power now. The ratio is one at rest. This keeps the resonance
-        // already present in the guide from being applied a second time.
-        let crossing = |formant: f32, width: f32, movement: f32| {
-            let rest = (f * to_centre - formant) / width;
-            let live = (f - formant * (1.0 + movement * effort)) / width;
-            (1.0 + rest * rest) / (1.0 + live * live)
-        };
-        let change =
-            crossing(f1, 82.0, 0.125) * crossing(f2, 105.0, 0.052) * crossing(f3, 150.0, -0.024);
-        let db = db + (10.0 * change.log10()).clamp(-7.0, 7.0);
-        *gain *= 10.0_f32.powf(db * weight / 20.0);
+        let low = bell((f - f1) * inv_w1);
+        let middle = bell((f - f2) * inv_w2);
+        let upper = bell((f - f3) * inv_w3);
+        let db = c_low * low
+            + c_mid * middle
+            + c_up * upper
+            - 4.8 * openness * smooth((f1 - f) * INV_430)
+            - 5.0 * back * (smooth((f - f2) * INV_420) * smooth((f3 - f) * INV_550))
+            - 6.0 * close_front * (smooth((f - f1) * INV_420) * smooth((f2 - f) * INV_550))
+            - 2.5 * smooth((f - 3450.0) * INV_1200);
+        let fc = f * to_centre;
+        let r1 = (fc - f1) * INV_C1;
+        let l1 = (f - f1_live) * INV_C1;
+        let r2 = (fc - f2) * INV_C2;
+        let l2 = (f - f2_live) * INV_C2;
+        let r3 = (fc - f3) * INV_C3;
+        let l3 = (f - f3_live) * INV_C3;
+        let change = ((1.0 + r1 * r1) * (1.0 + r2 * r2) * (1.0 + r3 * r3))
+            / ((1.0 + l1 * l1) * (1.0 + l2 * l2) * (1.0 + l3 * l3));
+        let db = db + (TEN_OVER_LN10 * change.ln()).clamp(-7.0, 7.0);
+        *gain *= (db * weight_ln).exp();
     }
 }
 

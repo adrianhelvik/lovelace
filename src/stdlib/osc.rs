@@ -173,6 +173,33 @@ impl Processor for Sine {
             }
         }
 
+        // Fast path: no FM input -> exact complex phasor recurrence (no sin() per sample).
+        if !use_embedded && inputs.is_empty() {
+            let phase_inc = self.freq / ctx.sample_rate;
+            let (mut s, mut c) = (self.phase * 2.0 * PI).sin_cos();
+            let (ds, dc) = (phase_inc * 2.0 * PI).sin_cos();
+            if channels == 1 {
+                for out in &mut output[..frames] {
+                    *out = s as f32;
+                    let nc = c * dc - s * ds;
+                    let ns = s * dc + c * ds;
+                    c = nc;
+                    s = ns;
+                }
+            } else {
+                for frame in output[..frames * channels].chunks_exact_mut(channels) {
+                    let wet = s as f32;
+                    frame.fill(wet);
+                    let nc = c * dc - s * ds;
+                    let ns = s * dc + c * ds;
+                    c = nc;
+                    s = ns;
+                }
+            }
+            self.phase = (self.phase + phase_inc * frames as f64).rem_euclid(1.0);
+            return;
+        }
+
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
             let fm_val: f64 = if use_embedded {
@@ -1996,6 +2023,68 @@ impl Processor for SuperSaw {
             if let Some(src) = &mut self.fm_source {
                 src.process(ctx, &[], &mut self.fm_buffer);
             }
+        }
+
+        // Fast path: no FM input (the common case for supersaw pads/leads).
+        if !use_embedded && inputs.is_empty() && self.voices.len() <= 16 {
+            let n_voices = self.voices.len();
+            let mut incs = [0.0f64; 16];
+            let mut inv_incs = [0.0f64; 16];
+            let mut gains_l = [0.0f32; 16];
+            let mut gains_r = [0.0f32; 16];
+            let inv_sr = 1.0 / ctx.sample_rate;
+            for (i, voice) in self.voices.iter().enumerate() {
+                let inc = (self.freq * voice.detune_ratio * inv_sr).clamp(-MAX_PHASE_INC, MAX_PHASE_INC);
+                incs[i] = inc;
+                inv_incs[i] = if inc != 0.0 { 1.0 / inc } else { 0.0 };
+                gains_l[i] = voice.pan_left as f32;
+                gains_r[i] = voice.pan_right as f32;
+            }
+            let vg = voice_gain as f32;
+            for frame_idx in 0..frames {
+                let (mut sum_l, mut sum_r) = (0.0f32, 0.0f32);
+                for i in 0..n_voices {
+                    let voice = &mut self.voices[i];
+                    let inc = incs[i];
+                    let mut p = voice.phase + inc;
+                    let gl = gains_l[i];
+                    let gr = gains_r[i];
+                    if p >= 1.0 {
+                        p -= 1.0;
+                        let ago = (p * inv_incs[i]).min(0.999_999);
+                        self.limiter_l.step(-2.0 * gl, ago);
+                        self.limiter_r.step(-2.0 * gr, ago);
+                    } else if p < 0.0 {
+                        p += 1.0;
+                        let ago = ((1.0 - p) * -inv_incs[i]).min(0.999_999);
+                        self.limiter_l.step(2.0 * gl, ago);
+                        self.limiter_r.step(2.0 * gr, ago);
+                    }
+                    voice.phase = p;
+                    let naive = (2.0 * p - 1.0) as f32;
+                    sum_l += naive * gl;
+                    sum_r += naive * gr;
+                }
+                self.limiter_l.push(sum_l);
+                self.limiter_r.push(sum_r);
+                let out_l = self.limiter_l.pop() * vg;
+                let out_r = self.limiter_r.pop() * vg;
+                let base = frame_idx * channels;
+                if channels == 2 {
+                    output[base] = out_l;
+                    output[base + 1] = out_r;
+                } else if channels > 2 {
+                    output[base] = out_l;
+                    output[base + 1] = out_r;
+                    let center = (out_l + out_r) * 0.5;
+                    for ch in 2..channels {
+                        output[base + ch] = center;
+                    }
+                } else {
+                    output[base] = (out_l + out_r) * 0.5;
+                }
+            }
+            return;
         }
 
         for frame_idx in 0..frames {

@@ -1,0 +1,281 @@
+{
+  "timestamp": "2026-12-26T14:19:23Z",
+  "note": "Track 1: Music & voice >=2x (parallel graph, native Accelerate vocoder, 1-FMA waveguide)",
+  "git": {
+    "commit": "b8ea8135",
+    "commit_full": "b8ea8135755bb8c0bc672fc4772c778f28c1911f",
+    "branch": "main",
+    "dirty": true
+  },
+  "system": {
+    "os": "macOS-27.2-arm64-arm-64bit",
+    "machine": "arm64",
+    "cpu": "Apple M4",
+    "cores": 10
+  },
+  "benchmarks": {
+    "music_instrumental": {
+      "category": "music",
+      "description": "Paper Sun 36-bar full instrumental (.lace -> WAV)",
+      "runs": 3,
+      "times_s": [
+        1.4461,
+        1.4607,
+        1.4444
+      ],
+      "median_s": 1.4461,
+      "min_s": 1.4444,
+      "max_s": 1.4607,
+      "output": {
+        "sample_rate": 44100,
+        "channels": 2,
+        "num_frames": 4101644,
+        "duration_s": 93.0078,
+        "rms": 0.165382,
+        "peak": 0.860962,
+        "sha256": "eb87445e72f3678062d466b71f02016d18b4543f42dcc6c0022fba7c065a8ec2",
+        "fidelity": {
+          "status": "pass",
+          "max_abs_diff": 3.052e-05,
+          "rmse": 1.6e-06,
+          "snr_db": 100.27
+        }
+      }
+    },
+    "music_voice_physical": {
+      "category": "music",
+      "description": "Under the Ice physical vocal-fold synthesis (.lace -> WAV)",
+      "runs": 5,
+      "times_s": [
+        0.0932,
+        0.0924,
+        0.0922,
+        0.0919,
+        0.0927
+      ],
+      "median_s": 0.0924,
+      "min_s": 0.0919,
+      "max_s": 0.0932,
+      "output": {
+        "sample_rate": 44100,
+        "channels": 2,
+        "num_frames": 725004,
+        "duration_s": 16.44,
+        "rms": 0.110214,
+        "peak": 0.643005,
+        "sha256": "2b515dae317f79dd966c0b63a70e20c1a18043c7fe74c3420678d10d56393d45",
+        "fidelity": {
+          "status": "pass",
+          "max_abs_diff": 0.00012207,
+          "rmse": 1.42e-05,
+          "snr_db": 77.8
+        }
+      }
+    },
+    "music_voice_ensemble": {
+      "category": "music",
+      "description": "A Little Longer 3-part neural+revoiced harmony (.lace -> WAV)",
+      "runs": 3,
+      "times_s": [
+        1.9003,
+        1.9521,
+        1.8158
+      ],
+      "median_s": 1.9003,
+      "min_s": 1.8158,
+      "max_s": 1.9521,
+      "output": {
+        "sample_rate": 44100,
+        "channels": 2,
+        "num_frames": 805644,
+        "duration_s": 18.2686,
+        "rms": 0.086241,
+        "peak": 0.630219,
+        "sha256": "8e3fd88092560bc58a15203fb90aaabf598c031f3c994b675861f0bd7ca008a3",
+        "fidelity": {
+          "status": "pass",
+          "max_abs_diff": 9.155e-05,
+          "rmse": 7.95e-06,
+          "snr_db": 80.7
+        }
+      }
+    },
+    "2d_vector_anim": {
+      "category": "2d",
+      "description": "Paper Sun orbit shot, 72 frames @ 1280x720 2D vector animation",
+      "runs": 3,
+      "times_s": [
+        1.1683,
+        1.1785,
+        1.2188
+      ],
+      "median_s": 1.1785,
+      "min_s": 1.1683,
+      "max_s": 1.2188,
+      "output": {
+        "width": 1280,
+        "height": 720,
+        "nb_frames": 72,
+        "has_audio": false,
+        "size_bytes": 2801412,
+        "fidelity": {
+          "status": "exact",
+          "psnr_db": "inf",
+          "mean_abs_diff": 0.0,
+          "max_diff": 0
+        }
+      }
+    },
+    "2d_path_effects": {
+      "category": "2d",
+      "description": "Kelp 120 frames @ 640x448 Catmull-Rom + wave path effects",
+      "runs": 3,
+      "times_s": [
+        0.1431,
+        0.1458,
+        0.1463
+      ],
+      "median_s": 0.1458,
+      "min_s": 0.1431,
+      "max_s": 0.1463,
+      "output": {
+        "width": 640,
+        "height": 448,
+        "nb_frames": 120,
+        "has_audio": false,
+        "size_bytes": 117343,
+        "fidelity": {
+          "status": "exact",
+          "psnr_db": "inf",
+          "mean_abs_diff": 0.0,
+          "max_diff": 0
+        }
+      }
+    },
+    "2d_shader_finish": {
+      "category": "2d",
+      "description": "Fjord 48 frames @ 1280x720 WGSL shaders + bloom/grade/grain finish",
+      "runs": 3,
+      "times_s": [
+        2.5154,
+        2.4756,
+        2.4475
+      ],
+      "median_s": 2.4756,
+      "min_s": 2.4475,
+      "max_s": 2.5154,
+      "output": {
+        "width": 1280,
+        "height": 720,
+        "nb_frames": 48,
+        "has_audio": false,
+        "size_bytes": 3131779,
+        "fidelity": {
+          "status": "exact",
+          "psnr_db": "inf",
+          "mean_abs_diff": 0.0,
+          "max_diff": 0
+        }
+      }
+    },
+    "3d_world_still": {
+      "category": "3d",
+      "description": "Make It Real 3D room still @ 1280x720 (ray-traced + denoised + 2D overlay)",
+      "runs": 3,
+      "times_s": [
+        1.931,
+        1.9096,
+        1.9229
+      ],
+      "median_s": 1.9229,
+      "min_s": 1.9096,
+      "max_s": 1.931,
+      "output": {
+        "width": 1280,
+        "height": 720,
+        "sha256": "3aee62453949c2d8fd1ef8248d41aed8f38908ec3dff348e36a1a39a6166410d",
+        "fidelity": {
+          "status": "exact",
+          "psnr_db": "inf",
+          "mean_abs_diff": 0.0,
+          "max_diff": 0
+        }
+      }
+    },
+    "3d_world_anim": {
+      "category": "3d",
+      "description": "Make It Real 3D room 10-frame animation @ 1280x720",
+      "runs": 2,
+      "times_s": [
+        14.925,
+        14.8902
+      ],
+      "median_s": 14.9076,
+      "min_s": 14.8902,
+      "max_s": 14.925,
+      "output": {
+        "width": 1280,
+        "height": 720,
+        "nb_frames": 10,
+        "has_audio": false,
+        "size_bytes": 239792,
+        "fidelity": {
+          "status": "exact",
+          "psnr_db": "inf",
+          "mean_abs_diff": 0.0,
+          "max_diff": 0
+        }
+      }
+    },
+    "mix_2d_av": {
+      "category": "mix",
+      "description": "Paper Sun 0..8 bars (cold .lace audio + FFT stems + 48fps 2D sequence + MP4)",
+      "runs": 2,
+      "times_s": [
+        15.9006,
+        16.346
+      ],
+      "median_s": 16.1233,
+      "min_s": 15.9006,
+      "max_s": 16.346,
+      "output": {
+        "width": 1280,
+        "height": 720,
+        "nb_frames": 960,
+        "has_audio": true,
+        "size_bytes": 12563248,
+        "fidelity": {
+          "status": "pass",
+          "psnr_db": 43.87,
+          "mean_abs_diff": 0.4733,
+          "max_diff": 70
+        }
+      }
+    },
+    "mix_3d_av": {
+      "category": "mix",
+      "description": "Make It Real 3.5..5 bars @ 4fps (cold .lace audio + 2D-to-3D hybrid + MP4)",
+      "runs": 2,
+      "times_s": [
+        18.908,
+        19.6421
+      ],
+      "median_s": 19.2751,
+      "min_s": 18.908,
+      "max_s": 19.6421,
+      "output": {
+        "width": 1280,
+        "height": 720,
+        "nb_frames": 14,
+        "has_audio": true,
+        "size_bytes": 728044,
+        "fidelity": {
+          "status": "exact",
+          "psnr_db": "inf",
+          "mean_abs_diff": 0.0,
+          "max_diff": 0
+        }
+      }
+    }
+  }
+}

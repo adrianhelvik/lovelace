@@ -3,8 +3,12 @@
 //! Manages nodes and their connections, handles topological sorting
 //! and hot-swapping for live coding.
 
+use std::cell::UnsafeCell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 
 use super::BufferPool;
 
@@ -932,6 +936,207 @@ pub struct SignalGraph {
     master_levels: HashMap<String, f64>,
     /// Buses consumed as direct inputs of another bus are not also mixed dry.
     exclusive_bus_inputs: HashSet<String>,
+    /// Precomputed topological waves of independent linear node chains for
+    /// parallel execution in [`SignalGraph::process`].
+    stages: Vec<Vec<Vec<NodeId>>>,
+    /// Persistent spin-then-park worker pool, created lazily once a multi-chain
+    /// graph has run enough blocks to amortize thread creation.
+    worker_pool: Option<GraphWorkerPool>,
+}
+
+/// One node step inside a linear chain task executed by [`GraphWorkerPool`].
+struct StepTask {
+    node: *mut SignalNode,
+    inputs: Vec<&'static [f32]>,
+}
+
+/// A linear sequence of nodes with no external fan-in/fan-out between them.
+struct ChainTask {
+    steps: Vec<StepTask>,
+}
+
+/// Read-only block context shared across worker threads for one stage dispatch.
+#[derive(Clone, Copy)]
+struct SharedCtx {
+    sample_rate: f64,
+    block_size: usize,
+    channels: usize,
+    time_samples: u64,
+    tempo: f64,
+    time_sig: (u8, u8),
+    tempo_map_ptr: *const (u64, f64),
+    tempo_map_len: usize,
+    mod_sources_ptr: *const HashMap<String, Vec<f32>>,
+}
+
+struct BatchJob {
+    tasks_ptr: *const ChainTask,
+    tasks_len: usize,
+    ctx: SharedCtx,
+}
+
+struct PoolShared {
+    job: UnsafeCell<Option<BatchJob>>,
+    generation: AtomicUsize,
+    next_task: AtomicUsize,
+    done_tasks: AtomicUsize,
+    wake_lock: Mutex<usize>,
+    wake_cv: Condvar,
+}
+
+// SAFETY: `BatchJob` is only written by the owning thread while all workers are
+// waiting at the previous generation, and read immutably by workers during the
+// active generation. Each `ChainTask` owns disjoint `*mut SignalNode` pointers
+// (verified by stage construction) and reads only completed earlier-stage or
+// earlier-in-chain slices.
+unsafe impl Sync for PoolShared {}
+unsafe impl Send for PoolShared {}
+
+struct GraphWorkerPool {
+    shared: Arc<PoolShared>,
+    workers: Vec<JoinHandle<()>>,
+    generation: usize,
+    /// Reusable per-stage task buffer so dispatch allocates nothing in steady state.
+    task_scratch: Vec<ChainTask>,
+}
+
+impl GraphWorkerPool {
+    fn new(worker_count: usize) -> Self {
+        let shared = Arc::new(PoolShared {
+            job: UnsafeCell::new(None),
+            generation: AtomicUsize::new(0),
+            next_task: AtomicUsize::new(0),
+            done_tasks: AtomicUsize::new(0),
+            wake_lock: Mutex::new(0),
+            wake_cv: Condvar::new(),
+        });
+        let mut workers = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let shared_w = Arc::clone(&shared);
+            workers.push(std::thread::spawn(move || {
+                let mut pool = BufferPool::new(0, 0);
+                let mut seen_gen = 0usize;
+                loop {
+                    let mut cur_gen = shared_w.generation.load(Ordering::Acquire);
+                    if cur_gen == seen_gen {
+                        // Brief spin keeps consecutive 256-sample offline blocks sub-microsecond.
+                        for _ in 0..256 {
+                            std::hint::spin_loop();
+                            cur_gen = shared_w.generation.load(Ordering::Acquire);
+                            if cur_gen != seen_gen {
+                                break;
+                            }
+                        }
+                    }
+                    if cur_gen == seen_gen {
+                        let mut guard = shared_w.wake_lock.lock().unwrap();
+                        while {
+                            cur_gen = shared_w.generation.load(Ordering::Acquire);
+                            cur_gen == seen_gen
+                        } {
+                            guard = shared_w.wake_cv.wait(guard).unwrap();
+                        }
+                    }
+                    if cur_gen == usize::MAX {
+                        break;
+                    }
+                    seen_gen = cur_gen;
+                    Self::run_work(&shared_w, &mut pool);
+                }
+            }));
+        }
+        Self {
+            shared,
+            workers,
+            generation: 0,
+            task_scratch: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn run_work(shared: &PoolShared, pool: &mut BufferPool) {
+        // SAFETY: While `generation` is active, `job` is immutable and valid.
+        let Some(job) = (unsafe { &*shared.job.get() }) else {
+            return;
+        };
+        let tasks = unsafe { std::slice::from_raw_parts(job.tasks_ptr, job.tasks_len) };
+        let tempo_map = unsafe { std::slice::from_raw_parts(job.ctx.tempo_map_ptr, job.ctx.tempo_map_len) };
+        let mod_sources = unsafe { job.ctx.mod_sources_ptr.as_ref() };
+        let ctx = ProcessContext {
+            sample_rate: job.ctx.sample_rate,
+            block_size: job.ctx.block_size,
+            channels: job.ctx.channels,
+            buffers: pool,
+            time_samples: job.ctx.time_samples,
+            tempo: job.ctx.tempo,
+            time_sig: job.ctx.time_sig,
+            tempo_map,
+            mod_sources,
+        };
+        loop {
+            let idx = shared.next_task.fetch_add(1, Ordering::Relaxed);
+            if idx >= tasks.len() {
+                break;
+            }
+            for step in &tasks[idx].steps {
+                // SAFETY: Each `SignalNode` pointer belongs exclusively to this task.
+                let node = unsafe { &mut *step.node };
+                node.processor.process(&ctx, &step.inputs, &mut node.output);
+                node.ran = true;
+            }
+            shared.done_tasks.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    fn execute(&mut self, tasks: &[ChainTask], ctx: SharedCtx, main_pool: &mut BufferPool) {
+        let len = tasks.len();
+        if len == 0 {
+            return;
+        }
+        self.shared.next_task.store(0, Ordering::Relaxed);
+        self.shared.done_tasks.store(0, Ordering::Relaxed);
+        // SAFETY: All workers are idle from the previous generation.
+        unsafe {
+            *self.shared.job.get() = Some(BatchJob {
+                tasks_ptr: tasks.as_ptr(),
+                tasks_len: len,
+                ctx,
+            });
+        }
+        self.generation += 1;
+        let next_gen = self.generation;
+        self.shared.generation.store(next_gen, Ordering::Release);
+        {
+            let mut guard = self.shared.wake_lock.lock().unwrap();
+            *guard = next_gen;
+        }
+        self.shared.wake_cv.notify_all();
+
+        // Main thread also steals and executes tasks.
+        Self::run_work(&self.shared, main_pool);
+
+        while self.shared.done_tasks.load(Ordering::Acquire) < len {
+            std::hint::spin_loop();
+        }
+        // SAFETY: All workers have finished reading `job`.
+        unsafe {
+            *self.shared.job.get() = None;
+        }
+    }
+}
+
+impl Drop for GraphWorkerPool {
+    fn drop(&mut self) {
+        self.shared.generation.store(usize::MAX, Ordering::Release);
+        {
+            let mut guard = self.shared.wake_lock.lock().unwrap();
+            *guard = usize::MAX;
+        }
+        self.shared.wake_cv.notify_all();
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
 }
 
 impl SignalGraph {
@@ -962,6 +1167,8 @@ impl SignalGraph {
             busses: std::collections::BTreeMap::new(),
             master_levels: HashMap::new(),
             exclusive_bus_inputs: HashSet::new(),
+            stages: Vec::new(),
+            worker_pool: None,
         }
     }
 
@@ -1177,6 +1384,77 @@ impl SignalGraph {
             }
         }
         self.live = live;
+        self.rebuild_stages();
+    }
+
+    /// Partition `self.live` into topological waves of independent linear chains
+    /// so independent tracks (e.g. voice pool -> stereo FX) run concurrently.
+    fn rebuild_stages(&mut self) {
+        self.stages.clear();
+        if self.live.is_empty() {
+            return;
+        }
+        let live_set: HashSet<NodeId> = self.live.iter().copied().collect();
+        let mut live_in: HashMap<NodeId, Vec<NodeId>> = HashMap::with_capacity(self.live.len());
+        let mut live_out: HashMap<NodeId, Vec<NodeId>> = HashMap::with_capacity(self.live.len());
+        for &id in &self.live {
+            let ins: Vec<NodeId> = self
+                .nodes
+                .get(&id)
+                .map(|n| n.inputs.iter().copied().filter(|inp| live_set.contains(inp)).collect())
+                .unwrap_or_default();
+            for &inp in &ins {
+                live_out.entry(inp).or_default().push(id);
+            }
+            live_in.insert(id, ins);
+        }
+
+        // Fuse linear 1-to-1 chains in topological order.
+        let mut chains: Vec<Vec<NodeId>> = Vec::new();
+        let mut node_to_chain: HashMap<NodeId, usize> = HashMap::with_capacity(self.live.len());
+        for &id in &self.live {
+            let ins = &live_in[&id];
+            let continued = if ins.len() == 1 {
+                let prev = ins[0];
+                if live_out.get(&prev).is_some_and(|outs| outs.len() == 1) {
+                    node_to_chain.get(&prev).copied()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(cidx) = continued {
+                chains[cidx].push(id);
+                node_to_chain.insert(id, cidx);
+            } else {
+                let cidx = chains.len();
+                chains.push(vec![id]);
+                node_to_chain.insert(id, cidx);
+            }
+        }
+
+        // Compute topological depth (stage) of each chain.
+        let mut chain_stage = vec![0usize; chains.len()];
+        let mut max_stage = 0usize;
+        for (cidx, chain) in chains.iter().enumerate() {
+            let head = chain[0];
+            let mut stage = 0usize;
+            for &inp in &live_in[&head] {
+                if let Some(&pred_chain) = node_to_chain.get(&inp) {
+                    if pred_chain != cidx {
+                        stage = stage.max(chain_stage[pred_chain] + 1);
+                    }
+                }
+            }
+            chain_stage[cidx] = stage;
+            max_stage = max_stage.max(stage);
+        }
+
+        self.stages.resize_with(max_stage + 1, Vec::new);
+        for (cidx, chain) in chains.into_iter().enumerate() {
+            self.stages[chain_stage[cidx]].push(chain);
+        }
     }
 
     /// Whether a node the graph runs still holds sound (see
@@ -1234,31 +1512,114 @@ impl SignalGraph {
             }
         }
 
-        let mut inputs = std::mem::take(&mut self.input_scratch);
-        for idx in 0..self.live.len() {
-            let id = self.live[idx];
-            inputs.clear();
-            if let Some(node) = self.nodes.get(&id) {
-                for input_id in &node.inputs {
-                    if let Some(input_node) = self.nodes.get(input_id) {
-                        // SAFETY: a node is never its own input, so the
-                        // slice does not alias the output written below, and
-                        // the node map is not changed while the slice lives.
-                        // `inputs` is cleared before this block returns.
-                        let slice: &'static [f32] = unsafe {
-                            std::slice::from_raw_parts(input_node.output.as_ptr(), input_node.output.len())
-                        };
-                        inputs.push(slice);
-                    }
+        let has_parallel_stage = self.stages.iter().any(|s| s.len() >= 2);
+        if has_parallel_stage && self.blocks_processed >= 8 {
+            if self.worker_pool.is_none() {
+                let avail = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+                if avail >= 2 {
+                    self.worker_pool = Some(GraphWorkerPool::new((avail.min(6) - 1).max(1)));
                 }
             }
-            if let Some(node) = self.nodes.get_mut(&id) {
-                node.processor.process(ctx, &inputs, &mut node.output);
-                node.ran = true;
-            }
         }
-        inputs.clear();
-        self.input_scratch = inputs;
+
+        if let Some(mut pool) = self.worker_pool.take() {
+            let shared_ctx = SharedCtx {
+                sample_rate: ctx.sample_rate,
+                block_size: ctx.block_size,
+                channels: ctx.channels,
+                time_samples: ctx.time_samples,
+                tempo: ctx.tempo,
+                time_sig: ctx.time_sig,
+                tempo_map_ptr: ctx.tempo_map.as_ptr(),
+                tempo_map_len: ctx.tempo_map.len(),
+                mod_sources_ptr: ctx.mod_sources.map_or(std::ptr::null(), |m| m as *const _),
+            };
+            let mut tasks = std::mem::take(&mut pool.task_scratch);
+            for stage in &self.stages {
+                if stage.len() == 1 {
+                    let mut inputs = std::mem::take(&mut self.input_scratch);
+                    for &id in &stage[0] {
+                        inputs.clear();
+                        if let Some(node) = self.nodes.get(&id) {
+                            for input_id in &node.inputs {
+                                if let Some(input_node) = self.nodes.get(input_id) {
+                                    let slice: &'static [f32] = unsafe {
+                                        std::slice::from_raw_parts(
+                                            input_node.output.as_ptr(),
+                                            input_node.output.len(),
+                                        )
+                                    };
+                                    inputs.push(slice);
+                                }
+                            }
+                        }
+                        if let Some(node) = self.nodes.get_mut(&id) {
+                            node.processor.process(ctx, &inputs, &mut node.output);
+                            node.ran = true;
+                        }
+                    }
+                    inputs.clear();
+                    self.input_scratch = inputs;
+                } else {
+                    tasks.clear();
+                    for chain in stage {
+                        let mut steps = Vec::with_capacity(chain.len());
+                        for &id in chain {
+                            if let Some(node_ref) = self.nodes.get(&id) {
+                                let mut step_inputs = Vec::with_capacity(node_ref.inputs.len());
+                                for input_id in &node_ref.inputs {
+                                    if let Some(input_node) = self.nodes.get(input_id) {
+                                        let slice: &'static [f32] = unsafe {
+                                            std::slice::from_raw_parts(
+                                                input_node.output.as_ptr(),
+                                                input_node.output.len(),
+                                            )
+                                        };
+                                        step_inputs.push(slice);
+                                    }
+                                }
+                                let node_ptr = node_ref as *const SignalNode as *mut SignalNode;
+                                steps.push(StepTask {
+                                    node: node_ptr,
+                                    inputs: step_inputs,
+                                });
+                            }
+                        }
+                        tasks.push(ChainTask { steps });
+                    }
+                    pool.execute(&tasks, shared_ctx, ctx.buffers);
+                }
+            }
+            tasks.clear();
+            pool.task_scratch = tasks;
+            self.worker_pool = Some(pool);
+        } else {
+            let mut inputs = std::mem::take(&mut self.input_scratch);
+            for idx in 0..self.live.len() {
+                let id = self.live[idx];
+                inputs.clear();
+                if let Some(node) = self.nodes.get(&id) {
+                    for input_id in &node.inputs {
+                        if let Some(input_node) = self.nodes.get(input_id) {
+                            // SAFETY: a node is never its own input, so the
+                            // slice does not alias the output written below, and
+                            // the node map is not changed while the slice lives.
+                            // `inputs` is cleared before this block returns.
+                            let slice: &'static [f32] = unsafe {
+                                std::slice::from_raw_parts(input_node.output.as_ptr(), input_node.output.len())
+                            };
+                            inputs.push(slice);
+                        }
+                    }
+                }
+                if let Some(node) = self.nodes.get_mut(&id) {
+                    node.processor.process(ctx, &inputs, &mut node.output);
+                    node.ran = true;
+                }
+            }
+            inputs.clear();
+            self.input_scratch = inputs;
+        }
         for idx in 0..self.live.len() {
             if let Some(node) = self.nodes.get_mut(&self.live[idx]) {
                 node.processor.hand_back(&mut self.retirer);

@@ -43,11 +43,18 @@ pub(super) fn apply_tilt(channels: &mut [Vec<f32>], controls: &Controls, sample_
         return;
     }
     let length = channels.first().map_or(0, Vec::len);
-    let frames = Frames::new(sample_rate);
+    let frames = Frames::cached(sample_rate);
     let bins = frames.size / 2 + 1;
     let bin_hz = sample_rate as f64 / frames.size as f64;
-    let tilt_db: Vec<f64> = (0..bins).map(|k| tilt_db_at_tension_one(k as f64 * bin_hz)).collect();
+    let tilt_ln: Vec<f64> = (0..bins)
+        .map(|k| tilt_db_at_tension_one(k as f64 * bin_hz) * (std::f64::consts::LN_10 / 20.0))
+        .collect();
+    let low_end = ((LOWEST_HZ / bin_hz).floor() as usize + 1).min(bins);
+    let high_start = ((HIGHEST_HZ / bin_hz).ceil() as usize).min(bins);
+    let low_ln = tilt_db_at_tension_one(LOWEST_HZ) * (std::f64::consts::LN_10 / 20.0);
+    let high_ln = tilt_db_at_tension_one(HIGHEST_HZ) * (std::f64::consts::LN_10 / 20.0);
     let mut spectrum = vec![Complex::new(0.0f32, 0.0); frames.size];
+    let mut scratch = frames.make_scratch();
     let mut gains = vec![0.0f32; bins];
 
     for channel in channels.iter_mut() {
@@ -57,13 +64,19 @@ pub(super) fn apply_tilt(channels: &mut [Vec<f32>], controls: &Controls, sample_
             if tension == 0.0 || frames.covered(start, length).is_empty() {
                 continue;
             }
-            for (gain, &db) in gains.iter_mut().zip(&tilt_db) {
-                *gain = (10f64.powf(tension * db / 20.0) - 1.0) as f32;
+            let low_gain = ((tension * low_ln).exp() - 1.0) as f32;
+            gains[..low_end].fill(low_gain);
+            for k in low_end..high_start {
+                gains[k] = ((tension * tilt_ln[k]).exp() - 1.0) as f32;
+            }
+            if high_start < bins {
+                let high_gain = ((tension * high_ln).exp() - 1.0) as f32;
+                gains[high_start..].fill(high_gain);
             }
             frames.read(channel, start, &mut spectrum);
-            frames.forward(&mut spectrum);
+            frames.forward_with_scratch(&mut spectrum, &mut scratch);
             scale_bins(&mut spectrum, &gains);
-            frames.add_back(&mut spectrum, start, &mut change, 1.0);
+            frames.add_back_with_scratch(&mut spectrum, &mut scratch, start, &mut change, 1.0);
         }
         for (sample, delta) in channel.iter_mut().zip(&change) {
             *sample += delta;

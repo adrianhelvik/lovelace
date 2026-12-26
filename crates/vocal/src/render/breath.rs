@@ -46,14 +46,21 @@ pub(super) fn add_breath(channels: &mut [Vec<f32>], controls: &Controls, voiced:
         return;
     }
 
-    let frames = Frames::new(sample_rate);
+    let frames = Frames::cached(sample_rate);
     let mut generator = Noise::new(NOISE_SEED);
     let noise: Vec<f32> = (0..length).map(|_| generator.sample()).collect();
     let mut voice = vec![Complex::new(0.0f32, 0.0); frames.size];
     let mut shaped = vec![Complex::new(0.0f32, 0.0); frames.size];
+    let mut scratch = frames.make_scratch();
 
-    let reference = loudest(channels).clone();
-    let mut reference_frame = vec![Complex::new(0.0f32, 0.0); frames.size];
+    let multi = channels.len() > 1;
+    let reference = if multi { loudest(channels).clone() } else { Vec::new() };
+    let mut reference_frame = if multi {
+        vec![Complex::new(0.0f32, 0.0); frames.size]
+    } else {
+        Vec::new()
+    };
+    let inv_size = 1.0 / frames.size as f32;
     for channel in channels.iter_mut() {
         let mut breath = vec![0.0f32; length];
         let mut polarity = 1.0f32;
@@ -71,39 +78,52 @@ pub(super) fn add_breath(channels: &mut [Vec<f32>], controls: &Controls, voiced:
             if voice_power <= 0.0 {
                 continue;
             }
-            // How this channel moves with the reference in this frame, from
-            // -1 (opposite) to 1 (together). The sign of the noise follows it,
-            // and it only changes once the channel is clearly on the other side.
-            frames.read(&reference, start, &mut reference_frame);
-            let together: f32 = voice.iter().zip(&reference_frame).map(|(own, other)| own.re * other.re).sum();
-            let reference_power: f32 = reference_frame.iter().map(|c| c.re * c.re).sum();
-            let correlation = together / (voice_power * reference_power).sqrt().max(f32::MIN_POSITIVE);
-            if correlation < -POLARITY_SWITCH {
-                polarity = -1.0;
-            } else if correlation > POLARITY_SWITCH {
-                polarity = 1.0;
+            if multi {
+                // How this channel moves with the reference in this frame, from
+                // -1 (opposite) to 1 (together). The sign of the noise follows it,
+                // and it only changes once the channel is clearly on the other side.
+                frames.read(&reference, start, &mut reference_frame);
+                let together: f32 = voice.iter().zip(&reference_frame).map(|(own, other)| own.re * other.re).sum();
+                let reference_power: f32 = reference_frame.iter().map(|c| c.re * c.re).sum();
+                let correlation = together / (voice_power * reference_power).sqrt().max(f32::MIN_POSITIVE);
+                if correlation < -POLARITY_SWITCH {
+                    polarity = -1.0;
+                } else if correlation > POLARITY_SWITCH {
+                    polarity = 1.0;
+                }
             }
-            frames.forward(&mut voice);
+            frames.forward_with_scratch(&mut voice, &mut scratch);
             let envelope = harmonic_envelope(&voice, f0, sample_rate);
 
             frames.read(&noise, start, &mut shaped);
-            frames.forward(&mut shaped);
-            for (k, bin) in shaped.iter_mut().enumerate() {
-                *bin *= envelope[k.min(frames.size - k)];
+            frames.forward_with_scratch(&mut shaped, &mut scratch);
+            let half = frames.size / 2;
+            shaped[0] *= envelope[0];
+            for k in 1..half {
+                let g = envelope[k];
+                shaped[k] *= g;
+                shaped[frames.size - k] *= g;
             }
+            shaped[half] *= envelope[half];
             // Since the noise frame was windowed before filtering, the power of
             // its spectrum compares with the power of the windowed voice frame.
-            let noise_power: f32 = shaped.iter().map(|c| c.norm_sqr()).sum::<f32>() / frames.size as f32;
+            let noise_power: f32 = shaped.iter().map(|c| c.norm_sqr()).sum::<f32>() * inv_size;
             if noise_power <= 0.0 {
                 continue;
             }
-            frames.add_back(&mut shaped, start, &mut breath, polarity * (voice_power / noise_power).sqrt());
+            frames.add_back_with_scratch(
+                &mut shaped,
+                &mut scratch,
+                start,
+                &mut breath,
+                polarity * (voice_power / noise_power).sqrt(),
+            );
         }
 
         for ((sample, &noise), &a) in channel.iter_mut().zip(&breath).zip(&amount) {
             if a > 0.0 {
-                let angle = std::f32::consts::FRAC_PI_2 * a;
-                *sample = *sample * angle.cos() + noise * angle.sin();
+                let (s, c) = (std::f32::consts::FRAC_PI_2 * a).sin_cos();
+                *sample = *sample * c + noise * s;
             }
         }
     }

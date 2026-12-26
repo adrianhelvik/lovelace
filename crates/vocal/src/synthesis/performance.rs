@@ -230,6 +230,60 @@ impl Plan {
         }
         a.blend(b, (sample % STEP) as f32 / STEP as f32)
     }
+
+    /// Incremental sequential cursor starting at `start_sample`, avoiding
+    /// per-sample division, modulo, and bounds checks during span rendering.
+    pub fn controls_cursor(&self, start_sample: usize) -> ControlsCursor<'_> {
+        let last_sample = self.samples.saturating_sub(1);
+        let s = start_sample.min(last_sample);
+        let frame = s / STEP;
+        let sub = s % STEP;
+        let a = self.frames[frame];
+        let b = self.frames[frame + 1];
+        ControlsCursor {
+            frames: &self.frames,
+            last_frame: last_sample / STEP,
+            last_sub: last_sample % STEP,
+            frame,
+            sub,
+            a,
+            b,
+            interpolate: a.hz != 0.0 && b.hz != 0.0,
+        }
+    }
+}
+
+pub(super) struct ControlsCursor<'a> {
+    frames: &'a [Controls],
+    last_frame: usize,
+    last_sub: usize,
+    frame: usize,
+    sub: usize,
+    a: Controls,
+    b: Controls,
+    interpolate: bool,
+}
+
+impl ControlsCursor<'_> {
+    #[inline(always)]
+    pub(super) fn next(&mut self) -> Controls {
+        let out = if self.interpolate && self.sub != 0 {
+            self.a.blend(self.b, self.sub as f32 * (1.0 / STEP as f32))
+        } else {
+            self.a
+        };
+        if self.frame < self.last_frame || self.sub < self.last_sub {
+            self.sub += 1;
+            if self.sub == STEP {
+                self.sub = 0;
+                self.frame += 1;
+                self.a = self.frames[self.frame];
+                self.b = self.frames[self.frame + 1];
+                self.interpolate = self.a.hz != 0.0 && self.b.hz != 0.0;
+            }
+        }
+        out
+    }
 }
 
 fn seconds(samples: usize) -> f64 {

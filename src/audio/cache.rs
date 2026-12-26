@@ -141,6 +141,24 @@ impl<K: Hash + Eq + Clone, V: Clone> ComputeCache<K, V> {
         lock(&self.state).entries.get(key).is_some_and(|entry| entry.ready)
     }
 
+    /// Return a finished cached value for `key` immediately without computing.
+    pub fn get_ready(&self, key: &K) -> Option<V> {
+        let slot = {
+            let mut state = lock(&self.state);
+            let tick = state.tick + 1;
+            let entry = state.entries.get_mut(key)?;
+            if !entry.ready {
+                return None;
+            }
+            entry.last_used = tick;
+            let slot = Arc::clone(&entry.slot);
+            state.tick = tick;
+            slot
+        };
+        let out = lock(&slot).clone();
+        out
+    }
+
     /// The slot of `key`, created empty when the key is new. The lookup counts
     /// as a use of the key.
     fn slot_for(&self, key: &K) -> Slot<V> {

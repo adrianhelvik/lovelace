@@ -1152,6 +1152,7 @@ impl AudioEngine {
 
         // Process signal graph (inline expressions like `saw(440hz) -> lpf(1000)`).
         // Injectable drum nodes are now populated so their audio flows through bus FX.
+        let mut graph_has_signal = false;
         self.graph_output_buffer.resize(block_size, 0.0);
         {
             let mut ctx = ProcessContext {
@@ -1166,6 +1167,7 @@ impl AudioEngine {
                 mod_sources: mod_sources_opt,
             };
             if let Some(graph_out) = self.graph.process(&mut ctx) {
+                graph_has_signal = true;
                 if graph_out.len() >= 2 * block_size {
                     // A two-lane output node: play the mid of its two lanes.
                     let (l, r) = graph_out.split_at(block_size);
@@ -1179,23 +1181,26 @@ impl AudioEngine {
                         self.graph_output_buffer[len..].fill(0.0);
                     }
                 }
-            } else {
-                self.graph_output_buffer.fill(0.0);
             }
         }
 
         // Per-track voice rendering: process each registered track independently.
-        self.track_mix_buffer.resize(block_size, 0.0);
-        self.track_mix_buffer.fill(0.0);
-        self.track_mix_left_buffer.resize(block_size, 0.0);
-        self.track_mix_left_buffer.fill(0.0);
-        self.track_mix_right_buffer.resize(block_size, 0.0);
-        self.track_mix_right_buffer.fill(0.0);
+        if stereo_output {
+            self.track_mix_left_buffer.resize(block_size, 0.0);
+            self.track_mix_left_buffer.fill(0.0);
+            self.track_mix_right_buffer.resize(block_size, 0.0);
+            self.track_mix_right_buffer.fill(0.0);
+        } else {
+            self.track_mix_buffer.resize(block_size, 0.0);
+            self.track_mix_buffer.fill(0.0);
+        }
         // track_buffer is already resized above (pre-injection pass).
         // active_track_flags already computed above.
         let has_global_effects = !self.active_effects.is_empty();
 
-        self.track_buffer_right.resize(block_size, 0.0);
+        if !self.tracks.is_empty() {
+            self.track_buffer_right.resize(block_size, 0.0);
+        }
         let clock = stereo::BlockClock {
             sample_rate,
             time_samples: self.time_samples,
@@ -1464,8 +1469,6 @@ impl AudioEngine {
                     os.started = true;
                 }
                 let sub_len = block_size - local;
-                self.oneshot_buffer[..sub_len].fill(0.0);
-                self.oneshot_buffer_right[..sub_len].fill(0.0);
                 os.sampler.render_stereo(
                     sample_rate,
                     &mut self.oneshot_buffer[..sub_len],
@@ -1523,48 +1526,72 @@ impl AudioEngine {
         }
 
         // Process untracked voices (legacy path: voices without track_id).
-        let mut untracked_buffer = std::mem::take(&mut self.untracked_buffer);
-        untracked_buffer.resize(block_size, 0.0);
-        untracked_buffer.fill(0.0);
-
-        if has_untracked {
-            let untracked = self.voices.process_untracked(block_size, sample_rate);
-            let len = untracked_buffer.len().min(untracked.len());
-            untracked_buffer[..len].copy_from_slice(&untracked[..len]);
-        }
-
-        // Apply legacy global effects to untracked voices.
-        // Keep this path active if effects exist so stateful tails can decay.
+        let mut untracked_has_signal = false;
         if has_untracked || has_global_effects {
+            let mut untracked_buffer = std::mem::take(&mut self.untracked_buffer);
+            untracked_buffer.resize(block_size, 0.0);
+            if has_untracked {
+                let untracked = self.voices.process_untracked(block_size, sample_rate);
+                let len = untracked_buffer.len().min(untracked.len());
+                untracked_buffer[..len].copy_from_slice(&untracked[..len]);
+                if len < untracked_buffer.len() {
+                    untracked_buffer[len..].fill(0.0);
+                }
+            } else {
+                untracked_buffer.fill(0.0);
+            }
+            // Apply legacy global effects to untracked voices.
+            // Keep this path active if effects exist so stateful tails can decay.
             self.apply_effects(&mut untracked_buffer);
+            self.untracked_buffer = untracked_buffer;
+            untracked_has_signal = true;
         }
-        self.untracked_buffer = untracked_buffer;
 
         // Master FX chain — applied to the pre-output mix, post per-track
         // panning and untracked-voice summing. Runs on interleaved stereo, so
         // linked dynamics see both sides.
+        let mut master_interleaved = false;
         if !self.master_effects.is_empty() {
             self.feed_master_followers(block_size);
             // Pre-sum the untracked voices into the same mix the listener
             // will hear, so master FX sees the full pre-output signal.
             if stereo_output {
-                let mut left = std::mem::take(&mut self.track_mix_left_buffer);
-                let mut right = std::mem::take(&mut self.track_mix_right_buffer);
-                // Bake graph + untracked into L/R *before* the master FX so
-                // the chain processes the same signal that would have hit
-                // the speakers. (Per-track buffers already have vol/pan.)
-                for i in 0..block_size.min(left.len()).min(right.len()) {
-                    let g = self.graph_output_buffer[i];
-                    let u = self.untracked_buffer[i];
-                    left[i] += g + u;
-                    right[i] += g + u;
+                let n = block_size.min(self.track_mix_left_buffer.len()).min(self.track_mix_right_buffer.len());
+                if self.stereo_frames.len() < 2 * n {
+                    self.stereo_frames.resize(2 * n, 0.0);
                 }
-                Self::apply_stereo_effects(
+                let buf = &mut self.stereo_frames[..2 * n];
+                match (graph_has_signal, untracked_has_signal) {
+                    (false, false) => {
+                        for i in 0..n {
+                            buf[2 * i] = self.track_mix_left_buffer[i];
+                            buf[2 * i + 1] = self.track_mix_right_buffer[i];
+                        }
+                    }
+                    (true, false) => {
+                        for i in 0..n {
+                            let g = self.graph_output_buffer[i];
+                            buf[2 * i] = self.track_mix_left_buffer[i] + g;
+                            buf[2 * i + 1] = self.track_mix_right_buffer[i] + g;
+                        }
+                    }
+                    (false, true) => {
+                        for i in 0..n {
+                            let u = self.untracked_buffer[i];
+                            buf[2 * i] = self.track_mix_left_buffer[i] + u;
+                            buf[2 * i + 1] = self.track_mix_right_buffer[i] + u;
+                        }
+                    }
+                    (true, true) => {
+                        for i in 0..n {
+                            let gu = self.graph_output_buffer[i] + self.untracked_buffer[i];
+                            buf[2 * i] = self.track_mix_left_buffer[i] + gu;
+                            buf[2 * i + 1] = self.track_mix_right_buffer[i] + gu;
+                        }
+                    }
+                }
+                stereo::run_chain_interleaved(
                     &mut self.master_effects,
-                    &mut self.stereo_frames,
-                    &mut self.stereo_scratch,
-                    &mut left[..block_size],
-                    &mut right[..block_size],
                     stereo::BlockClock {
                         sample_rate,
                         time_samples: self.time_samples,
@@ -1574,18 +1601,25 @@ impl AudioEngine {
                         mod_sources: None,
                     },
                     &mut self.buffers,
+                    buf,
+                    &mut self.stereo_scratch,
                 );
-                // After master FX, the L/R buffers ARE the final mix —
-                // zero the other contributors so the output-assembly loop
-                // below doesn't double-sum.
-                self.track_mix_left_buffer = left;
-                self.track_mix_right_buffer = right;
-                self.graph_output_buffer.fill(0.0);
-                self.untracked_buffer.fill(0.0);
+                // Keep the post-FX interleaved stereo frames in `self.stereo_frames`
+                // so the output loop reads them directly without de-interleaving.
+                master_interleaved = true;
+                graph_has_signal = false;
+                untracked_has_signal = false;
             } else {
                 let mut mono = std::mem::take(&mut self.track_mix_buffer);
-                for i in 0..block_size.min(mono.len()) {
-                    mono[i] += self.graph_output_buffer[i] + self.untracked_buffer[i];
+                if graph_has_signal {
+                    for i in 0..block_size.min(mono.len()) {
+                        mono[i] += self.graph_output_buffer[i];
+                    }
+                }
+                if untracked_has_signal {
+                    for i in 0..block_size.min(mono.len()) {
+                        mono[i] += self.untracked_buffer[i];
+                    }
                 }
                 Self::apply_master_effects(
                     &mut self.master_effects,
@@ -1602,8 +1636,8 @@ impl AudioEngine {
                     &mut self.buffers,
                 );
                 self.track_mix_buffer = mono;
-                self.graph_output_buffer.fill(0.0);
-                self.untracked_buffer.fill(0.0);
+                graph_has_signal = false;
+                untracked_has_signal = false;
             }
         }
 
@@ -1618,27 +1652,64 @@ impl AudioEngine {
 
         if channels == 1 {
             for i in 0..frames {
-                let mixed = self.graph_output_buffer[i]
-                    + self.track_mix_buffer[i]
-                    + self.untracked_buffer[i];
+                let mut mixed = self.track_mix_buffer[i];
+                if graph_has_signal {
+                    mixed += self.graph_output_buffer[i];
+                }
+                if untracked_has_signal {
+                    mixed += self.untracked_buffer[i];
+                }
                 let gain = self.master_out[0].advance();
                 self.master_out[1].advance();
-                output[i] = self.finish_sample(mixed, gain);
+                let s = self.finish_sample(mixed, gain);
+                output[i] = s;
+                if s.abs() >= QUIET_LEVEL {
+                    self.quiet_frames = 0;
+                } else {
+                    self.quiet_frames += 1;
+                }
             }
-        } else {
-            for (i, frame) in output.chunks_exact_mut(channels).take(frames).enumerate() {
-                let graph = self.graph_output_buffer[i];
-                let untracked = self.untracked_buffer[i];
+        } else if master_interleaved && channels == 2 {
+            let mut quiet = self.quiet_frames;
+            for (frame, pair) in output[..frames * 2]
+                .chunks_exact_mut(2)
+                .zip(self.stereo_frames[..frames * 2].chunks_exact(2))
+            {
                 let gain_l = self.master_out[0].advance();
                 let gain_r = self.master_out[1].advance();
-                let left = self.finish_sample(
-                    graph + self.track_mix_left_buffer[i] + untracked,
-                    gain_l,
-                );
-                let right = self.finish_sample(
-                    graph + self.track_mix_right_buffer[i] + untracked,
-                    gain_r,
-                );
+                let left = self.finish_sample(pair[0], gain_l);
+                let right = self.finish_sample(pair[1], gain_r);
+                frame[0] = left;
+                frame[1] = right;
+                if left.abs() >= QUIET_LEVEL || right.abs() >= QUIET_LEVEL {
+                    quiet = 0;
+                } else {
+                    quiet += 1;
+                }
+            }
+            self.quiet_frames = quiet;
+        } else {
+            let mut quiet = self.quiet_frames;
+            for (i, frame) in output.chunks_exact_mut(channels).take(frames).enumerate() {
+                let (raw_l, raw_r) = if master_interleaved {
+                    (self.stereo_frames[2 * i], self.stereo_frames[2 * i + 1])
+                } else {
+                    let mut extra = 0.0;
+                    if graph_has_signal {
+                        extra += self.graph_output_buffer[i];
+                    }
+                    if untracked_has_signal {
+                        extra += self.untracked_buffer[i];
+                    }
+                    (
+                        self.track_mix_left_buffer[i] + extra,
+                        self.track_mix_right_buffer[i] + extra,
+                    )
+                };
+                let gain_l = self.master_out[0].advance();
+                let gain_r = self.master_out[1].advance();
+                let left = self.finish_sample(raw_l, gain_l);
+                let right = self.finish_sample(raw_r, gain_r);
                 frame[0] = left;
                 frame[1] = right;
                 if channels > 2 {
@@ -1649,15 +1720,13 @@ impl AudioEngine {
                         *sample = mono;
                     }
                 }
+                if frame.iter().any(|v| v.abs() >= QUIET_LEVEL) {
+                    quiet = 0;
+                } else {
+                    quiet += 1;
+                }
             }
-        }
-
-        for frame in output[..frames * channels].chunks_exact(channels) {
-            if frame.iter().any(|v| v.abs() >= QUIET_LEVEL) {
-                self.quiet_frames = 0;
-            } else {
-                self.quiet_frames += 1;
-            }
+            self.quiet_frames = quiet;
         }
 
         // Zero any tail samples if caller provided a non-block-sized buffer.

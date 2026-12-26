@@ -54,6 +54,7 @@ impl Time {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Noise(u32);
 
 impl Default for Noise {
@@ -75,6 +76,14 @@ impl Noise {
 /// instruments. Prepare the spatial targets once per phone.
 trait Instrument {
     type Gesture;
+    /// Exact number of `noise.sample()` draws performed by `radiate` per
+    /// sample, if constant and independent of state. Enables bit-exact
+    /// parallel rendering of phrases separated by rests when lungs are
+    /// unlimited.
+    const PARALLEL_NOISE_DRAWS: Option<usize> = None;
+    /// Whether this instrument reads `Sound::tract` (formants/bandwidths/nasal).
+    const NEEDS_TRACT: bool = true;
+
     fn new(voice: &Voice) -> Self;
     fn gesture(plan: &Plan, index: usize, phone: &Articulation) -> Self::Gesture;
 
@@ -161,13 +170,86 @@ fn perform<I: Instrument>(
     motor_noise: f32,
 ) -> Vec<f32> {
     let mut waveform = vec![0.0; plan.samples];
+    let scale = voice.tract_scale();
+    let airflow = voice.physical_larynx().relative_flow();
+    let velum = voice.anatomy.unwrap_or_default().velum;
+
+    // Split spans into independent non-rest phrase groups. When the instrument
+    // resets cleanly across rests (no finite lung budget) and consumes a fixed
+    // number of PRNG draws per sample, pre-advancing `(Motion, Noise)` lets all
+    // phrases render concurrently across CPU cores with bit-identical output.
+    if let Some(radiate_draws) = I::PARALLEL_NOISE_DRAWS.filter(|_| voice.lungs.is_none()) {
+        let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut g_start = 0;
+        for (i, span) in plan.spans.iter().enumerate() {
+            if span.symbol == ' ' {
+                if g_start < i {
+                    groups.push(g_start..i);
+                }
+                g_start = i + 1;
+            }
+        }
+        if g_start < plan.spans.len() {
+            groups.push(g_start..plan.spans.len());
+        }
+        if groups.len() >= 2 && plan.samples >= 24_000 {
+            let mut starts: Vec<(std::ops::Range<usize>, usize, usize, Motion, Noise)> =
+                Vec::with_capacity(groups.len());
+            let mut motion = Motion::default();
+            for group in groups {
+                let sample_start = plan.spans[group.start].start;
+                let sample_end = plan.spans[group.end - 1].end;
+                starts.push((group.clone(), sample_start, sample_end, motion, noise));
+                for span in &plan.spans[group] {
+                    let count = span.end - span.start;
+                    for _ in 0..count {
+                        motion.advance_only(&mut noise, motor_noise);
+                        for _ in 0..(radiate_draws + 1) {
+                            let _ = noise.sample();
+                        }
+                    }
+                }
+            }
+            let rendered: Vec<(usize, Vec<f32>)> = std::thread::scope(|s| {
+                let handles: Vec<_> = starts
+                    .into_iter()
+                    .map(|(group, sample_start, sample_end, mut motion, mut noise)| {
+                        s.spawn(move || {
+                            let mut buf = vec![0.0; sample_end - sample_start];
+                            render_phrase_group::<I>(
+                                plan,
+                                voice,
+                                frames,
+                                group,
+                                sample_start,
+                                &mut buf,
+                                &mut motion,
+                                &mut noise,
+                                motor_noise,
+                                scale,
+                                airflow,
+                                velum,
+                            );
+                            (sample_start, buf)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("voice phrase worker panicked"))
+                    .collect()
+            });
+            for (sample_start, buf) in rendered {
+                waveform[sample_start..sample_start + buf.len()].copy_from_slice(&buf);
+            }
+            return waveform;
+        }
+    }
+
     let mut instrument = I::new(voice);
     let mut dc = 0.0;
     let mut motion = Motion::default();
     let mut previous = None;
-    let scale = voice.tract_scale();
-    let airflow = voice.physical_larynx().relative_flow();
-    let velum = voice.anatomy.unwrap_or_default().velum;
 
     for (index, span) in plan.spans.iter().enumerate() {
         // Neither the pressure at the lips nor ringing from a preceding
@@ -178,65 +260,159 @@ fn perform<I: Instrument>(
             previous = None;
             continue;
         }
-        let before = index.checked_sub(1).map_or(' ', |i| plan.spans[i].symbol);
-        let after = plan.spans.get(index + 1).map_or(' ', |s| s.symbol);
-        let phone = Articulation::new(before, span, after, &voice.vowels);
-        let gesture = I::gesture(plan, index, &phone);
-        let posture = voice.profile.and_then(|profile| profile.vowel(span.symbol));
-        let mut jet = Turbulence::new(&phone, scale, voice.sibilance);
-        for (offset, sample) in waveform[span.start..span.end].iter_mut().enumerate() {
-            let time = Time {
-                elapsed: offset as f32 / RATE,
-                remaining: (span.end - span.start - offset - 1) as f32 / RATE,
-            };
-            let index = span.start + offset;
-            let mut controls = plan.controls(index);
-            let mut direction =
-                frames.and_then(|targets| PhysicalFrame::at(targets, index, controls.hz));
-            if let Some(frame) = &direction {
-                controls.hz = frame.pitch_hz;
-            }
-            let mut sound = phone.at(time, controls.song);
-            if let Some(last) = &previous {
-                sound.follow(last);
-            }
-            previous = Some(sound);
-            let effort = motion.shape(&mut sound, controls, time, &mut noise, motor_noise);
-            if let Some(posture) = &posture {
-                // Let the consonantal gestures own both boundaries. The
-                // fitted shape describes the nucleus, before a diphthong turns.
-                let edge = smooth(time.elapsed.min(time.remaining) / 0.025);
-                let glide = if span.symbol.is_ascii_uppercase() {
-                    sound.glide
-                } else {
-                    0.0
-                };
-                let amount = edge * (1.0 - glide) * mix(0.81, 1.0, controls.song);
-                let frame = direction.get_or_insert_with(|| PhysicalFrame {
-                    pitch_hz: controls.hz,
-                    ..PhysicalFrame::default()
-                });
-                posture.apply(frame, amount, velum);
-            }
-            let tone = Tone::new(controls, scale, effort, motion, direction);
-            let voice = instrument.radiate(&gesture, time, &sound, &tone, &mut noise);
-            let white = noise.sample();
-            let consonant = jet.as_mut().map_or(0.0, |jet| {
-                jet.sample(time, white)
-                    * airflow
-                    * phone.radiation(controls.song)
-                    * instrument.jet_gain(&gesture)
-            });
-            let signal = if let Some(frame) = &tone.direction {
-                (voice + consonant * amplitude(frame.jet_db)) * amplitude(frame.gain_db)
-            } else {
-                voice + consonant
-            };
-            dc += 0.007 * (signal - dc);
-            *sample = (signal - dc) * phone.gate(time) * controls.gain;
-        }
+        render_span::<I>(
+            plan,
+            voice,
+            frames,
+            index,
+            span,
+            &mut waveform[span.start..span.end],
+            &mut instrument,
+            &mut dc,
+            &mut motion,
+            &mut previous,
+            &mut noise,
+            motor_noise,
+            scale,
+            airflow,
+            velum,
+        );
     }
     waveform
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_phrase_group<I: Instrument>(
+    plan: &Plan,
+    voice: &Voice,
+    frames: Option<&[PhysicalFrame]>,
+    group: std::ops::Range<usize>,
+    sample_base: usize,
+    out: &mut [f32],
+    motion: &mut Motion,
+    noise: &mut Noise,
+    motor_noise: f32,
+    scale: f32,
+    airflow: f32,
+    velum: f32,
+) {
+    let mut instrument = I::new(voice);
+    let mut dc = 0.0;
+    let mut previous = None;
+    for index in group {
+        let span = &plan.spans[index];
+        let local_start = span.start - sample_base;
+        let local_end = span.end - sample_base;
+        render_span::<I>(
+            plan,
+            voice,
+            frames,
+            index,
+            span,
+            &mut out[local_start..local_end],
+            &mut instrument,
+            &mut dc,
+            motion,
+            &mut previous,
+            noise,
+            motor_noise,
+            scale,
+            airflow,
+            velum,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_span<I: Instrument>(
+    plan: &Plan,
+    voice: &Voice,
+    frames: Option<&[PhysicalFrame]>,
+    index: usize,
+    span: &Span,
+    out: &mut [f32],
+    instrument: &mut I,
+    dc: &mut f32,
+    motion: &mut Motion,
+    previous: &mut Option<Sound>,
+    noise: &mut Noise,
+    motor_noise: f32,
+    scale: f32,
+    airflow: f32,
+    velum: f32,
+) {
+    let before = index.checked_sub(1).map_or(' ', |i| plan.spans[i].symbol);
+    let after = plan.spans.get(index + 1).map_or(' ', |s| s.symbol);
+    let phone = Articulation::new(before, span, after, &voice.vowels);
+    let gesture = I::gesture(plan, index, &phone);
+    let posture = voice.profile.and_then(|profile| profile.vowel(span.symbol));
+    let mut jet = Turbulence::new(&phone, scale, voice.sibilance);
+    let mut controls_cursor = plan.controls_cursor(span.start);
+    let inv_rate = 1.0 / RATE;
+    let span_len = span.end - span.start;
+    for (offset, sample) in out.iter_mut().enumerate() {
+        let time = Time {
+            elapsed: offset as f32 * inv_rate,
+            remaining: (span_len - offset - 1) as f32 * inv_rate,
+        };
+        let sample_index = span.start + offset;
+        let mut controls = controls_cursor.next();
+        let mut direction =
+            frames.and_then(|targets| PhysicalFrame::at(targets, sample_index, controls.hz));
+        if let Some(frame) = &direction {
+            controls.hz = frame.pitch_hz;
+        }
+        let mut sound = if I::NEEDS_TRACT {
+            phone.at_for::<true>(time, controls.song)
+        } else {
+            phone.at_for::<false>(time, controls.song)
+        };
+        if let Some(last) = previous.as_ref() {
+            if I::NEEDS_TRACT {
+                sound.follow::<true>(last);
+            } else {
+                sound.follow::<false>(last);
+            }
+        }
+        *previous = Some(sound);
+        let effort = if I::NEEDS_TRACT {
+            motion.shape::<true>(&mut sound, controls, time, noise, motor_noise)
+        } else {
+            motion.shape::<false>(&mut sound, controls, time, noise, motor_noise)
+        };
+        if let Some(posture) = &posture {
+            // Let the consonantal gestures own both boundaries. The
+            // fitted shape describes the nucleus, before a diphthong turns.
+            let edge = smooth(time.elapsed.min(time.remaining) / 0.025);
+            let glide = if span.symbol.is_ascii_uppercase() {
+                sound.glide
+            } else {
+                0.0
+            };
+            let amount = edge * (1.0 - glide) * mix(0.81, 1.0, controls.song);
+            let frame = direction.get_or_insert_with(|| PhysicalFrame {
+                pitch_hz: controls.hz,
+                ..PhysicalFrame::default()
+            });
+            posture.apply(frame, amount, velum);
+        }
+        let tone = Tone::new(controls, scale, effort, *motion, direction);
+        let voice_out = instrument.radiate(&gesture, time, &sound, &tone, noise);
+        let white = noise.sample();
+        let consonant = jet.as_mut().map_or(0.0, |jet| {
+            jet.sample(time, white)
+                * airflow
+                * phone.radiation(controls.song)
+                * instrument.jet_gain(&gesture)
+        });
+        let signal = if let Some(frame) = &tone.direction {
+            (voice_out + consonant * amplitude(frame.jet_db)) * amplitude(frame.gain_db)
+        } else {
+            voice_out + consonant
+        };
+        *dc += 0.007 * (signal - *dc);
+        *sample = (signal - *dc) * phone.gate(time) * controls.gain;
+    }
 }
 
 fn amplitude(db: f32) -> f32 {
@@ -302,7 +478,17 @@ struct Motion {
 }
 
 impl Motion {
-    fn shape(
+    #[inline]
+    fn advance_only(&mut self, noise: &mut Noise, motor_noise: f32) {
+        let mut drive = || noise.sample() * motor_noise;
+        self.slow += (21.0 / RATE) * (drive() - self.slow);
+        self.fast += (95.0 / RATE) * (drive() - self.fast);
+        self.jaw += (31.0 / RATE) * (drive() - self.jaw);
+        self.tongue += (30.0 / RATE) * (drive() - self.tongue);
+    }
+
+    #[inline(always)]
+    fn shape<const NEEDS_TRACT: bool>(
         &mut self,
         sound: &mut Sound,
         controls: Controls,
@@ -322,7 +508,7 @@ impl Motion {
         let effort = 0.50 * pressure + 0.102 * amount * pulse;
         sound.voicing *= 1.0 + 0.095 * amount * pulse;
         sound.air += 0.025 * (1.0 - pulse) * amount;
-        if sound.vowel {
+        if NEEDS_TRACT && sound.vowel {
             let jaw = self.jaw * 31.0;
             let tongue = self.tongue * 26.0;
             let u = time.progress();
@@ -410,14 +596,14 @@ mod tests {
         let mut quiet = Motion::default();
         let mut noise = Noise::default();
         let mut quiet_noise = Noise::default();
-        ordinary.shape(
+        ordinary.shape::<true>(
             &mut ordinary_sound,
             Controls::default(),
             time,
             &mut noise,
             1.0,
         );
-        quiet.shape(
+        quiet.shape::<true>(
             &mut quiet_sound,
             Controls::default(),
             time,

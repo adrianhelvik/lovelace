@@ -625,6 +625,9 @@ pub struct VM {
     /// When set, `vocal(...)` records its edit and returns its input sample
     /// without running the vocal engine.
     vocal_dry_run: bool,
+    /// Background `speak()`/`sing()` renders started during evaluation, drained
+    /// before `VM::run()` returns so unused invalid calls still report errors.
+    pending_samples: Vec<super::value::SampleBuffer>,
     /// Graph nodes made by `adsr(...)` and `ar(...)`, with their envelope as
     /// (attack_s, decay_s, sustain_level, release_s). Each node passes audio
     /// through unchanged. It marks where the envelope sits in a synth chain.
@@ -713,6 +716,7 @@ impl VM {
             return_depth: None,
             vocal_edits: Vec::new(),
             vocal_dry_run: false,
+            pending_samples: Vec::new(),
             amp_envelope_stages: HashMap::new(),
             summed_effect_nodes: std::collections::HashSet::new(),
             drum_chain_heads: HashMap::new(),
@@ -1147,12 +1151,12 @@ impl VM {
                             "trim(sample, start_sec, end_sec) requires an end time in seconds",
                         )
                     })?;
-                    let clip = edit::trim(&sample.data, start, end);
+                    let clip = edit::trim(&*sample.resolve_data()?, start, end);
                     if sample.follow.is_some() {
                         return Err(follow_outside("trim"));
                     }
                     let value = SampleValue {
-                        data: Arc::new(clip),
+                        data: Arc::new(clip).into(),
                         name: sample.name.clone(),
                         strip: sample.strip.clone(),
                         route_bus: sample.route_bus.clone(),
@@ -1586,10 +1590,19 @@ impl VM {
         result
     }
 
-    fn speech_sample(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+    fn speech_sample(&mut self, name: &'static str, args: &[Value]) -> Result<Value, RuntimeError> {
         let score = self.speech_score(name, args)?;
-        let data = crate::audio::speech::render(&score)
-            .map_err(|error| RuntimeError::new(format!("{name}() {error}")))?;
+        let data = match crate::audio::speech::start_render(score) {
+            Ok(ready) => super::value::SampleBuffer::Ready(ready),
+            Err(pending) => {
+                let buf = super::value::SampleBuffer::Pending {
+                    call_name: name,
+                    pending,
+                };
+                self.pending_samples.push(buf.clone());
+                buf
+            }
+        };
         let value = SampleValue {
             data,
             name: name.to_owned(),
@@ -5491,7 +5504,7 @@ impl VM {
                 .unwrap_or_else(|| "sample".to_string());
 
             let sample_value = SampleValue {
-                data: sample_data,
+                data: sample_data.into(),
                 name,
                 strip: ClipStripSpec::default(),
                 route_bus: None,
@@ -5527,12 +5540,12 @@ impl VM {
                 RuntimeError::new("stretch() requires a number factor (e.g. stretch(s, 1.5))")
             })?;
 
-            let warped = warp::time_stretch(&sample.data, factor);
+            let warped = warp::time_stretch(&*sample.resolve_data()?, factor);
             if sample.follow.is_some() {
                 return Err(follow_outside("stretch"));
             }
             let value = SampleValue {
-                data: Arc::new(warped),
+                data: Arc::new(warped).into(),
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: sample.route_bus.clone(),
@@ -5554,9 +5567,9 @@ impl VM {
                 RuntimeError::new("pitch() requires a number of semitones (e.g. pitch(s, -3))")
             })?;
 
-            let shifted = warp::pitch_shift(&sample.data, semitones);
+            let shifted = warp::pitch_shift(&*sample.resolve_data()?, semitones);
             let value = SampleValue {
-                data: Arc::new(shifted),
+                data: Arc::new(shifted).into(),
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: sample.route_bus.clone(),
@@ -5586,12 +5599,12 @@ impl VM {
                 return Ok(args[0].clone());
             }
 
-            let edited = crate::audio::vocal::apply(&sample.data, &edit);
+            let edited = crate::audio::vocal::apply(&sample.resolve_data()?, &edit);
             if sample.follow.is_some() {
                 return Err(follow_outside("vocal"));
             }
             let value = SampleValue {
-                data: edited,
+                data: edited.into(),
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: sample.route_bus.clone(),
@@ -5687,9 +5700,9 @@ impl VM {
                 )
             })?;
 
-            let faded = edit::fade(&sample.data, fade_in, fade_out);
+            let faded = edit::fade(&*sample.resolve_data()?, fade_in, fade_out);
             let value = SampleValue {
-                data: Arc::new(faded),
+                data: Arc::new(faded).into(),
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: sample.route_bus.clone(),
@@ -5707,9 +5720,9 @@ impl VM {
                 .as_sample()
                 .ok_or_else(|| RuntimeError::new("normalize() requires a Sample argument"))?;
 
-            let out = edit::normalize(&sample.data);
+            let out = edit::normalize(&*sample.resolve_data()?);
             let value = SampleValue {
-                data: Arc::new(out),
+                data: Arc::new(out).into(),
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: sample.route_bus.clone(),
@@ -5730,9 +5743,9 @@ impl VM {
                 RuntimeError::new("gain() requires a number of decibels (e.g. gain(s, -3))")
             })?;
 
-            let out = edit::gain(&sample.data, db);
+            let out = edit::gain(&*sample.resolve_data()?, db);
             let value = SampleValue {
-                data: Arc::new(out),
+                data: Arc::new(out).into(),
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: sample.route_bus.clone(),
@@ -5748,7 +5761,7 @@ impl VM {
                 .as_sample()
                 .ok_or_else(|| RuntimeError::new("trigger_sample() requires a Sample argument"))?;
 
-            let processor = Box::new(OneShotSampler::new(sample.data.clone()));
+            let processor = Box::new(OneShotSampler::new(sample.resolve_data()?));
 
             let audio = vm
                 .audio
@@ -6018,12 +6031,12 @@ impl VM {
             use crate::audio::edit;
             use std::sync::Arc;
             if let Some(sample) = args.first().and_then(|v| v.as_sample()) {
-                let out = edit::reverse(&sample.data);
+                let out = edit::reverse(&*sample.resolve_data()?);
                 if sample.follow.is_some() {
                     return Err(follow_outside("reverse"));
                 }
                 let value = SampleValue {
-                    data: Arc::new(out),
+                    data: Arc::new(out).into(),
                     name: sample.name.clone(),
                     strip: sample.strip.clone(),
                     route_bus: sample.route_bus.clone(),
@@ -7228,7 +7241,7 @@ impl VM {
                         .unwrap_or(inserts.len()),
                 ),
             };
-            let data = sample.data.clone();
+            let data = sample.resolve_data()?;
             self.check_summed_part(&synth_name, &inserts[split..])?;
             let audio = self.audio.as_mut().unwrap();
             let block_size = audio.config.block_size;
@@ -7621,7 +7634,12 @@ impl VM {
             Ok(_) if self.audition_enabled() && !self.audition_found_song => {
                 Err(RuntimeError::new("--solo and --mute require a song played with play()."))
             }
-            Ok(v) => Ok(v),
+            Ok(v) => {
+                for pending in std::mem::take(&mut self.pending_samples) {
+                    pending.resolve().map_err(RuntimeError::new)?;
+                }
+                Ok(v)
+            }
             Err(mut err) => {
                 // Enrich the error with line number and stack trace using the
                 // call-frame state left intact at the point of failure.
@@ -8937,7 +8955,10 @@ impl VM {
                     // `|> volume/pan/<fx>`) is routed through that strip; a bare
                     // sample keeps the legacy direct-to-master one-shot path.
                     // See DAW sprint 565.
-                    let sample = value.as_sample().map(|sample| sample.data.clone());
+                    let sample = match value.as_sample() {
+                        Some(sample) => Some(sample.resolve_data()?),
+                        None => None,
+                    };
                     let route_bus = match &value {
                         Value::Sample(sample) => sample.route_bus.clone(),
                         _ => None,
@@ -12071,7 +12092,7 @@ mod tests {
             .expect("route_sample native should exist");
         let data = std::sync::Arc::new(crate::audio::sample::SampleData::empty());
         let sample = Value::Sample(vm.heap.alloc(SampleValue {
-            data: data.clone(),
+            data: data.clone().into(),
             name: "voice".to_string(),
             strip: ClipStripSpec {
                 volume: 0.4,
@@ -12089,7 +12110,7 @@ mod tests {
 
         let routed = (native.func)(&mut vm, &[sample, bus]).expect("route sample");
         let routed = routed.as_sample().expect("Sample result");
-        assert!(std::sync::Arc::ptr_eq(&routed.data, &data));
+        assert!(std::sync::Arc::ptr_eq(&routed.resolve_data().expect("data"), &data));
         assert_eq!(routed.name, "voice");
         assert_eq!(routed.strip.volume, 0.4);
         assert_eq!(routed.strip.pan, -0.25);

@@ -18,7 +18,8 @@
 //! bins, a triangle [`SMOOTHING_HZ`] wide on each side. One frame of noise has
 //! a ragged spectrum, and the average is what stays of it from frame to frame.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
@@ -51,21 +52,48 @@ pub(super) struct Frames {
     window: Vec<f32>,
     forward: Arc<dyn Fft<f32>>,
     inverse: Arc<dyn Fft<f32>>,
+    scratch_len: usize,
 }
 
+static FRAMES_CACHE: OnceLock<Mutex<HashMap<u32, Arc<Frames>>>> = OnceLock::new();
+
 impl Frames {
+    pub fn cached(sample_rate: u32) -> Arc<Self> {
+        let cache = FRAMES_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = cache.lock() {
+            if let Some(frames) = guard.get(&sample_rate) {
+                return Arc::clone(frames);
+            }
+        }
+        let built = Arc::new(Self::new(sample_rate));
+        if let Ok(mut guard) = cache.lock() {
+            return Arc::clone(guard.entry(sample_rate).or_insert(built));
+        }
+        built
+    }
+
     pub fn new(sample_rate: u32) -> Self {
         let size = ((FRAME_SECONDS * sample_rate as f64).ceil() as usize).next_power_of_two().clamp(64, 16_384);
         let window =
             (0..size).map(|i| (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / size as f64).cos()) as f32).collect();
         let mut planner = FftPlanner::<f32>::new();
+        let forward = planner.plan_fft_forward(size);
+        let inverse = planner.plan_fft_inverse(size);
+        let scratch_len = forward
+            .get_inplace_scratch_len()
+            .max(inverse.get_inplace_scratch_len());
         Self {
             size,
             hop: size / HOPS_PER_FRAME,
             window,
-            forward: planner.plan_fft_forward(size),
-            inverse: planner.plan_fft_inverse(size),
+            forward,
+            inverse,
+            scratch_len,
         }
+    }
+
+    pub fn make_scratch(&self) -> Vec<Complex<f32>> {
+        vec![Complex::default(); self.scratch_len]
     }
 
     /// The first sample of every frame. Frames start one frame minus one hop
@@ -86,6 +114,13 @@ impl Frames {
     /// The windowed frame of `signal` starting at `start`, as the real part of
     /// `frame`. Samples outside the signal are silence.
     pub fn read(&self, signal: &[f32], start: isize, frame: &mut [Complex<f32>]) {
+        if start >= 0 && (start as usize) + self.size <= signal.len() {
+            let src = &signal[start as usize..start as usize + self.size];
+            for ((dst, &x), &w) in frame.iter_mut().zip(src).zip(&self.window) {
+                *dst = Complex::new(x * w, 0.0);
+            }
+            return;
+        }
         for (i, value) in frame.iter_mut().enumerate() {
             let n = start + i as isize;
             let x = if n >= 0 && (n as usize) < signal.len() { signal[n as usize] } else { 0.0 };
@@ -93,15 +128,29 @@ impl Frames {
         }
     }
 
-    pub fn forward(&self, frame: &mut [Complex<f32>]) {
-        self.forward.process(frame);
+    pub fn forward_with_scratch(&self, frame: &mut [Complex<f32>], scratch: &mut [Complex<f32>]) {
+        self.forward.process_with_scratch(frame, scratch);
     }
 
     /// Turn a changed spectrum back into time, window it again, and add it to
     /// `output` from `start`, times `scale`.
-    pub fn add_back(&self, frame: &mut [Complex<f32>], start: isize, output: &mut [f32], scale: f32) {
-        self.inverse.process(frame);
+    pub fn add_back_with_scratch(
+        &self,
+        frame: &mut [Complex<f32>],
+        scratch: &mut [Complex<f32>],
+        start: isize,
+        output: &mut [f32],
+        scale: f32,
+    ) {
+        self.inverse.process_with_scratch(frame, scratch);
         let scale = scale / (self.size as f32 * SQUARED_WINDOW_SUM);
+        if start >= 0 && (start as usize) + self.size <= output.len() {
+            let dst = &mut output[start as usize..start as usize + self.size];
+            for ((out, value), &w) in dst.iter_mut().zip(frame.iter()).zip(&self.window) {
+                *out += value.re * w * scale;
+            }
+            return;
+        }
         for (i, value) in frame.iter().enumerate() {
             let n = start + i as isize;
             if n >= 0 && (n as usize) < output.len() {
@@ -138,8 +187,11 @@ pub(super) fn harmonic_envelope(spectrum: &[Complex<f32>], f0: f32, sample_rate:
         let centre = harmonic * spacing;
         let low = (centre - 0.5 * spacing).round().max(0.0) as usize;
         let high = ((centre + 0.5 * spacing).round() as usize).min(bins - 1);
-        let peak = spectrum[low..=high].iter().map(|c| c.norm()).fold(0.0f32, f32::max);
-        points.push((centre, peak));
+        let peak_sq = spectrum[low..=high]
+            .iter()
+            .map(|c| c.norm_sqr())
+            .fold(0.0f32, f32::max);
+        points.push((centre, peak_sq.sqrt()));
         harmonic += 1.0;
     }
     let tallest = points.iter().map(|p| p.1).fold(0.0f32, f32::max);
@@ -213,10 +265,11 @@ pub(crate) fn equalize(
     sample_rate: u32,
     mut response: impl FnMut(usize, f32, &mut [f32]) -> bool,
 ) {
-    let frames = Frames::new(sample_rate);
+    let frames = Frames::cached(sample_rate);
     let bin_hz = sample_rate as f32 / frames.size as f32;
     let mut gains = vec![1.0; frames.size / 2 + 1];
     let mut spectrum = vec![Complex::default(); frames.size];
+    let mut scratch = frames.make_scratch();
     let mut change = vec![0.0; audio.len()];
     for start in frames.starts(audio.len()) {
         let center = (start + (frames.size / 2) as isize).max(0) as usize;
@@ -224,7 +277,7 @@ pub(crate) fn equalize(
             continue;
         }
         frames.read(audio, start, &mut spectrum);
-        frames.forward(&mut spectrum);
+        frames.forward_with_scratch(&mut spectrum, &mut scratch);
         let mut before = 0.0;
         let mut after = 0.0;
         for (value, &gain) in spectrum.iter().zip(&gains) {
@@ -237,7 +290,7 @@ pub(crate) fn equalize(
             *gain = *gain * balance - 1.0;
         }
         scale_bins(&mut spectrum, &gains);
-        frames.add_back(&mut spectrum, start, &mut change, 1.0);
+        frames.add_back_with_scratch(&mut spectrum, &mut scratch, start, &mut change, 1.0);
     }
     for (sample, delta) in audio.iter_mut().zip(change) {
         *sample += delta;

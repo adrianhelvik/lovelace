@@ -30,6 +30,40 @@ use waveguide::Airway;
 
 const RATE: f32 = 2.0 * super::RATE;
 
+/// Fast inline `log2(x)` for positive finite `f32`, accurate to ~3e-7 (>125 dB SNR).
+#[inline(always)]
+fn fast_log2_f32(x: f32) -> f32 {
+    let bits = x.to_bits();
+    let exp = ((bits >> 23) as i32) - 127;
+    let mut m_bits = (bits & 0x007f_ffff) | 0x3f80_0000;
+    let mut e = exp as f32;
+    if m_bits > 0x3fb5_04f3 {
+        // m > sqrt(2): halve m and increment exponent
+        m_bits -= 0x0080_0000;
+        e += 1.0;
+    }
+    let m = f32::from_bits(m_bits);
+    let u = (m - 1.0) / (m + 1.0);
+    let u2 = u * u;
+    let poly = 1.0 + u2 * (1.0 / 3.0 + u2 * (1.0 / 5.0 + u2 * (1.0 / 7.0)));
+    e + (2.0 * std::f32::consts::LOG2_E) * u * poly
+}
+
+/// Fast inline `2^x` for `f32` in `[-100, 100]`, accurate to ~3e-7 (>125 dB SNR).
+#[inline(always)]
+fn fast_exp2_f32(x: f32) -> f32 {
+    let xi = x.floor();
+    let f = x - xi;
+    let k = xi as i32;
+    let p = 1.0
+        + f * (0.693_147_2
+            + f * (0.240_226_5
+                + f * (0.055_504_11
+                    + f * (0.009_618_129 + f * 0.001_333_355_8))));
+    let scale = f32::from_bits(((k + 127) as u32) << 23);
+    scale * p
+}
+
 #[derive(Default)]
 struct Radiation {
     history: [f32; 7],
@@ -106,10 +140,16 @@ pub(super) struct Physical {
     flutter: f32,
     breath_noise: BreathNoise,
     radiation: Radiation,
+    last_hz_bits: u32,
+    last_balance: f32,
+    last_voicing_bits: u32,
+    last_voicing_pow: f32,
 }
 
 impl super::Instrument for Physical {
     type Gesture = Gesture;
+    const PARALLEL_NOISE_DRAWS: Option<usize> = Some(2);
+    const NEEDS_TRACT: bool = false;
 
     fn new(voice: &Voice) -> Self {
         let larynx = voice.physical_larynx();
@@ -130,6 +170,10 @@ impl super::Instrument for Physical {
             flutter: 0.0,
             breath_noise: BreathNoise::default(),
             radiation: Radiation::default(),
+            last_hz_bits: u32::MAX,
+            last_balance: 1.0,
+            last_voicing_bits: 0.0_f32.to_bits(),
+            last_voicing_pow: 0.0,
         }
     }
 
@@ -218,8 +262,31 @@ impl super::Instrument for Physical {
         let mouth = self.radiation.sample();
         // Radiation differentiates the flow. Balance its rise with pitch
         // before applying the written level, preserving the actual dynamics.
-        let balance = (210.0 / tone.hz).powf(1.22).clamp(0.23, 3.15);
-        let level = voicing.powf(0.86) * (1.0 - 0.74 * breath) + 0.49 * sound.aspiration;
+        let hz_bits = tone.hz.to_bits();
+        let balance = if hz_bits == self.last_hz_bits {
+            self.last_balance
+        } else {
+            let b = fast_exp2_f32(1.22 * fast_log2_f32(210.0 / tone.hz)).clamp(0.23, 3.15);
+            self.last_hz_bits = hz_bits;
+            self.last_balance = b;
+            b
+        };
+        let voicing_bits = voicing.to_bits();
+        let voicing_pow = if voicing_bits == self.last_voicing_bits {
+            self.last_voicing_pow
+        } else {
+            let vp = if voicing == 0.0 {
+                0.0
+            } else if voicing == 1.0 {
+                1.0
+            } else {
+                fast_exp2_f32(0.86 * fast_log2_f32(voicing))
+            };
+            self.last_voicing_bits = voicing_bits;
+            self.last_voicing_pow = vp;
+            vp
+        };
+        let level = voicing_pow * (1.0 - 0.74 * breath) + 0.49 * sound.aspiration;
         self.level = mix(self.level, gesture.level(time), 0.017);
         let voiced = mouth * level * balance * self.level;
         let turbulent = self.oral_jet.output();

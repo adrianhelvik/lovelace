@@ -204,6 +204,7 @@ impl Folds {
         }
     }
 
+    #[inline(always)]
     fn prepare(
         &mut self,
         hz: f32,
@@ -306,36 +307,47 @@ impl Folds {
             return 0.0;
         };
         let mut flow = 0.0;
+        let no_spread = pose.longitudinal_spread == 0.0;
+        let taper = TAPER * pose.width_scale * pose.edge_scale;
+        let lip_r2 = (LIP_RADIUS * pose.width_scale * pose.rounding).powi(2);
+        let viscous_depth = VISCOUS_LENGTH * pose.thickness;
+        let jet_num = AIR_DENSITY * JET_LENGTH * pose.thickness;
+        let area_factor = 2.0 * pose.length;
+        let force_scale = pose.length * MEDIAL_THICKNESS * pose.thickness;
         for _ in 0..steps {
             let lower_gap = pose.rest + self.lower + pose.convergence;
             let upper_gap = pose.rest + self.upper;
-            let gap = opening(lower_gap, upper_gap, pose) + pose.leak;
+            let gap = if no_spread {
+                let separation = ((lower_gap - upper_gap).powi(2) + lip_r2).sqrt();
+                rounded_gap(0.5 * (lower_gap + upper_gap - separation), taper) + pose.leak
+            } else {
+                opening(lower_gap, upper_gap, pose) + pose.leak
+            };
 
             // Solve the inertance of the air in the constriction implicitly.
             // The acoustic load is evaluated along the same volume-flow axis.
-            self.glottal_area = 2.0 * pose.length * gap;
+            self.glottal_area = area_factor * gap;
             let area = self.glottal_area.max(3e-7);
-            let load = AIR_DENSITY * JET_LENGTH * pose.thickness / (dt * area);
+            let load = jet_num / (dt * area);
             self.flow = flow_with_geometry(
                 gap,
                 pressure + load * self.flow,
                 impedance + load,
                 pose.length,
-                VISCOUS_LENGTH * pose.thickness,
+                viscous_depth,
             );
             flow += self.flow;
 
             let transglottal = pressure - impedance * self.flow;
-            let pressure_force =
-                pose.length * MEDIAL_THICKNESS * pose.thickness * transglottal.max(0.0);
-            let drive = if pose.longitudinal_spread == 0.0 {
-                let (loss, exposed) = exposure(lower_gap, upper_gap, pose);
+            let pressure_force = force_scale * transglottal.max(0.0);
+            let drive = if no_spread {
+                let (loss, exposed) = exposure_with_taper(lower_gap, upper_gap, taper);
                 pressure_force * loss * exposed
             } else {
                 let mut fraction = 0.0;
                 for (position, weight) in LONGITUDINAL_STATIONS {
                     let offset = position * pose.longitudinal_spread;
-                    let (loss, exposed) = exposure(lower_gap + offset, upper_gap + offset, pose);
+                    let (loss, exposed) = exposure_with_taper(lower_gap + offset, upper_gap + offset, taper);
                     fraction += weight * (loss * exposed);
                 }
                 pressure_force * fraction
@@ -355,9 +367,10 @@ impl Folds {
             self.upper += dt * self.upper_velocity;
             self.track_pitch(previous_velocity, cycles, pose.width_scale, stiffness_trim);
         }
-        flow / steps as f32
+        if steps == 1 { flow } else { flow / steps as f32 }
     }
 
+    #[inline(always)]
     fn track_pitch(
         &mut self,
         previous_velocity: f32,
@@ -419,6 +432,7 @@ fn smooth(x: f32) -> f32 {
 }
 
 /// Average the positive opening around the rounded medial edges.
+#[inline(always)]
 fn opening(lower: f32, upper: f32, pose: Posture) -> f32 {
     let taper = TAPER * pose.width_scale * pose.edge_scale;
     let separation =
@@ -448,6 +462,7 @@ fn opening(lower: f32, upper: f32, pose: Posture) -> f32 {
 }
 
 /// Mean positive half-gap along a uniformly tapered edge.
+#[inline(always)]
 fn rounded_gap(gap: f32, taper: f32) -> f32 {
     if gap >= taper {
         gap
@@ -459,8 +474,8 @@ fn rounded_gap(gap: f32, taper: f32) -> f32 {
 /// Fraction of driving pressure at a station and fraction of the inferior
 /// edge exposed to that pressure. Use the same rounding as the aperture.
 /// The exposed fraction is the derivative of the mean positive gap.
-fn exposure(lower: f32, upper: f32, pose: Posture) -> (f32, f32) {
-    let taper = TAPER * pose.width_scale * pose.edge_scale;
+#[inline(always)]
+fn exposure_with_taper(lower: f32, upper: f32, taper: f32) -> (f32, f32) {
     let inlet = rounded_gap(lower, taper);
     if inlet == 0.0 {
         return (0.0, 0.0);
@@ -470,6 +485,14 @@ fn exposure(lower: f32, upper: f32, pose: Posture) -> (f32, f32) {
     (1.0 - (throat / inlet).powi(2), exposed)
 }
 
+#[cfg(test)]
+#[inline(always)]
+fn exposure(lower: f32, upper: f32, pose: Posture) -> (f32, f32) {
+    let taper = TAPER * pose.width_scale * pose.edge_scale;
+    exposure_with_taper(lower, upper, taper)
+}
+
+#[inline(always)]
 fn tissue_force(layer: usize, displacement: f32, velocity: f32, gap: f32, pose: Posture) -> f32 {
     let stretch = (displacement / (0.0012 * pose.width_scale))
         .powi(2)
@@ -500,6 +523,7 @@ fn tissue_force(layer: usize, displacement: f32, velocity: f32, gap: f32, pose: 
     elastic + contact - viscous
 }
 
+#[inline(always)]
 pub(super) fn flow_with_geometry(
     half_width: f32,
     pressure: f32,

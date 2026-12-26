@@ -111,9 +111,40 @@ impl Sampler {
 
         let rate_ratio = self.sample.sample_rate as f64 / sample_rate;
         let increment = rate_ratio * self.rate;
+        let len_f = self.sample.length_samples as f64;
+        let gain = self.gain as f32;
+
+        if self.sample.channels == 1 && !self.looping {
+            let buf = &self.sample.buffer;
+            let max_idx = self.sample.length_samples.saturating_sub(1);
+            let mut head = self.play_head;
+            for i in 0..n {
+                if head >= len_f {
+                    self.is_playing = false;
+                    left[i..n].fill(0.0);
+                    right[i..n].fill(0.0);
+                    self.play_head = head;
+                    return;
+                }
+                let idx = head as usize;
+                let frac = (head - idx as f64) as f32;
+                let s = if idx < max_idx {
+                    let s0 = buf[idx];
+                    s0 + (buf[idx + 1] - s0) * frac
+                } else {
+                    buf[max_idx]
+                };
+                let val = s * gain;
+                left[i] = val;
+                right[i] = val;
+                head += increment;
+            }
+            self.play_head = head;
+            return;
+        }
 
         for i in 0..n {
-            if self.play_head >= self.sample.length_samples as f64 {
+            if self.play_head >= len_f {
                 if self.looping {
                     self.play_head = 0.0;
                 } else {

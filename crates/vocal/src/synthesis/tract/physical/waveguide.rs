@@ -44,17 +44,39 @@ const VELUM_EXPANSION: [f32; 3] = [1.0, 0.68, 0.32];
 struct Junction {
     reflection: f32,
     transmission: f32,
+    // Pre-scaled by `loss` and `loss * warp` to shorten the critical path of
+    // Kelly-Lochbaum scattering to a single FMA per section.
+    rl: f32,
+    tl: f32,
+    rw: f32,
+    tw: f32,
 }
 
 impl Junction {
     fn new(left: f32, right: f32) -> Self {
-        let sum = left * left + right * right;
+        Self::with_scale(left, right, 1.0, 0.0)
+    }
+
+    #[inline(always)]
+    fn with_scale(left: f32, right: f32, loss: f32, warp: f32) -> Self {
+        let l2 = left * left;
+        let r2 = right * right;
+        let inv = 1.0 / (l2 + r2);
+        let reflection = (l2 - r2) * inv;
+        let transmission = (2.0 * left * right) * inv;
+        let rl = reflection * loss;
+        let tl = transmission * loss;
         Self {
-            reflection: (left * left - right * right) / sum,
-            transmission: 2.0 * left * right / sum,
+            reflection,
+            transmission,
+            rl,
+            tl,
+            rw: rl * warp,
+            tw: tl * warp,
         }
     }
 
+    #[inline(always)]
     fn scatter(self, incoming: f32, returning: f32) -> (f32, f32) {
         let left = self.reflection * incoming + self.transmission * returning;
         let right = self.transmission * incoming - self.reflection * returning;
@@ -120,8 +142,25 @@ impl<const N: usize> Tube<N> {
     }
 
     fn tune_junctions(&mut self) {
+        let loss = self.loss;
+        let warp = self.warp;
+        let sq = self.width.map(|w| w * w);
         for i in 1..N {
-            self.joints[i] = Junction::new(self.width[i - 1], self.width[i]);
+            let l2 = sq[i - 1];
+            let r2 = sq[i];
+            let inv = 1.0 / (l2 + r2);
+            let reflection = (l2 - r2) * inv;
+            let transmission = (2.0 * self.width[i - 1] * self.width[i]) * inv;
+            let rl = reflection * loss;
+            let tl = transmission * loss;
+            self.joints[i] = Junction {
+                reflection,
+                transmission,
+                rl,
+                tl,
+                rw: rl * warp,
+                tw: tl * warp,
+            };
         }
         // An open tube behaves as if it extends past the opening by
         // about 0.61 radii. The one-pole reflection supplies this delay.
@@ -133,37 +172,64 @@ impl<const N: usize> Tube<N> {
     /// the return give a round-trip delay of 2 / scale at low frequencies.
     /// Fractional lengths keep small formant shifts audible without moving
     /// a tongue contact by a whole section. At scale 1 this is a unit delay.
+    #[inline(always)]
     fn advance(&mut self, index: usize, input: f32) -> f32 {
         let output = self.forward[index] + self.warp * input;
         self.forward[index] = input - self.warp * output;
         output
     }
 
-    fn propagate(&mut self, range: Range<usize>, mut wave: f32) -> f32 {
-        let (mut previous, returning) = self.backward[range.start - 1..range.end]
-            .split_first_mut()
-            .unwrap();
-        for ((junction, delayed), next) in self.joints[range.clone()]
-            .iter()
-            .zip(&mut self.forward[range])
-            .zip(returning)
-        {
-            let (left, right) = junction.scatter(wave, *next);
-            *previous = left * self.loss;
-            previous = next;
-            let outgoing = right * self.loss;
-            wave = *delayed + self.warp * outgoing;
-            *delayed = outgoing - self.warp * wave;
+    #[inline(always)]
+    fn propagate_range(&mut self, start: usize, end: usize, mut wave: f32) -> f32 {
+        assert!(start >= 1 && end <= N);
+        let loss = self.loss;
+        let warp = self.warp;
+        let mut i = start;
+        while i < end {
+            let next = self.backward[i];
+            let (left, right) = self.joints[i].scatter(wave, next);
+            self.backward[i - 1] = left * loss;
+            let outgoing = right * loss;
+            let delayed = self.forward[i];
+            wave = delayed + warp * outgoing;
+            self.forward[i] = outgoing - warp * wave;
+            i += 1;
         }
         wave
     }
 
-    fn loaded<const START: usize, const PORT: usize, const END: usize>(
+    fn propagate(&mut self, range: Range<usize>, wave: f32) -> f32 {
+        self.propagate_range(range.start, range.end, wave)
+    }
+
+    #[inline(always)]
+    fn propagate_const<const START: usize, const END: usize>(&mut self, mut wave: f32) -> f32 {
+        let warp = self.warp;
+        let mut i = START;
+        while i < END {
+            let next = self.backward[i];
+            let j = self.joints[i];
+            let delayed = self.forward[i];
+            // Offload `delayed - rw * next` from the `wave` dependency chain so
+            // the loop-carried critical path is a single FMA per section.
+            let base = delayed - j.rw * next;
+            let next_wave = base + j.tw * wave;
+            self.backward[i - 1] = j.rl * wave + j.tl * next;
+            let outgoing = j.tl * wave - j.rl * next;
+            self.forward[i] = outgoing - warp * next_wave;
+            wave = next_wave;
+            i += 1;
+        }
+        wave
+    }
+
+    #[inline(always)]
+    fn loaded<const START: usize, const PORT: usize, const AFTER: usize, const END: usize>(
         &mut self,
         wave: f32,
         load: &mut SideBranch,
     ) -> f32 {
-        let incident = self.propagate(START..PORT, wave);
+        let incident = self.propagate_const::<START, PORT>(wave);
         let (back, forward) = load.scatter(
             self.width[PORT - 1],
             self.width[PORT],
@@ -172,9 +238,10 @@ impl<const N: usize> Tube<N> {
         );
         self.backward[PORT - 1] = back * self.loss;
         let wave = self.advance(PORT, forward * self.loss);
-        self.propagate(PORT + 1..END, wave)
+        self.propagate_const::<AFTER, END>(wave)
     }
 
+    #[inline(always)]
     fn radiate(&mut self, incident: f32) -> f32 {
         self.reflection = mix(
             self.reflection,
@@ -214,6 +281,14 @@ impl<const N: usize> Tube<N> {
         self.backward.fill(0.0);
         self.reflection = 0.0;
         self.previous_flow = 0.0;
+    }
+
+    fn is_quiet(&self) -> bool {
+        const FLOOR: f32 = 1e-10;
+        self.reflection.abs() < FLOOR
+            && self.previous_flow.abs() < FLOOR
+            && self.forward.iter().all(|v| v.abs() < FLOOR)
+            && self.backward.iter().all(|v| v.abs() < FLOOR)
     }
 
     pub(super) fn width_at(&self, i: usize) -> f32 {
@@ -287,15 +362,27 @@ impl SideBranch {
     fn cover(&mut self, widths: &[f32]) {
         // One effective patch on each side of the velum. Sum the areas
         // of the cylindrical walls and attach the mass midway along it.
-        let perimeter = 2.0 * std::f32::consts::PI.sqrt() * 0.01 * widths.iter().sum::<f32>();
-        let area = perimeter * SOUND_SPEED / RATE;
-        self.coupling = (IMPEDANCE * area).sqrt();
+        // 2 * sqrt(pi) * 0.01 * (SOUND_SPEED / RATE) * IMPEDANCE
+        const COVER_SCALE: f32 = 1080.503_8;
+        let sum: f32 = widths.iter().sum();
+        self.coupling = (COVER_SCALE * sum).sqrt();
     }
 
     fn flow(&self) -> f32 {
         self.velocity * self.coupling / IMPEDANCE
     }
 
+    fn is_quiet(&self) -> bool {
+        const FLOOR: f32 = 1e-10;
+        self.velocity.abs() < FLOOR && self.restoring.abs() < FLOOR
+    }
+
+    fn reset(&mut self) {
+        self.velocity = 0.0;
+        self.restoring = 0.0;
+    }
+
+    #[inline(always)]
     fn scatter(&mut self, left: f32, right: f32, x: f32, y: f32) -> (f32, f32) {
         let history = self.mass * self.velocity - self.restoring;
         let conductance = self.coupling * self.admittance;
@@ -311,6 +398,7 @@ pub(super) struct Airway {
     mouth: Tube<LENGTH>,
     nose: Tube<NOSE>,
     nose_opened: bool,
+    nose_closed_samples: u32,
     sinus: SideBranch,
     pharynx: SideBranch,
     cheeks: SideBranch,
@@ -375,6 +463,7 @@ impl Airway {
             mouth: Tube::new(ORAL_LOSS, scale),
             nose,
             nose_opened: false,
+            nose_closed_samples: 0,
             sinus: SideBranch::sinus(),
             pharynx: SideBranch::wall(),
             cheeks: SideBranch::wall(),
@@ -414,10 +503,25 @@ impl Airway {
             nose.width[1] = (NASAL_AREAS[1] + VELUM_EXPANSION[1] * area).sqrt();
             nose.width[2] = (NASAL_AREAS[2] + VELUM_EXPANSION[2] * area).sqrt();
             for i in 1..=3 {
-                nose.joints[i] = Junction::new(nose.width[i - 1], nose.width[i]);
+                nose.joints[i] =
+                    Junction::with_scale(nose.width[i - 1], nose.width[i], nose.loss, nose.warp);
             }
         }
-        self.nose_opened |= aperture > 0.0;
+        if aperture > 1e-6 {
+            self.nose_opened = true;
+            self.nose_closed_samples = 0;
+        } else if self.nose_opened {
+            self.nose_closed_samples = self.nose_closed_samples.saturating_add(1);
+            if self.nose_closed_samples >= 512
+                && self.nose_closed_samples.is_multiple_of(256)
+                && self.nose.is_quiet()
+                && self.sinus.is_quiet()
+            {
+                self.nose.reset();
+                self.sinus.reset();
+                self.nose_opened = false;
+            }
+        }
     }
 
     pub(super) fn oral_tube(&self) -> &Tube<LENGTH> {
@@ -499,7 +603,8 @@ impl Airway {
     fn propagate_ports(&mut self, input: f32) -> [f32; 3] {
         let (mouth, nose, i) = (&mut self.mouth, &mut self.nose, VELUM);
         let initial = mouth.advance(0, input);
-        let incoming = mouth.loaded::<1, PHARYNX_PORT, VELUM>(initial, &mut self.pharynx);
+        let incoming =
+            mouth.loaded::<1, PHARYNX_PORT, { PHARYNX_PORT + 1 }, VELUM>(initial, &mut self.pharynx);
         let [back, oral, nasal] = branch(
             [mouth.width[i - 1], mouth.width[i], nose.width[0]],
             [incoming, mouth.backward[i], nose.backward[0]],
@@ -507,9 +612,11 @@ impl Airway {
         mouth.backward[i - 1] = back * mouth.loss;
         let oral = mouth.advance(i, oral * mouth.loss);
         let nasal = nose.advance(0, nasal);
-        let lips = mouth.loaded::<{ VELUM + 1 }, CHEEKS_PORT, LENGTH>(oral, &mut self.cheeks);
+        let lips = mouth
+            .loaded::<{ VELUM + 1 }, CHEEKS_PORT, { CHEEKS_PORT + 1 }, LENGTH>(oral, &mut self.cheeks);
         let nostrils = if self.nose_opened {
-            let incident = nose.loaded::<1, SINUS_PORT, NOSE>(nasal, &mut self.sinus);
+            let incident =
+                nose.loaded::<1, SINUS_PORT, { SINUS_PORT + 1 }, NOSE>(nasal, &mut self.sinus);
             nose.radiate(incident)
         } else {
             // Preserve the entrance delay above. Its closed first junction

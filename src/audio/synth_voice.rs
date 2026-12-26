@@ -660,18 +660,118 @@ impl SynthVoice {
             *gain = (l * self.copy_gain, r * self.copy_gain);
         }
         let gains = &gains[..self.copies.len()];
-        for i in from..end {
-            let at = (i - from) as u64;
-            let env = self.envelope(at) * self.tremolo_gain(at, ctx) * self.lfo_gain(at, ctx.time_samples + i as u64, ctx) * self.velocity as f32 * 0.3;
-            let (mut left, mut right) = (0.0f32, 0.0f32);
-            for (copy, &(gain_l, gain_r)) in self.copies.iter().zip(gains) {
-                let out = &copy.buffers[final_idx];
-                let (l, r) = if self.stereo { (out[2 * i], out[2 * i + 1]) } else { (out[i], out[i]) };
-                left += l * gain_l;
-                right += r * gain_r;
+        let has_tremolo = self.note_expression.tremolo.is_some();
+        let has_lfo_gain = self.lfos.iter().any(|lfo| lfo.level != 0.0);
+        let vel_scale = self.velocity as f32 * 0.3;
+
+        // Precompute exact per-frame envelope values using geometric recurrence
+        // for exponential decay/release stages (avoids calling expf() per sample).
+        let n_frames = end - from;
+        let mut env_buf = [0.0f32; 512];
+        let use_fast_env = n_frames <= env_buf.len() && !has_tremolo && !has_lfo_gain;
+        if use_fast_env {
+            const K: f64 = 6.907_755;
+            const FLOOR: f64 = 0.001;
+            const INV_SPAN: f64 = 1.0 / (1.0 - FLOOR);
+            let held = self.gate > 0.5;
+            if held {
+                let atk = self.attack_samples;
+                let dec = self.decay_samples;
+                let sus = self.sustain_level;
+                let atk_end = atk;
+                let dec_end = atk + dec;
+                let age0 = self.age;
+                let age_end = age0 + n_frames as u64;
+                if age0 >= dec_end {
+                    env_buf[..n_frames].fill(sus * vel_scale);
+                } else if age0 >= atk_end && age_end <= dec_end {
+                    let inv_dec = 1.0 / dec.max(1) as f64;
+                    let step_mul = (-K * inv_dec).exp();
+                    let mut e = (-K * (age0 - atk) as f64 * inv_dec).exp();
+                    let range = 1.0 - sus;
+                    for slot in &mut env_buf[..n_frames] {
+                        let rem = ((e - FLOOR) * INV_SPAN).max(0.0) as f32;
+                        *slot = (sus + range * rem) * vel_scale;
+                        e *= step_mul;
+                    }
+                } else {
+                    for (k, slot) in env_buf[..n_frames].iter_mut().enumerate() {
+                        *slot = self.envelope(k as u64) * vel_scale;
+                    }
+                }
+            } else {
+                let rel = self.release_len();
+                let rel0 = self.release_time;
+                let rel_end = rel0 + n_frames as u64;
+                if rel0 >= rel {
+                    env_buf[..n_frames].fill(0.0);
+                } else if rel_end <= rel {
+                    let inv_rel = 1.0 / rel.max(1) as f64;
+                    let step_mul = (-K * inv_rel).exp();
+                    let mut e = (-K * rel0 as f64 * inv_rel).exp();
+                    let scale = self.release_start_level * vel_scale;
+                    for slot in &mut env_buf[..n_frames] {
+                        let rem = ((e - FLOOR) * INV_SPAN).max(0.0) as f32;
+                        *slot = scale * rem;
+                        e *= step_mul;
+                    }
+                } else {
+                    for (k, slot) in env_buf[..n_frames].iter_mut().enumerate() {
+                        *slot = self.envelope(k as u64) * vel_scale;
+                    }
+                }
             }
-            out_l[i] += left * env;
-            out_r[i] += right * env;
+
+            if self.copies.len() == 1 {
+                let out = &self.copies[0].buffers[final_idx];
+                let (gl, gr) = gains[0];
+                if self.stereo {
+                    for (k, i) in (from..end).enumerate() {
+                        let e = env_buf[k];
+                        out_l[i] += out[2 * i] * gl * e;
+                        out_r[i] += out[2 * i + 1] * gr * e;
+                    }
+                } else {
+                    for (k, i) in (from..end).enumerate() {
+                        let s = out[i] * env_buf[k];
+                        out_l[i] += s * gl;
+                        out_r[i] += s * gr;
+                    }
+                }
+            } else {
+                for (k, i) in (from..end).enumerate() {
+                    let env = env_buf[k];
+                    let (mut left, mut right) = (0.0f32, 0.0f32);
+                    for (copy, &(gain_l, gain_r)) in self.copies.iter().zip(gains) {
+                        let out = &copy.buffers[final_idx];
+                        let (l, r) = if self.stereo { (out[2 * i], out[2 * i + 1]) } else { (out[i], out[i]) };
+                        left += l * gain_l;
+                        right += r * gain_r;
+                    }
+                    out_l[i] += left * env;
+                    out_r[i] += right * env;
+                }
+            }
+        } else {
+            for i in from..end {
+                let at = (i - from) as u64;
+                let mut env = self.envelope(at) * vel_scale;
+                if has_tremolo {
+                    env *= self.tremolo_gain(at, ctx);
+                }
+                if has_lfo_gain {
+                    env *= self.lfo_gain(at, ctx.time_samples + i as u64, ctx);
+                }
+                let (mut left, mut right) = (0.0f32, 0.0f32);
+                for (copy, &(gain_l, gain_r)) in self.copies.iter().zip(gains) {
+                    let out = &copy.buffers[final_idx];
+                    let (l, r) = if self.stereo { (out[2 * i], out[2 * i + 1]) } else { (out[i], out[i]) };
+                    left += l * gain_l;
+                    right += r * gain_r;
+                }
+                out_l[i] += left * env;
+                out_r[i] += right * env;
+            }
         }
 
         self.advance_timing(len);

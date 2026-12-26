@@ -705,11 +705,39 @@ pub struct SongValue {
     pub sections: Vec<Value>,
 }
 
+/// Backing audio buffer for a [`SampleValue`]: either immediately available or
+/// synthesizing on a background thread (for concurrent `speak()`/`sing()`).
+#[derive(Debug, Clone)]
+pub enum SampleBuffer {
+    Ready(Arc<SampleData>),
+    Pending {
+        call_name: &'static str,
+        pending: crate::audio::speech::PendingSpeech,
+    },
+}
+
+impl SampleBuffer {
+    pub fn resolve(&self) -> Result<Arc<SampleData>, String> {
+        match self {
+            Self::Ready(data) => Ok(Arc::clone(data)),
+            Self::Pending { call_name, pending } => pending
+                .resolve()
+                .map_err(|error| format!("{call_name}() {error}")),
+        }
+    }
+}
+
+impl From<Arc<SampleData>> for SampleBuffer {
+    fn from(data: Arc<SampleData>) -> Self {
+        Self::Ready(data)
+    }
+}
+
 /// Sample runtime value.
 #[derive(Debug, Clone)]
 pub struct SampleValue {
-    /// The loaded sample data.
-    pub data: Arc<SampleData>,
+    /// The loaded (or concurrently rendering) sample data.
+    pub data: SampleBuffer,
     /// The name of the sample.
     pub name: String,
     /// Channel-strip routing accumulated by piping this sample through
@@ -726,6 +754,12 @@ pub struct SampleValue {
     /// The clip's own tempo and warp markers, from `follow(...)`. A placed
     /// clip with them is stretched so its beats land on the song's beats.
     pub follow: Option<Arc<crate::audio::follow::FollowTempo>>,
+}
+
+impl SampleValue {
+    pub fn resolve_data(&self) -> Result<Arc<SampleData>, crate::RuntimeError> {
+        self.data.resolve().map_err(crate::RuntimeError::new)
+    }
 }
 
 /// A per-clip channel strip specification carried on a [`SampleValue`].

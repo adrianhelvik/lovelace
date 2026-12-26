@@ -9,6 +9,8 @@ mod colour;
 mod cycles;
 mod runtime;
 mod sustain;
+#[cfg(target_os = "macos")]
+mod vocoder;
 
 use std::ops::Range;
 
@@ -31,8 +33,39 @@ const MAX_RUN: usize = 20 * SAMPLE_RATE as usize;
 pub(super) fn render(score: &Score, phones: &[Phone]) -> Result<Vec<f32>, String> {
     let (plan, phrases) = prepare(score, phones)?;
     let mut audio = vec![0.0; plan.samples];
-    for phrase in phrases {
-        phrase.perform(&plan, score, &mut audio)?;
+    if phrases.len() >= 2 {
+        // Pipeline phrases across the independent acoustic, synth, and CPU colour stages.
+        let results: Result<Vec<(usize, Vec<f32>)>, String> = std::thread::scope(|s| {
+            let handles: Vec<_> = phrases
+                .into_iter()
+                .map(|phrase| {
+                    let plan_ref = &plan;
+                    s.spawn(move || -> Result<(usize, Vec<f32>), String> {
+                        let spans = &plan_ref.spans[phrase.range.clone()];
+                        let offset = spans[0].start;
+                        let end = spans[spans.len() - 1].end;
+                        let mut buf = vec![0.0; end - offset];
+                        phrase.perform_into(plan_ref, score, &mut buf)?;
+                        Ok((offset, buf))
+                    })
+                })
+                .collect();
+            let mut out = Vec::with_capacity(handles.len());
+            for h in handles {
+                out.push(
+                    h.join()
+                        .map_err(|_| "neural phrase worker panicked".to_string())??,
+                );
+            }
+            Ok(out)
+        });
+        for (offset, buf) in results? {
+            audio[offset..offset + buf.len()].copy_from_slice(&buf);
+        }
+    } else {
+        for phrase in phrases {
+            phrase.perform(&plan, score, &mut audio)?;
+        }
     }
     super::inhale::render(score, phones, &plan, &mut audio);
     Ok(audio)
@@ -49,7 +82,6 @@ fn prepare(score: &Score, phones: &[Phone]) -> Result<(Plan, Vec<Phrase>), Strin
             score.voice.model
         ));
     }
-    let mut phrases = Vec::new();
     let mut timing = vec![
         Timing {
             seconds: 0.0,
@@ -58,6 +90,7 @@ fn prepare(score: &Score, phones: &[Phone]) -> Result<(Plan, Vec<Phrase>), Strin
         };
         phones.len()
     ];
+    let mut ranges = Vec::new();
     let mut start = 0;
     while start < phones.len() {
         if phones[start].pause() {
@@ -65,12 +98,34 @@ fn prepare(score: &Score, phones: &[Phone]) -> Result<(Plan, Vec<Phrase>), Strin
             continue;
         }
         let end = start + phones[start..].iter().take_while(|p| !p.pause()).count();
-        let phrase = Phrase::encode(score, phones, start..end)?;
+        ranges.push(start..end);
+        start = end;
+    }
+    let phrases: Vec<Phrase> = if ranges.len() >= 2 {
+        std::thread::scope(|s| -> Result<Vec<Phrase>, String> {
+            let handles: Vec<_> = ranges
+                .into_iter()
+                .map(|range| s.spawn(move || Phrase::encode(score, phones, range)))
+                .collect();
+            let mut out = Vec::with_capacity(handles.len());
+            for h in handles {
+                out.push(
+                    h.join()
+                        .map_err(|_| "neural encoder worker panicked".to_string())??,
+                );
+            }
+            Ok(out)
+        })?
+    } else {
+        ranges
+            .into_iter()
+            .map(|range| Phrase::encode(score, phones, range))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for phrase in &phrases {
         phrase
             .alignment
-            .measure(&phrase.encoding, &mut timing[start..end]);
-        phrases.push(phrase);
-        start = end;
+            .measure(&phrase.encoding, &mut timing[phrase.range.clone()]);
     }
     let mut plan = Plan::new(score, phones, Some(&timing))?;
     for phrase in &phrases {
@@ -178,6 +233,13 @@ impl Phrase {
     }
 
     fn perform(self, plan: &Plan, score: &Score, output: &mut [f32]) -> Result<(), String> {
+        let spans = &plan.spans[self.range.clone()];
+        let offset = spans[0].start;
+        let end = spans[spans.len() - 1].end;
+        self.perform_into(plan, score, &mut output[offset..end])
+    }
+
+    fn perform_into(self, plan: &Plan, score: &Score, pcm: &mut [f32]) -> Result<(), String> {
         let spans = &plan.spans[self.range];
         let offset = spans[0].start;
         let end = spans[spans.len() - 1].end;
@@ -214,7 +276,6 @@ impl Phrase {
         let guide = sustain::Guide::new(&warp, plan, offset, &pitch.native, score.voice.support);
         let generated = guide.synthesize(&acoustic, target, &pitch.native, &source.style)?;
         let first = (warp.head() * HOP as f64).round() as usize;
-        let pcm = &mut output[offset..end];
         let original = generated
             .get(first..first + length)
             .ok_or("voice ended before the written duration")?;

@@ -4,8 +4,11 @@
 
 use super::{mix, RATE};
 
+#[cfg(test)]
 const AIR_DENSITY: f32 = 1.2;
+#[cfg(test)]
 const DISCHARGE: f32 = 0.82;
+const DISCHARGE_SPEED: f32 = 1.058_615_4; // 0.82 * (2.0 / 1.2).sqrt()
 const COMPLIANCE: f32 = 3.2e-9; // m³/Pa, about 3 ml of expansion at 1 kPa
 const STEP: f32 = 1.0 / (RATE * COMPLIANCE);
 
@@ -31,9 +34,8 @@ impl MouthPressure {
     /// velum vents the cavity through the resistance of the nasal passage.
     pub(super) fn shape(&mut self, oral: &[f32], velum_area: f32) {
         self.width = oral.iter().copied().fold(f32::INFINITY, f32::min);
-        let discharge = DISCHARGE * (2.0 / AIR_DENSITY).sqrt();
         let outlet = 1.0e-4 * (self.width * self.width + 0.56 * velum_area);
-        self.leak = STEP * discharge * outlet;
+        self.leak = STEP * DISCHARGE_SPEED * outlet;
     }
 
     pub(super) fn constriction_width(&self) -> f32 {
@@ -49,7 +51,6 @@ impl MouthPressure {
         // C dP/dt = inflow - area * discharge * sqrt(2P / rho).
         // Solve implicitly for sqrt(P) so opening the lips in one step
         // cannot drain more air than the cavity contains.
-        let discharge = DISCHARGE * (2.0 / AIR_DENSITY).sqrt();
         let available = (self.pressure + STEP * inflow).max(0.0);
         let leak = self.leak;
         let root = 2.0 * available / ((leak * leak + 4.0 * available).sqrt() + leak).max(1e-7);
@@ -58,7 +59,7 @@ impl MouthPressure {
         // Birkholz (ISSP 2014), after Stevens. The obstacle source scales
         // with the cube of low-pass jet speed times the square root of area.
         // Normalize to a narrow dental jet at 25 m/s.
-        self.speed = mix(self.speed, discharge * root, 0.064);
+        self.speed = mix(self.speed, DISCHARGE_SPEED * root, 0.064);
         let strength = (self.speed / 25.0).powi(3) * (self.width / 0.204);
         self.jet = mix(self.jet, strength, 0.065);
     }

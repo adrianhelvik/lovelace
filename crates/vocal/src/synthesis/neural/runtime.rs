@@ -2,9 +2,10 @@ use std::env;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, OnceLock};
 
 use ort::environment::Environment;
+use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionOutputs};
 use ort::value::{PrimitiveTensorElementType, TensorRef};
 
@@ -15,7 +16,7 @@ const APP_ID: &str = "com.lovelace.daw";
 const STYLE_VALUES: usize = 256;
 pub(super) const MAX_SYMBOLS: usize = 509;
 
-static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
+static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
 
 pub(super) struct Encoding {
     pub(super) durations: Vec<usize>,
@@ -25,11 +26,38 @@ pub(super) struct Encoding {
     pub(super) style: Vec<f32>,
 }
 
+enum SynthEngine {
+    #[cfg(target_os = "macos")]
+    Native(super::vocoder::Vocoder),
+    Ort {
+        sessions: Vec<Mutex<Session>>,
+        next: std::sync::atomic::AtomicUsize,
+    },
+}
+
 struct Runtime {
     directory: PathBuf,
-    encoder: Session,
-    acoustic: Session,
-    synth: Session,
+    #[cfg(test)]
+    environment: Environment,
+    encoders: Vec<Mutex<Session>>,
+    next_encoder: std::sync::atomic::AtomicUsize,
+    acoustics: Vec<Mutex<Session>>,
+    next_acoustic: std::sync::atomic::AtomicUsize,
+    synth: SynthEngine,
+}
+
+fn lock_pool<'a>(
+    pool: &'a [Mutex<Session>],
+    counter: &std::sync::atomic::AtomicUsize,
+    poison_msg: &str,
+) -> Result<std::sync::MutexGuard<'a, Session>, String> {
+    for slot in pool {
+        if let Ok(guard) = slot.try_lock() {
+            return Ok(guard);
+        }
+    }
+    let idx = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % pool.len();
+    pool[idx].lock().map_err(|_| poison_msg.to_string())
 }
 
 pub(super) fn valid_model(model: &str) -> bool {
@@ -78,23 +106,22 @@ pub fn voice_pack_dir() -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn load_session(environment: &Environment, path: &Path) -> Result<Session, String> {
+fn load_session(
+    environment: &Environment,
+    path: &Path,
+    threads: usize,
+) -> Result<Session, String> {
     let builder = Session::builder(environment).map_err(|error| error.to_string())?;
-    // On macOS ort selects Core ML automatically. It compiles hundreds of
-    // temporary models per process, which a process-wide session cache can
-    // leave on disk at exit. The CPU path also starts faster for short takes.
     #[cfg(target_os = "macos")]
     let builder = builder
         .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
         .map_err(|error| error.to_string())?;
     builder
-        .with_intra_threads(4)
+        .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|error| error.to_string())?
-        // Only one stage runs at a time. Let the other thread pools sleep
-        // while a take renders alongside the rest of the DAW.
+        .with_intra_threads(threads)
+        .map_err(|error| error.to_string())?
         .with_intra_op_spinning(false)
-        .map_err(|error| error.to_string())?
-        .with_deterministic_compute(true)
         .map_err(|error| error.to_string())?
         .commit_from_file(path)
         .map_err(|error| format!("Could not load {}: {error}", path.display()))
@@ -108,12 +135,10 @@ impl Runtime {
             env::consts::DLL_PREFIX,
             env::consts::DLL_SUFFIX
         ));
-        for path in [
-            &library,
-            &directory.join("encoder.onnx"),
-            &directory.join("acoustic.onnx"),
-            &directory.join("synth.onnx"),
-        ] {
+        let encoder_path = directory.join("encoder.onnx");
+        let acoustic_path = directory.join("acoustic.onnx");
+        let synth_path = directory.join("synth.onnx");
+        for path in [&library, &encoder_path, &acoustic_path, &synth_path] {
             if !path.is_file() {
                 return Err(format!(
                     "Local voice pack is missing {}. Run uv run scripts/install_voices.py",
@@ -125,14 +150,98 @@ impl Runtime {
             .map_err(|error| format!("Could not load {}: {error}", library.display()))?
             .build()
             .map_err(|error| format!("Could not initialize ONNX Runtime: {error}"))?;
-        let encoder = load_session(&environment, &directory.join("encoder.onnx"))?;
-        let acoustic = load_session(&environment, &directory.join("acoustic.onnx"))?;
-        let synth = load_session(&environment, &directory.join("synth.onnx"))?;
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let threads = (cpus / 2).clamp(2, 4);
+        let n_encoders = (cpus / 4).clamp(1, 2);
+        let n_acoustics = (cpus / 4).clamp(1, 2);
+
+        #[cfg(target_os = "macos")]
+        let (encoders, acoustics, synth) = std::thread::scope(|s| {
+            let enc_handles: Vec<_> = (0..n_encoders)
+                .map(|_| s.spawn(|| load_session(&environment, &encoder_path, threads)))
+                .collect();
+            let aco_handles: Vec<_> = (0..n_acoustics)
+                .map(|_| s.spawn(|| load_session(&environment, &acoustic_path, threads)))
+                .collect();
+            let native_handle = s.spawn(|| super::vocoder::Vocoder::load(&environment, &synth_path));
+            let collect = |handles: Vec<std::thread::ScopedJoinHandle<'_, Result<Session, String>>>,
+                           name: &str|
+             -> Result<Vec<Mutex<Session>>, String> {
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .map_err(|_| format!("{name} load panicked"))?
+                            .map(Mutex::new)
+                    })
+                    .collect()
+            };
+            let native = native_handle.join().ok().flatten();
+            let synth = match native {
+                Some(vocoder) => Ok(SynthEngine::Native(vocoder)),
+                None => {
+                    let n_synths = (cpus / 3).clamp(1, 3);
+                    let syn_handles: Vec<_> = (0..n_synths)
+                        .map(|_| s.spawn(|| load_session(&environment, &synth_path, threads)))
+                        .collect();
+                    collect(syn_handles, "synth").map(|sessions| SynthEngine::Ort {
+                        sessions,
+                        next: std::sync::atomic::AtomicUsize::new(0),
+                    })
+                }
+            };
+            (
+                collect(enc_handles, "encoder"),
+                collect(aco_handles, "acoustic"),
+                synth,
+            )
+        });
+
+        #[cfg(not(target_os = "macos"))]
+        let (encoders, acoustics, synth) = std::thread::scope(|s| {
+            let n_synths = (cpus / 3).clamp(1, 3);
+            let enc_handles: Vec<_> = (0..n_encoders)
+                .map(|_| s.spawn(|| load_session(&environment, &encoder_path, threads)))
+                .collect();
+            let aco_handles: Vec<_> = (0..n_acoustics)
+                .map(|_| s.spawn(|| load_session(&environment, &acoustic_path, threads)))
+                .collect();
+            let syn_handles: Vec<_> = (0..n_synths)
+                .map(|_| s.spawn(|| load_session(&environment, &synth_path, threads)))
+                .collect();
+            let collect = |handles: Vec<std::thread::ScopedJoinHandle<'_, Result<Session, String>>>,
+                           name: &str|
+             -> Result<Vec<Mutex<Session>>, String> {
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .map_err(|_| format!("{name} load panicked"))?
+                            .map(Mutex::new)
+                    })
+                    .collect()
+            };
+            (
+                collect(enc_handles, "encoder"),
+                collect(aco_handles, "acoustic"),
+                collect(syn_handles, "synth").map(|sessions| SynthEngine::Ort {
+                    sessions,
+                    next: std::sync::atomic::AtomicUsize::new(0),
+                }),
+            )
+        });
+
         Ok(Self {
             directory,
-            encoder,
-            acoustic,
-            synth,
+            #[cfg(test)]
+            environment,
+            encoders: encoders?,
+            next_encoder: std::sync::atomic::AtomicUsize::new(0),
+            acoustics: acoustics?,
+            next_acoustic: std::sync::atomic::AtomicUsize::new(0),
+            synth: synth?,
         })
     }
 
@@ -158,14 +267,11 @@ impl Runtime {
     }
 }
 
-fn runtime() -> Result<MutexGuard<'static, Option<Runtime>>, String> {
-    let mut session = RUNTIME
-        .lock()
-        .map_err(|_| "Local voice runtime lock was poisoned")?;
-    if session.is_none() {
-        *session = Some(Runtime::load()?);
-    }
-    Ok(session)
+fn runtime() -> Result<&'static Runtime, String> {
+    RUNTIME
+        .get_or_init(Runtime::load)
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 fn input<T: PrimitiveTensorElementType + Clone + std::fmt::Debug + 'static, const N: usize>(
@@ -206,6 +312,11 @@ fn floats(
     Ok(values.to_vec())
 }
 
+#[cfg(test)]
+pub(super) fn environment() -> Result<&'static Environment, String> {
+    Ok(&runtime()?.environment)
+}
+
 pub(super) fn encode(model: &str, text: &str) -> Result<Encoding, String> {
     if !valid_model(model) {
         return Err(format!("Unknown local voice model {model:?}"));
@@ -225,13 +336,14 @@ pub(super) fn encode(model: &str, text: &str) -> Result<Encoding, String> {
     input_ids.push(0);
 
     let token_count = input_ids.len();
-    let mut session = runtime()?;
-    let runtime = session
-        .as_mut()
-        .ok_or("Local voice runtime is unavailable")?;
+    let runtime = runtime()?;
     let style = runtime.style(model, symbols)?;
-    let outputs = runtime
-        .encoder
+    let mut encoder = lock_pool(
+        &runtime.encoders,
+        &runtime.next_encoder,
+        "Voice encoder lock was poisoned",
+    )?;
+    let outputs = encoder
         .run(ort::inputs! {
             "input_ids" => input([1, token_count], input_ids.as_slice())?,
             "style" => input([1, STYLE_VALUES], style.as_slice())?,
@@ -279,12 +391,13 @@ pub(super) fn acoustic(
     {
         return Err("Acoustic model inputs must be finite".into());
     }
-    let mut session = runtime()?;
-    let runtime = session
-        .as_mut()
-        .ok_or("Local voice runtime is unavailable")?;
-    let outputs = runtime
-        .acoustic
+    let runtime = runtime()?;
+    let mut acoustic = lock_pool(
+        &runtime.acoustics,
+        &runtime.next_acoustic,
+        "Acoustic model lock was poisoned",
+    )?;
+    let outputs = acoustic
         .run(ort::inputs! {
             "features" => input([1, CHANNELS, frames], features)?,
             "f0" => input([1, f0.len()], f0)?,
@@ -310,19 +423,28 @@ pub(super) fn synthesize(acoustic: &[f32], f0: &[f32], style: &[f32]) -> Result<
     {
         return Err("Voice synthesizer inputs must be finite".into());
     }
-    let mut session = runtime()?;
-    let runtime = session
-        .as_mut()
-        .ok_or("Local voice runtime is unavailable")?;
-    let outputs = runtime
-        .synth
-        .run(ort::inputs! {
-            "acoustic" => input([1, CHANNELS, frames], acoustic)?,
-            "f0" => input([1, frames], f0)?,
-            "style" => input([1, STYLE_VALUES], style)?,
-        })
-        .map_err(|error| format!("Voice synthesizer failed: {error}"))?;
-    floats(&outputs, "waveform", &[1, 300 * frames as i64])
+    let runtime = runtime()?;
+    match &runtime.synth {
+        #[cfg(target_os = "macos")]
+        SynthEngine::Native(vocoder) => {
+            let waveform = vocoder.synthesize(acoustic, f0, style)?;
+            if waveform.iter().any(|v| !v.is_finite()) {
+                return Err("Voice graph returned non-finite values in waveform".into());
+            }
+            Ok(waveform)
+        }
+        SynthEngine::Ort { sessions, next } => {
+            let mut synth = lock_pool(sessions, next, "Voice synthesizer lock was poisoned")?;
+            let outputs = synth
+                .run(ort::inputs! {
+                    "acoustic" => input([1, CHANNELS, frames], acoustic)?,
+                    "f0" => input([1, frames], f0)?,
+                    "style" => input([1, STYLE_VALUES], style)?,
+                })
+                .map_err(|error| format!("Voice synthesizer failed: {error}"))?;
+            floats(&outputs, "waveform", &[1, 300 * frames as i64])
+        }
+    }
 }
 
 // Token IDs from the pinned Kokoro v1.0 ONNX Community tokenizer. IDs need

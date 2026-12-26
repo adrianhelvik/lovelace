@@ -341,7 +341,7 @@ pub fn sample_durations_with_base<'a>(
                 return None;
             };
             let name = decl.name.node.as_str();
-            let seconds = vm.get_global(name)?.as_sample()?.data.duration_seconds();
+            let seconds = vm.get_global(name)?.as_sample()?.resolve_data().ok()?.duration_seconds();
             (seconds.is_finite() && seconds > 0.0).then_some((name, seconds))
         })
         .collect())
@@ -652,34 +652,32 @@ pub fn write_wav<P: AsRef<Path>>(
 
     let data_size = (samples.len() * 2) as u32; // 16-bit samples
     let file_size = 36 + data_size;
-
-    // RIFF header
-    file.write_all(b"RIFF")?;
-    file.write_all(&file_size.to_le_bytes())?;
-    file.write_all(b"WAVE")?;
-
-    // fmt chunk
-    file.write_all(b"fmt ")?;
-    file.write_all(&16u32.to_le_bytes())?; // chunk size
-    file.write_all(&1u16.to_le_bytes())?; // PCM format
-    file.write_all(&channels.to_le_bytes())?;
-    file.write_all(&sample_rate.to_le_bytes())?;
     let byte_rate = sample_rate * channels as u32 * 2;
-    file.write_all(&byte_rate.to_le_bytes())?;
     let block_align = channels * 2;
-    file.write_all(&block_align.to_le_bytes())?;
-    file.write_all(&16u16.to_le_bytes())?; // bits per sample
 
-    // data chunk
-    file.write_all(b"data")?;
-    file.write_all(&data_size.to_le_bytes())?;
+    let mut header = [0u8; 44];
+    header[0..4].copy_from_slice(b"RIFF");
+    header[4..8].copy_from_slice(&file_size.to_le_bytes());
+    header[8..12].copy_from_slice(b"WAVE");
+    header[12..16].copy_from_slice(b"fmt ");
+    header[16..20].copy_from_slice(&16u32.to_le_bytes());
+    header[20..22].copy_from_slice(&1u16.to_le_bytes());
+    header[22..24].copy_from_slice(&channels.to_le_bytes());
+    header[24..28].copy_from_slice(&sample_rate.to_le_bytes());
+    header[28..32].copy_from_slice(&byte_rate.to_le_bytes());
+    header[32..34].copy_from_slice(&block_align.to_le_bytes());
+    header[34..36].copy_from_slice(&16u16.to_le_bytes());
+    header[36..40].copy_from_slice(b"data");
+    header[40..44].copy_from_slice(&data_size.to_le_bytes());
+    file.write_all(&header)?;
 
-    // Write PCM payload in one buffered call to reduce syscall overhead.
-    let mut pcm_bytes = Vec::with_capacity(samples.len() * 2);
-    for &sample in samples {
+    // Convert PCM payload into a pre-sized buffer so LLVM can vectorize the
+    // float->i16 conversion and write it in a single syscall.
+    let mut pcm_bytes = vec![0u8; samples.len() * 2];
+    for (dst, &sample) in pcm_bytes.chunks_exact_mut(2).zip(samples) {
         let clamped = sample.clamp(-1.0, 1.0);
         let i16_sample = (clamped * 32767.0) as i16;
-        pcm_bytes.extend_from_slice(&i16_sample.to_le_bytes());
+        dst.copy_from_slice(&i16_sample.to_le_bytes());
     }
     file.write_all(&pcm_bytes)?;
 

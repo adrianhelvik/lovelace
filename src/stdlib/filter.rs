@@ -314,6 +314,59 @@ impl Processor for Lpf {
         let filtered = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
         let gliding = self.cutoff_glide.is_moving() || self.res_glide.is_moving();
+
+        if !has_modulation && !gliding && input.len() >= output.len() && channels <= FILTER_CHANNELS {
+            let (a0, a1, a2, b1, b2) = (self.a0, self.a1, self.a2, self.b1, self.b2);
+            if channels == 1 {
+                let st = &mut self.state[0];
+                if st.x1 == 0.0 && st.x2 == 0.0 && st.y1 == 0.0 && st.y2 == 0.0
+                    && input[..frames].iter().all(|&x| x == 0.0)
+                {
+                    output[..frames].fill(0.0);
+                    return;
+                }
+                let (mut x1, mut x2, mut y1, mut y2) = (st.x1, st.x2, st.y1, st.y2);
+                for (out, &inp) in output[..frames].iter_mut().zip(&input[..frames]) {
+                    let x = inp as f64;
+                    let y = flush_tiny(a0 * x + a1 * x1 + a2 * x2 - b1 * y1 - b2 * y2);
+                    x2 = x1;
+                    x1 = x;
+                    y2 = y1;
+                    y1 = y;
+                    *out = y as f32;
+                }
+                (st.x1, st.x2, st.y1, st.y2) = (x1, x2, y1, y2);
+                return;
+            }
+            if channels == 2 {
+                let s0 = self.state[0];
+                let s1 = self.state[1];
+                let len = frames * 2;
+                if s0.x1 == 0.0 && s0.x2 == 0.0 && s0.y1 == 0.0 && s0.y2 == 0.0
+                    && s1.x1 == 0.0 && s1.x2 == 0.0 && s1.y1 == 0.0 && s1.y2 == 0.0
+                    && input[..len].iter().all(|&x| x == 0.0)
+                {
+                    output[..len].fill(0.0);
+                    return;
+                }
+                let (mut lx1, mut lx2, mut ly1, mut ly2) = (s0.x1, s0.x2, s0.y1, s0.y2);
+                let (mut rx1, mut rx2, mut ry1, mut ry2) = (s1.x1, s1.x2, s1.y1, s1.y2);
+                for (out_pair, in_pair) in output[..len].chunks_exact_mut(2).zip(input[..len].chunks_exact(2)) {
+                    let lx = in_pair[0] as f64;
+                    let rx = in_pair[1] as f64;
+                    let ly = flush_tiny(a0 * lx + a1 * lx1 + a2 * lx2 - b1 * ly1 - b2 * ly2);
+                    let ry = flush_tiny(a0 * rx + a1 * rx1 + a2 * rx2 - b1 * ry1 - b2 * ry2);
+                    lx2 = lx1; lx1 = lx; ly2 = ly1; ly1 = ly;
+                    rx2 = rx1; rx1 = rx; ry2 = ry1; ry1 = ry;
+                    out_pair[0] = ly as f32;
+                    out_pair[1] = ry as f32;
+                }
+                self.state[0] = BiquadState { x1: lx1, x2: lx2, y1: ly1, y2: ly2 };
+                self.state[1] = BiquadState { x1: rx1, x2: rx2, y1: ry1, y2: ry2 };
+                return;
+            }
+        }
+
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
             if gliding && frame_idx % GLIDE_STEP_FRAMES == 0 {
@@ -561,6 +614,58 @@ impl Processor for Hpf {
         let filtered = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
         let gliding = self.cutoff_glide.is_moving() || self.res_glide.is_moving();
+
+        if !gliding && input.len() >= output.len() && channels <= FILTER_CHANNELS {
+            let (a0, a1, a2, b1, b2) = (self.a0, self.a1, self.a2, self.b1, self.b2);
+            if channels == 1 {
+                let st = &mut self.state[0];
+                if st.x1 == 0.0 && st.x2 == 0.0 && st.y1 == 0.0 && st.y2 == 0.0
+                    && input[..frames].iter().all(|&x| x == 0.0)
+                {
+                    output[..frames].fill(0.0);
+                    return;
+                }
+                let (mut x1, mut x2, mut y1, mut y2) = (st.x1, st.x2, st.y1, st.y2);
+                for (out, &inp) in output[..frames].iter_mut().zip(&input[..frames]) {
+                    let x = inp as f64;
+                    let y = flush_tiny(a0 * x + a1 * x1 + a2 * x2 - b1 * y1 - b2 * y2);
+                    x2 = x1;
+                    x1 = x;
+                    y2 = y1;
+                    y1 = y;
+                    *out = y as f32;
+                }
+                (st.x1, st.x2, st.y1, st.y2) = (x1, x2, y1, y2);
+                return;
+            }
+            if channels == 2 {
+                let s0 = self.state[0];
+                let s1 = self.state[1];
+                let len = frames * 2;
+                if s0.x1 == 0.0 && s0.x2 == 0.0 && s0.y1 == 0.0 && s0.y2 == 0.0
+                    && s1.x1 == 0.0 && s1.x2 == 0.0 && s1.y1 == 0.0 && s1.y2 == 0.0
+                    && input[..len].iter().all(|&x| x == 0.0)
+                {
+                    output[..len].fill(0.0);
+                    return;
+                }
+                let (mut lx1, mut lx2, mut ly1, mut ly2) = (s0.x1, s0.x2, s0.y1, s0.y2);
+                let (mut rx1, mut rx2, mut ry1, mut ry2) = (s1.x1, s1.x2, s1.y1, s1.y2);
+                for (out_pair, in_pair) in output[..len].chunks_exact_mut(2).zip(input[..len].chunks_exact(2)) {
+                    let lx = in_pair[0] as f64;
+                    let rx = in_pair[1] as f64;
+                    let ly = flush_tiny(a0 * lx + a1 * lx1 + a2 * lx2 - b1 * ly1 - b2 * ly2);
+                    let ry = flush_tiny(a0 * rx + a1 * rx1 + a2 * rx2 - b1 * ry1 - b2 * ry2);
+                    lx2 = lx1; lx1 = lx; ly2 = ly1; ly1 = ly;
+                    rx2 = rx1; rx1 = rx; ry2 = ry1; ry1 = ry;
+                    out_pair[0] = ly as f32;
+                    out_pair[1] = ry as f32;
+                }
+                self.state[0] = BiquadState { x1: lx1, x2: lx2, y1: ly1, y2: ly2 };
+                self.state[1] = BiquadState { x1: rx1, x2: rx2, y1: ry1, y2: ry2 };
+                return;
+            }
+        }
 
         for frame_idx in 0..frames {
             let base = frame_idx * channels;

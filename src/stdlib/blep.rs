@@ -37,22 +37,16 @@ const MASK: usize = RING - 1;
 /// `CUTOFF + 4 / SPAN` = 0.5, Nyquist.
 const CUTOFF: f64 = 0.5 - 4.0 / SPAN as f64;
 
-/// Residuals of the band-limited shapes minus the ideal ones. Each is split
-/// at the event: the `before` table is read for the samples before the jump
-/// or corner, the `after` table for the samples after it. Both halves are
-/// smooth, so linear interpolation between table points stays exact to
-/// about 120 dB.
+/// Residuals of the band-limited shapes minus the ideal ones, transposed by
+/// sub-sample `offset` (`0..OVERSAMPLE`) so that all `SPAN` taps for a given
+/// fractional offset lie contiguous in memory for cache locality and SIMD.
+/// `*_diff` stores `val[offset + 1] - val[offset]` for each tap so linear
+/// interpolation needs only a single fused multiply-add.
 struct Tables {
-    /// Band-limited step minus 0, at `t` from `-ZERO_CROSSINGS` to
-    /// `ZERO_CROSSINGS` samples after the jump, `OVERSAMPLE` points per sample.
-    step_before: Vec<f32>,
-    /// Band-limited step minus 1.
-    step_after: Vec<f32>,
-    /// Band-limited ramp (the integral of the step) minus 0, for a corner
-    /// whose slope changes by 1 per sample.
-    ramp_before: Vec<f32>,
-    /// Band-limited ramp minus `t`.
-    ramp_after: Vec<f32>,
+    step_val: Box<[[f32; SPAN]; OVERSAMPLE]>,
+    step_diff: Box<[[f32; SPAN]; OVERSAMPLE]>,
+    ramp_val: Box<[[f32; SPAN]; OVERSAMPLE]>,
+    ramp_diff: Box<[[f32; SPAN]; OVERSAMPLE]>,
 }
 
 fn tables() -> &'static Tables {
@@ -104,12 +98,34 @@ fn build_tables() -> Tables {
         *r -= drift * i as f64 / (points - 1) as f64;
     }
 
-    Tables {
-        step_before: step.iter().map(|&v| v as f32).collect(),
-        step_after: step.iter().map(|&v| (v - 1.0) as f32).collect(),
-        ramp_before: ramp.iter().map(|&v| v as f32).collect(),
-        ramp_after: ramp.iter().enumerate().map(|(i, &v)| (v - time(i)) as f32).collect(),
+    let step_before: Vec<f32> = step.iter().map(|&v| v as f32).collect();
+    let step_after: Vec<f32> = step.iter().map(|&v| (v - 1.0) as f32).collect();
+    let ramp_before: Vec<f32> = ramp.iter().map(|&v| v as f32).collect();
+    let ramp_after: Vec<f32> = ramp.iter().enumerate().map(|(i, &v)| (v - time(i)) as f32).collect();
+
+    let mut step_val = Box::new([[0.0f32; SPAN]; OVERSAMPLE]);
+    let mut step_diff = Box::new([[0.0f32; SPAN]; OVERSAMPLE]);
+    let mut ramp_val = Box::new([[0.0f32; SPAN]; OVERSAMPLE]);
+    let mut ramp_diff = Box::new([[0.0f32; SPAN]; OVERSAMPLE]);
+
+    for offset in 0..OVERSAMPLE {
+        for j in 0..ZERO_CROSSINGS {
+            let i = j * OVERSAMPLE + offset;
+            step_val[offset][j] = step_before[i];
+            step_diff[offset][j] = step_before[i + 1] - step_before[i];
+            ramp_val[offset][j] = ramp_before[i];
+            ramp_diff[offset][j] = ramp_before[i + 1] - ramp_before[i];
+        }
+        for j in ZERO_CROSSINGS..SPAN {
+            let i = j * OVERSAMPLE + offset;
+            step_val[offset][j] = step_after[i];
+            step_diff[offset][j] = step_after[i + 1] - step_after[i];
+            ramp_val[offset][j] = ramp_after[i];
+            ramp_diff[offset][j] = ramp_after[i + 1] - ramp_after[i];
+        }
     }
+
+    Tables { step_val, step_diff, ramp_val, ramp_diff }
 }
 
 /// Turns a naive waveform into a band-limited one, sample by sample.
@@ -156,7 +172,7 @@ impl BandLimiter {
             return;
         }
         let t = tables();
-        self.add(&t.step_before, &t.step_after, height, ago);
+        self.add(&t.step_val, &t.step_diff, height, ago);
     }
 
     /// A corner where the slope changes by `slope_change` per sample, at `ago`
@@ -168,30 +184,41 @@ impl BandLimiter {
             return;
         }
         let t = tables();
-        self.add(&t.ramp_before, &t.ramp_after, slope_change, ago);
+        self.add(&t.ramp_val, &t.ramp_diff, slope_change, ago);
     }
 
     #[inline]
-    fn add(&mut self, before: &[f32], after: &[f32], scale: f32, ago: f64) {
-        // The event happened at time `now - ago`, so sample `now + k` lies
-        // `k + ago` samples after it, at table position
-        // `(k + ZERO_CROSSINGS + ago) * OVERSAMPLE`. Samples from
-        // `now - ZERO_CROSSINGS` to `now + ZERO_CROSSINGS - 1` are within the
-        // kernel and not yet output. Every tap shares the same fraction
-        // between table points.
+    fn add(
+        &mut self,
+        vals: &[[f32; SPAN]; OVERSAMPLE],
+        diffs: &[[f32; SPAN]; OVERSAMPLE],
+        scale: f32,
+        ago: f64,
+    ) {
         let pos = ago.clamp(0.0, 0.999_999) * OVERSAMPLE as f64;
         let offset = pos as usize;
         let frac = (pos - offset as f64) as f32;
-        let first = self.now.wrapping_sub(ZERO_CROSSINGS);
-        for j in 0..ZERO_CROSSINGS {
-            let i = j * OVERSAMPLE + offset;
-            let v = before[i] + (before[i + 1] - before[i]) * frac;
-            self.ring[first.wrapping_add(j) & MASK] += scale * v;
+        let val = &vals[offset];
+        let diff = &diffs[offset];
+        let start = self.now.wrapping_sub(ZERO_CROSSINGS) & MASK;
+        let first_len = (RING - start).min(SPAN);
+        let ring = &mut self.ring;
+        for ((r, &v), &d) in ring[start..start + first_len]
+            .iter_mut()
+            .zip(&val[..first_len])
+            .zip(&diff[..first_len])
+        {
+            *r += scale * (v + d * frac);
         }
-        for j in ZERO_CROSSINGS..SPAN {
-            let i = j * OVERSAMPLE + offset;
-            let v = after[i] + (after[i + 1] - after[i]) * frac;
-            self.ring[first.wrapping_add(j) & MASK] += scale * v;
+        if first_len < SPAN {
+            let rem = SPAN - first_len;
+            for ((r, &v), &d) in ring[..rem]
+                .iter_mut()
+                .zip(&val[first_len..])
+                .zip(&diff[first_len..])
+            {
+                *r += scale * (v + d * frac);
+            }
         }
     }
 

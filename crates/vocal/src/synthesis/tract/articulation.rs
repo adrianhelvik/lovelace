@@ -111,18 +111,22 @@ impl Sound {
     /// Keep a change of target at a phone boundary from stepping the
     /// pressure or retuning a ringing filter in one sample. A closure can
     /// cut the airflow faster than the tongue can move into a vowel.
-    pub(super) fn follow(&mut self, previous: &Self) {
+    #[inline(always)]
+    pub(super) fn follow<const NEEDS_TRACT: bool>(&mut self, previous: &Self) {
         let response = |seconds| 1.0 / (1.0 + RATE * seconds);
-        let tongue = response(if self.vowel { 0.0062 } else { 0.0035 });
         let folds = response(0.0029);
-        self.tract = previous.tract.blend(self.tract, tongue);
+        if NEEDS_TRACT {
+            let tongue = response(if self.vowel { 0.0062 } else { 0.0035 });
+            self.tract = previous.tract.blend(self.tract, tongue);
+        }
         self.voicing = mix(previous.voicing, self.voicing, folds);
         self.softness = mix(previous.softness, self.softness, folds);
         self.air = mix(previous.air, self.air, folds);
         self.aspiration = mix(previous.aspiration, self.aspiration, response(0.00075));
     }
 
-    fn transition(&mut self, symbol: char, time: f32, length: f32, leaving: bool) {
+    #[inline(always)]
+    fn transition<const NEEDS_TRACT: bool>(&mut self, symbol: char, time: f32, length: f32, leaving: bool) {
         // A vowel can lose its voicing well before a closure. The burst
         // and aspiration on the opposite side are usually much shorter.
         let (fade, reach, soft, air): (f32, f32, f32, f32) = match (symbol, leaving) {
@@ -149,7 +153,7 @@ impl Sound {
         self.air += (0.10 + 0.16 * fade) * edge;
         self.aspiration += air * edge;
 
-        if nasal(symbol) {
+        if NEEDS_TRACT && nasal(symbol) {
             // Anticipate the velum opening throughout a held vowel, then
             // let it close rapidly when the next syllable has begun.
             let near = smooth(1.0 - time / 0.047);
@@ -226,18 +230,29 @@ impl Articulation {
         entry * exit
     }
 
+    #[cfg(test)]
     pub(super) fn at(&self, time: Time, singing: f32) -> Sound {
+        self.at_for::<true>(time, singing)
+    }
+
+    #[inline(always)]
+    pub(super) fn at_for<const NEEDS_TRACT: bool>(&self, time: Time, singing: f32) -> Sound {
         let mut sound = if let Some((first, last)) = self.vowel {
             let glide = self
                 .offglide
                 .map_or(Offglide::Automatic(singing), Offglide::Timed);
             let glide = glide.weight(time);
-            let mut sound = Sound::new(first.blend(last, glide), 1.0);
+            let tract = if NEEDS_TRACT {
+                first.blend(last, glide)
+            } else {
+                first
+            };
+            let mut sound = Sound::new(tract, 1.0);
             sound.vowel = true;
             sound.glide = glide;
             sound
         } else {
-            self.consonant(time)
+            self.consonant::<NEEDS_TRACT>(time)
         };
 
         // A nasal murmur gives way to the following vowel in a few pulses.
@@ -246,7 +261,7 @@ impl Articulation {
             (self.previous, time.elapsed, self.incoming, false),
             (self.next, time.remaining, self.outgoing, true),
         ] {
-            if other != ' ' {
+            if NEEDS_TRACT && other != ' ' {
                 let transition =
                     (0.59 * self.duration).min(if sound.vowel { 0.060 } else { 0.031 });
                 let (depth, width) = if other == 'h' || self.symbol == 'h' {
@@ -275,7 +290,7 @@ impl Articulation {
                 sound.tract = sound.tract.blend(target, weight);
             }
             if sound.vowel {
-                sound.transition(other, distance, self.duration, leaving);
+                sound.transition::<NEEDS_TRACT>(other, distance, self.duration, leaving);
             }
         }
         if sound.vowel {
@@ -329,16 +344,26 @@ impl Articulation {
         sound.air += air * leave + 0.072 * (1.0 - smooth(time.elapsed / 0.067));
     }
 
-    fn consonant(&self, time: Time) -> Sound {
+    #[inline(always)]
+    fn consonant<const NEEDS_TRACT: bool>(&self, time: Time) -> Sound {
         let progress = time.progress();
-        let nearby = self.incoming.blend(self.outgoing, smooth(progress));
+        let nearby = if NEEDS_TRACT {
+            self.incoming.blend(self.outgoing, smooth(progress))
+        } else {
+            self.incoming
+        };
         let symbol = self.symbol;
         let edge = smooth(time.elapsed / 0.008) * smooth(time.remaining / 0.010);
         match symbol {
             'm' | 'n' | 'ŋ' => {
-                let mut tract = sonorant(symbol);
-                tract.nasal = 1.0;
-                tract.levels = [0.56, 0.42, 0.35, 0.27, 0.14];
+                let tract = if NEEDS_TRACT {
+                    let mut tract = sonorant(symbol);
+                    tract.nasal = 1.0;
+                    tract.levels = [0.56, 0.42, 0.35, 0.27, 0.14];
+                    tract
+                } else {
+                    self.incoming
+                };
                 let coda = vowel_formants(self.previous).is_some();
                 let mut sound = Sound::new(tract, if coda { 0.86 } else { 0.78 });
                 if coda {
@@ -359,7 +384,9 @@ impl Articulation {
                     'j' | 'w' => 0.90,
                     _ => 0.90 * (0.40 + 0.60 * (2.0 * progress - 1.0).abs()),
                 };
-                let tract = if symbol == 'l' {
+                let tract = if !NEEDS_TRACT {
+                    self.incoming
+                } else if symbol == 'l' {
                     // A clear onset and a darker coda have different tongue
                     // positions. The lateral channel changes the upper peaks.
                     let mut lateral = if vowel_formants(self.next).is_some() {
@@ -376,24 +403,32 @@ impl Articulation {
                 let travel = smooth(progress / 0.84);
                 let enter = smooth(1.0 - time.remaining / 0.045);
                 let mut sound = if vowel_formants(self.next).is_some() {
-                    let approach = tract.blend(self.outgoing, 0.57 * enter);
+                    let approach = if NEEDS_TRACT {
+                        tract.blend(self.outgoing, 0.57 * enter)
+                    } else {
+                        tract
+                    };
                     Sound::new(approach, (level + 0.14 * enter) * (0.29 + 0.89 * travel))
                 } else {
                     Sound::new(tract, level * (1.25 - 0.72 * smooth(progress)))
                 };
                 sound.softness += 0.19 * (1.0 - travel);
-                sound.tract.brilliance += if symbol == 'w' { 0.10 } else { 0.44 };
-                match symbol {
-                    'w' => sound.voicing *= 0.66,
-                    'l' => {
-                        sound.tract.levels[1] *= 0.77;
-                        sound.tract.levels[2] *= 0.52;
+                if NEEDS_TRACT {
+                    sound.tract.brilliance += if symbol == 'w' { 0.10 } else { 0.44 };
+                    match symbol {
+                        'w' => sound.voicing *= 0.66,
+                        'l' => {
+                            sound.tract.levels[1] *= 0.77;
+                            sound.tract.levels[2] *= 0.52;
+                        }
+                        'j' => sound.tract.levels[2] *= 1.3,
+                        _ => {}
                     }
-                    'j' => sound.tract.levels[2] *= 1.3,
-                    _ => {}
+                    sound.tract.levels[3] *= 0.48;
+                    sound.tract.levels[4] *= 0.71;
+                } else if symbol == 'w' {
+                    sound.voicing *= 0.66;
                 }
-                sound.tract.levels[3] *= 0.48;
-                sound.tract.levels[4] *= 0.71;
                 if matches!(self.previous, 'p' | 't' | 'k' | 'f' | 's' | 'ʃ') {
                     let air = 1.0 - smooth(time.elapsed / (0.68 * self.duration).min(0.047));
                     sound.aspiration = 0.29 * air;
@@ -411,8 +446,13 @@ impl Articulation {
                     'z' | 'ʒ' => 0.12 * edge * (1.0 - smooth(progress)),
                     _ => 0.0,
                 };
-                let mut tract = nearby.blend(locus(symbol), 0.91);
-                tract.levels[1] *= 0.50;
+                let tract = if NEEDS_TRACT {
+                    let mut tract = nearby.blend(locus(symbol), 0.91);
+                    tract.levels[1] *= 0.50;
+                    tract
+                } else {
+                    self.incoming
+                };
                 Sound::new(tract, voicing)
             }
             'h' => {
@@ -422,7 +462,9 @@ impl Articulation {
                 let open = smooth(time.remaining / (self.duration * 0.40).min(0.026));
                 let vowel = vowel_formants(self.previous).is_some();
                 let stop = matches!(self.previous, 't' | 'p' | 'k');
-                let tract = if vowel {
+                let tract = if !NEEDS_TRACT {
+                    self.incoming
+                } else if vowel {
                     self.incoming
                         .blend(self.release_tract, smooth((progress - 0.14) / 0.92))
                 } else {
@@ -438,27 +480,35 @@ impl Articulation {
                 let mut sound = Sound::new(tract, 0.29 * (1.0 - open));
                 sound.aspiration = mix(0.35, start, open);
                 sound.softness = 0.27;
-                sound.tract.levels[0] *= 1.0 - 0.67 * open;
-                sound.tract.levels[1] *= 1.0 + 0.50 * open;
-                sound.tract.brilliance *= 1.0 - 0.76 * open;
-                sound.tract.bandwidths[0] += 105.0 * open;
-                sound.tract.bandwidths[1] += 39.0 * open;
+                if NEEDS_TRACT {
+                    sound.tract.levels[0] *= 1.0 - 0.67 * open;
+                    sound.tract.levels[1] *= 1.0 + 0.50 * open;
+                    sound.tract.brilliance *= 1.0 - 0.76 * open;
+                    sound.tract.bandwidths[0] += 105.0 * open;
+                    sound.tract.bandwidths[1] += 39.0 * open;
+                }
                 sound
             }
-            'p' | 't' | 'k' | 'b' | 'd' | 'ɡ' | 'ʧ' | 'ʤ' => self.stop(time, edge),
+            'p' | 't' | 'k' | 'b' | 'd' | 'ɡ' | 'ʧ' | 'ʤ' => self.stop::<NEEDS_TRACT>(time, edge),
             _ => Sound::new(nearby, 0.0),
         }
     }
 
-    fn stop(&self, time: Time, edge: f32) -> Sound {
-        let mut tract = locus(self.symbol);
-        if matches!(self.symbol, 'k' | 'ɡ') {
-            let f2 = self.release_tract.frequencies[1];
-            let pinch = 675.0 + 0.99 * f2;
-            tract.frequencies[1] = 0.5 * (f2 + pinch);
-            tract.frequencies[2] = pinch + 80.0;
-        }
-        tract.levels = [0.51, 0.12, 0.04, 0.02, 0.01];
+    #[inline(always)]
+    fn stop<const NEEDS_TRACT: bool>(&self, time: Time, edge: f32) -> Sound {
+        let tract = if NEEDS_TRACT {
+            let mut tract = locus(self.symbol);
+            if matches!(self.symbol, 'k' | 'ɡ') {
+                let f2 = self.release_tract.frequencies[1];
+                let pinch = 675.0 + 0.99 * f2;
+                tract.frequencies[1] = 0.5 * (f2 + pinch);
+                tract.frequencies[2] = pinch + 80.0;
+            }
+            tract.levels = [0.51, 0.12, 0.04, 0.02, 0.01];
+            tract
+        } else {
+            self.incoming
+        };
         let closure = match self.symbol {
             'd' => 0.41 * edge * (1.0 - 0.58 * smooth(time.progress())),
             'b' | 'ɡ' | 'ʤ' => 0.14 * edge,
@@ -468,7 +518,9 @@ impl Articulation {
         if matches!(self.symbol, 'd' | 'b' | 'ɡ') && self.opens_into_next() {
             let release = smooth(1.0 - time.remaining / (self.duration * 0.43).min(0.024));
             sound.voicing += 0.61 * release;
-            sound.tract = sound.tract.blend(self.release_tract, 0.75 * release);
+            if NEEDS_TRACT {
+                sound.tract = sound.tract.blend(self.release_tract, 0.75 * release);
+            }
             sound.aspiration += 0.05 * release;
         }
         if matches!(self.symbol, 'p' | 't' | 'k') {
@@ -494,7 +546,9 @@ impl Articulation {
                 * air
                 * smooth((since_release - 0.002) / 0.005)
                 * smooth(time.remaining / 0.005);
-            sound.tract = tract.blend(self.release_tract, 0.8 * smooth(since_release / release));
+            if NEEDS_TRACT {
+                sound.tract = tract.blend(self.release_tract, 0.8 * smooth(since_release / release));
+            }
         }
         sound
     }

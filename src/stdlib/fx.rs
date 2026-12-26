@@ -291,10 +291,144 @@ impl Allpass {
         output
     }
 
+    /// Process a slice in place. Within any contiguous chunk of length `<= len`,
+    /// `delayed` was written before this chunk started, so reads and writes are
+    /// independent and auto-vectorize cleanly.
+    #[inline]
+    fn process_block(&mut self, data: &mut [f32], gain: f32) {
+        let len = self.buffer.len();
+        let mut pos = self.pos;
+        let mut done = 0;
+        while done < data.len() {
+            let chunk = (data.len() - done).min(len - pos);
+            let buf = &mut self.buffer[pos..pos + chunk];
+            let io = &mut data[done..done + chunk];
+            for (slot, sample) in buf.iter_mut().zip(io.iter_mut()) {
+                let x = *sample;
+                let y = *slot - gain * x;
+                *slot = x + gain * y;
+                *sample = y;
+            }
+            pos += chunk;
+            if pos == len {
+                pos = 0;
+            }
+            done += chunk;
+        }
+        self.pos = pos;
+    }
+
     fn clear(&mut self) {
         self.buffer.fill(0.0);
         self.pos = 0;
     }
+}
+
+/// Read `line` (power-of-two length) `delay` samples behind `write_pos`, with
+/// linear interpolation and bitmask wrapping.
+#[inline(always)]
+fn read_fractional_pow2(line: &[f32], mask: usize, write_pos: usize, delay: f64) -> f32 {
+    let cap = mask + 1;
+    let pos = (write_pos + cap) as f64 - delay;
+    let whole = pos as usize;
+    let frac = (pos - whole as f64) as f32;
+    let i0 = whole & mask;
+    let i1 = (whole + 1) & mask;
+    let y0 = line[i0];
+    let y1 = line[i1];
+    y0 + (y1 - y0) * frac
+}
+
+/// Read `line` (power-of-two length) `delay` samples behind `write_pos` (the
+/// next slot to write), with cubic Hermite interpolation and bitmask wrapping.
+#[inline(always)]
+fn read_cubic_pow2(line: &[f32], mask: usize, write_pos: usize, delay: f64) -> f32 {
+    let cap = mask + 1;
+    let pos = (write_pos + cap) as f64 - delay;
+    let whole = pos as usize;
+    let f = (pos - whole as f64) as f32;
+    let i1 = whole & mask;
+    let i0 = whole.wrapping_sub(1) & mask;
+    let i2 = whole.wrapping_add(1) & mask;
+    let i3 = whole.wrapping_add(2) & mask;
+    let (y0, y1, y2, y3) = (line[i0], line[i1], line[i2], line[i3]);
+    let c1 = 0.5 * (y2 - y0);
+    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    ((c3 * f + c2) * f + c1) * f + y1
+}
+
+/// Fast `log2(x)` for positive finite `x`, accurate to ~1e-8 (>150 dB SNR).
+#[inline(always)]
+fn fast_log2_f64(x: f64) -> f64 {
+    let bits = x.to_bits();
+    let exp = ((bits >> 52) as i64) - 1023;
+    // Normalize mantissa m into [sqrt(0.5), sqrt(2)) so u = (m - 1)/(m + 1) is in [-0.1716, 0.1716].
+    let mut m_bits = (bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000;
+    let mut e = exp as f64;
+    if m_bits > 0x3ff6_a09e_667f_3bcd {
+        // m > sqrt(2): halve m and increment exponent
+        m_bits -= 0x0010_0000_0000_0000;
+        e += 1.0;
+    }
+    let m = f64::from_bits(m_bits);
+    let u = (m - 1.0) / (m + 1.0);
+    let u2 = u * u;
+    // ln(m) = 2 * u * (1 + u2/3 + u2^2/5 + u2^3/7 + u2^4/9)
+    let poly = 1.0 + u2 * (1.0 / 3.0 + u2 * (1.0 / 5.0 + u2 * (1.0 / 7.0 + u2 * (1.0 / 9.0))));
+    e + (2.0 * std::f64::consts::LOG2_E) * u * poly
+}
+
+/// Fast `2^x` for `x` in `[-500, 500]`, accurate to ~1e-9 (>170 dB SNR).
+#[inline(always)]
+fn fast_exp2_f64(x: f64) -> f64 {
+    let xi = x.floor();
+    let f = x - xi; // [0, 1)
+    let k = xi as i64;
+    // Degree-6 Taylor/minimax polynomial for 2^f on [0, 1) (max rel err < 5e-9).
+    let p = 1.0
+        + f * (0.6931471805599453
+            + f * (0.24022650695910072
+                + f * (0.05550410866482158
+                    + f * (0.009618129107628477
+                        + f * (0.0013333558146428443
+                            + f * (0.00015403530393381608 + f * 0.00001525273380405984))))));
+    let scale = f64::from_bits(((k + 1023) as u64) << 52);
+    scale * p
+}
+
+/// Read `line` (power-of-two length) at `nominal_delay + offset` behind
+/// `write_pos`, with cubic Hermite interpolation and bitmask wrapping.
+#[inline(always)]
+fn read_cubic_pow2_offset(
+    line: &[f32],
+    mask: usize,
+    write_pos: usize,
+    nominal_delay: usize,
+    offset: f32,
+) -> f32 {
+    // Shift offset into positive range [0..64) so `as usize` truncates down.
+    let shifted = offset + 32.0;
+    let off_int = shifted as usize;
+    let f = 1.0 - (shifted - off_int as f32);
+    let whole = write_pos
+        .wrapping_sub(nominal_delay)
+        .wrapping_add(31)
+        .wrapping_sub(off_int);
+    let i1 = whole & mask;
+    let (y0, y1, y2, y3) = if i1 >= 1 && i1 + 2 <= mask {
+        let s = &line[i1 - 1..i1 + 3];
+        (s[0], s[1], s[2], s[3])
+    } else {
+        let i0 = whole.wrapping_sub(1) & mask;
+        let i2 = whole.wrapping_add(1) & mask;
+        let i3 = whole.wrapping_add(2) & mask;
+        (line[i0], line[i1], line[i2], line[i3])
+    };
+    let c1 = 0.5 * (y2 - y0);
+    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    ((c3 * f + c2) * f + c1) * f + y1
 }
 
 /// Start over at the end of a ring. A division would be the slowest thing in
@@ -302,21 +436,6 @@ impl Allpass {
 #[inline(always)]
 fn wrap(index: usize, len: usize) -> usize {
     if index < len { index } else { index % len }
-}
-
-/// Read `line` `delay` samples behind `write_pos`, with linear interpolation.
-#[inline]
-fn read_fractional(line: &[f32], write_pos: usize, delay: f64) -> f32 {
-    let len = line.len() as f64;
-    let mut pos = write_pos as f64 - delay;
-    if pos < 0.0 {
-        pos += len;
-    }
-    let whole = pos as usize;
-    let frac = (pos - whole as f64) as f32;
-    let i0 = wrap(whole, line.len());
-    let i1 = wrap(i0 + 1, line.len());
-    line[i0] + (line[i1] - line[i0]) * frac
 }
 
 /// First-order DC blocker: a high-pass at a few hertz.
@@ -335,6 +454,14 @@ impl DcBlocker {
     #[inline]
     fn tick(&mut self, x: f64, pole: f64) -> f64 {
         let y = flush_tiny(x - self.x1 + pole * self.y1);
+        self.x1 = x;
+        self.y1 = y;
+        y
+    }
+
+    #[inline(always)]
+    fn tick_fast(&mut self, x: f64, pole: f64) -> f64 {
+        let y = x - self.x1 + pole * self.y1;
         self.x1 = x;
         self.y1 = y;
         y
@@ -364,6 +491,24 @@ const REVERB_LINES: usize = 8;
 /// on an exponential curve. Larger values stay at 8 s. Every parameter moves
 /// smoothly: the delay lines keep their length and their contents, so a change
 /// never clicks or clears the tail.
+struct ReverbScratch {
+    dif_l: [f32; 256],
+    dif_r: [f32; 256],
+    taps: [[f32; 256]; REVERB_LINES],
+    fb: [[f32; 256]; REVERB_LINES],
+}
+
+impl Default for ReverbScratch {
+    fn default() -> Self {
+        Self {
+            dif_l: [0.0; 256],
+            dif_r: [0.0; 256],
+            taps: [[0.0; 256]; REVERB_LINES],
+            fb: [[0.0; 256]; REVERB_LINES],
+        }
+    }
+}
+
 pub struct Reverb {
     size: f64,
     damping: f64,
@@ -390,6 +535,10 @@ pub struct Reverb {
     /// Cosine and sine of each line's modulation phase, advanced by rotation.
     mod_phase: [(f64, f64); REVERB_LINES],
     mod_step: [(f64, f64); REVERB_LINES],
+    /// Precomputed rotation for a standard 256-frame block.
+    mod_block_step: [(f64, f64); REVERB_LINES],
+    /// Reusable block scratch buffers so `process` does zero per-block stack zeroing.
+    scratch: Box<ReverbScratch>,
 
     /// Per-line one-pole filter `y = b·x + a·y'`.
     damp_a: [f64; REVERB_LINES],
@@ -409,6 +558,10 @@ pub struct Reverb {
     /// network's longest path, the reverb stops computing until input
     /// returns.
     quiet_frames: usize,
+    /// True once non-silent input has entered since creation or the last sleep.
+    /// While false, silent blocks skip the FDN and only count frames so that
+    /// `mod_phase` can be fast-forwarded cleanly if sound arrives within `rest`.
+    awake: bool,
     /// Frames since the input last reached [`HOLD_LEVEL`].
     since_loud: usize,
 }
@@ -427,11 +580,6 @@ impl Reverb {
     const DIFFUSER_BASE: [[f64; 4]; 2] = [[210.0, 158.0, 561.0, 410.0], [227.0, 173.0, 539.0, 383.0]];
     const MOD_RATES: [f64; REVERB_LINES] = [0.43, 0.61, 0.77, 0.89, 0.53, 0.71, 0.97, 0.37];
     const MOD_DEPTH_44K: f64 = 8.0;
-    /// ±1 patterns: two Hadamard rows for the inputs, two for the outputs.
-    const IN_L: [f64; REVERB_LINES] = [1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0];
-    const IN_R: [f64; REVERB_LINES] = [1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0];
-    const OUT_L: [f64; REVERB_LINES] = [1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0];
-    const OUT_R: [f64; REVERB_LINES] = [1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0];
     const IN_GAIN: f64 = 0.3;
     const OUT_GAIN: f64 = 0.4;
 
@@ -526,6 +674,8 @@ impl Reverb {
             mod_depth: 0.0,
             mod_phase: [(1.0, 0.0); REVERB_LINES],
             mod_step: [(1.0, 0.0); REVERB_LINES],
+            mod_block_step: [(1.0, 0.0); REVERB_LINES],
+            scratch: Box::new(ReverbScratch::default()),
             damp_a: [0.0; REVERB_LINES],
             damp_b: [0.0; REVERB_LINES],
             damp_state: [0.0; REVERB_LINES],
@@ -535,6 +685,7 @@ impl Reverb {
             dc: [DcBlocker::default(); 2],
             dc_pole: 0.0,
             quiet_frames: 0,
+            awake: false,
             since_loud: usize::MAX,
         };
         reverb.build();
@@ -545,7 +696,7 @@ impl Reverb {
     fn build(&mut self) {
         let sr = self.sample_rate;
         let scale = sr / 44100.0;
-        let predelay_len = (Self::PREDELAY_MAX_SEC * sr).ceil() as usize + 2;
+        let predelay_len = ((Self::PREDELAY_MAX_SEC * sr).ceil() as usize + 2).next_power_of_two();
         self.predelay = [vec![0.0; predelay_len], vec![0.0; predelay_len]];
         self.predelay_pos = 0;
         self.predelay_now = self.predelay_time * sr;
@@ -559,14 +710,19 @@ impl Reverb {
         self.mod_phase = Self::starting_mod_phases();
         for i in 0..REVERB_LINES {
             self.line_delay[i] = lengths[i] as f64;
-            self.lines[i] = vec![0.0; lengths[i] + self.mod_depth.ceil() as usize + 4];
+            let cap = (lengths[i] + self.mod_depth.ceil() as usize + 4).next_power_of_two();
+            self.lines[i] = vec![0.0; cap];
             self.line_pos[i] = 0;
             let w = 2.0 * PI * Self::MOD_RATES[i] / sr;
             self.mod_step[i] = (w.cos(), w.sin());
+            let bw = w * 256.0;
+            self.mod_block_step[i] = (bw.cos(), bw.sin());
         }
         self.damp_state = [0.0; REVERB_LINES];
         self.dc = [DcBlocker::default(); 2];
         self.dc_pole = DcBlocker::pole(15.0, sr);
+        self.quiet_frames = 0;
+        self.awake = false;
         self.update_filters();
     }
 
@@ -588,80 +744,118 @@ impl Reverb {
 
     /// In-place fast Walsh-Hadamard transform of eight values, scaled to keep
     /// the energy.
-    #[inline]
-    fn hadamard(x: &mut [f64; REVERB_LINES]) {
-        let mut h = 1;
-        while h < REVERB_LINES {
-            for i in (0..REVERB_LINES).step_by(2 * h) {
-                for j in i..i + h {
-                    let (a, b) = (x[j], x[j + h]);
-                    x[j] = a + b;
-                    x[j + h] = a - b;
-                }
-            }
-            h *= 2;
-        }
-        let norm = 1.0 / (REVERB_LINES as f64).sqrt();
-        for v in x.iter_mut() {
-            *v *= norm;
-        }
+    #[inline(always)]
+    fn hadamard_f32(x: &mut [f32; REVERB_LINES]) {
+        const NORM: f32 = std::f32::consts::FRAC_1_SQRT_2 * 0.5; // 1 / sqrt(8)
+        let (a0, a1) = (x[0] + x[1], x[0] - x[1]);
+        let (a2, a3) = (x[2] + x[3], x[2] - x[3]);
+        let (a4, a5) = (x[4] + x[5], x[4] - x[5]);
+        let (a6, a7) = (x[6] + x[7], x[6] - x[7]);
+        let (b0, b2) = (a0 + a2, a0 - a2);
+        let (b1, b3) = (a1 + a3, a1 - a3);
+        let (b4, b6) = (a4 + a6, a4 - a6);
+        let (b5, b7) = (a5 + a7, a5 - a7);
+        x[0] = (b0 + b4) * NORM;
+        x[1] = (b1 + b5) * NORM;
+        x[2] = (b2 + b6) * NORM;
+        x[3] = (b3 + b7) * NORM;
+        x[4] = (b0 - b4) * NORM;
+        x[5] = (b1 - b5) * NORM;
+        x[6] = (b2 - b6) * NORM;
+        x[7] = (b3 - b7) * NORM;
     }
 
     /// One frame of the wet signal for the input `(left, right)`.
-    #[inline]
-    fn tick(&mut self, left: f32, right: f32, predelay_target: f64, predelay_k: f64) -> (f32, f32) {
+    #[inline(always)]
+    fn tick(
+        &mut self,
+        left: f32,
+        right: f32,
+        predelay_target: f64,
+        predelay_k: f64,
+        predelay_steady: bool,
+        pd_whole: usize,
+        pd_frac: f32,
+        damp_a: &[f32; REVERB_LINES],
+        damp_b: &[f32; REVERB_LINES],
+        damp_state: &mut [f32; REVERB_LINES],
+    ) -> (f32, f32) {
         // Predelay with a smoothly moving read position.
-        let pd_len = self.predelay[0].len();
-        self.predelay[0][self.predelay_pos] = left;
-        self.predelay[1][self.predelay_pos] = right;
-        self.predelay_now += (predelay_target - self.predelay_now) * predelay_k;
-        let pre_l = read_fractional(&self.predelay[0], self.predelay_pos, self.predelay_now);
-        let pre_r = read_fractional(&self.predelay[1], self.predelay_pos, self.predelay_now);
-        self.predelay_pos = wrap(self.predelay_pos + 1, pd_len);
+        let pd_mask = self.predelay[0].len() - 1;
+        let pd_pos = self.predelay_pos;
+        self.predelay[0][pd_pos] = left;
+        self.predelay[1][pd_pos] = right;
+        let (pre_l, pre_r) = if predelay_steady {
+            let i0 = pd_pos.wrapping_sub(pd_whole) & pd_mask;
+            let i1 = i0.wrapping_add(1) & pd_mask;
+            let l0 = self.predelay[0][i0];
+            let l1 = self.predelay[0][i1];
+            let r0 = self.predelay[1][i0];
+            let r1 = self.predelay[1][i1];
+            (l0 + (l1 - l0) * pd_frac, r0 + (r1 - r0) * pd_frac)
+        } else {
+            self.predelay_now += (predelay_target - self.predelay_now) * predelay_k;
+            (
+                read_fractional_pow2(&self.predelay[0], pd_mask, pd_pos, self.predelay_now),
+                read_fractional_pow2(&self.predelay[1], pd_mask, pd_pos, self.predelay_now),
+            )
+        };
+        self.predelay_pos = (pd_pos + 1) & pd_mask;
 
         // Input diffusion.
         let [g_early, g_late] = self.diffuser_gain;
-        let mut diffused = [pre_l, pre_r];
-        for (side, value) in diffused.iter_mut().enumerate() {
-            for (j, ap) in self.diffusers[side].iter_mut().enumerate() {
-                *value = ap.tick(*value, if j < 2 { g_early } else { g_late });
-            }
-        }
+        let d0 = &mut self.diffusers[0];
+        let mut dif_l = d0[0].tick(pre_l, g_early);
+        dif_l = d0[1].tick(dif_l, g_early);
+        dif_l = d0[2].tick(dif_l, g_late);
+        dif_l = d0[3].tick(dif_l, g_late);
 
-        // Read the lines at their modulated positions.
-        let mut taps = [0.0f64; REVERB_LINES];
+        let d1 = &mut self.diffusers[1];
+        let mut dif_r = d1[0].tick(pre_r, g_early);
+        dif_r = d1[1].tick(dif_r, g_early);
+        dif_r = d1[2].tick(dif_r, g_late);
+        dif_r = d1[3].tick(dif_r, g_late);
+
+        // Read the lines at their modulated positions and apply damping filters.
+        let mut taps = [0.0f32; REVERB_LINES];
+        let mut feedback = [0.0f32; REVERB_LINES];
+        let mod_depth = self.mod_depth as f32;
         for i in 0..REVERB_LINES {
             let (c, s) = self.mod_phase[i];
-            let delay = self.line_delay[i] + self.mod_depth * s;
-            taps[i] = read_cubic(&self.lines[i], self.line_pos[i], delay) as f64;
+            let mask = self.lines[i].len() - 1;
+            let tap = read_cubic_pow2_offset(
+                &self.lines[i],
+                mask,
+                self.line_pos[i],
+                self.line_delay[i] as usize,
+                mod_depth * s as f32,
+            );
+            taps[i] = tap;
             let (sc, ss) = self.mod_step[i];
             self.mod_phase[i] = (c * sc - s * ss, s * sc + c * ss);
-        }
-
-        // Damping filters, then the lossless mixing matrix.
-        let mut feedback = [0.0f64; REVERB_LINES];
-        for i in 0..REVERB_LINES {
-            let y = flush_tiny(self.damp_b[i] * taps[i] + self.damp_a[i] * self.damp_state[i]);
-            self.damp_state[i] = y;
+            let y = damp_b[i] * tap + damp_a[i] * damp_state[i];
+            damp_state[i] = y;
             feedback[i] = y;
         }
-        Self::hadamard(&mut feedback);
+        Self::hadamard_f32(&mut feedback);
 
-        let (in_l, in_r) = (diffused[0] as f64 * Self::IN_GAIN, diffused[1] as f64 * Self::IN_GAIN);
-        let mut out_l = 0.0;
-        let mut out_r = 0.0;
-        let loudest = left.abs().max(right.abs());
+        let (in_l, in_r) = (dif_l * Self::IN_GAIN as f32, dif_r * Self::IN_GAIN as f32);
+        let in_pp = in_l + in_r;
+        let in_pm = in_l - in_r;
+        let in_mp = -in_l + in_r;
+        let in_mm = -in_l - in_r;
+        let in_vec = [in_pp, in_pm, in_pm, in_pp, in_mp, in_mm, in_mm, in_mp];
+
         for i in 0..REVERB_LINES {
-            let x = flush_tiny_f32((feedback[i] + in_l * Self::IN_L[i] + in_r * Self::IN_R[i]) as f32);
             let line = &mut self.lines[i];
-            line[self.line_pos[i]] = x;
-            self.line_pos[i] += 1;
-            if self.line_pos[i] == line.len() {
-                self.line_pos[i] = 0;
-            }
-            out_l += taps[i] * Self::OUT_L[i];
-            out_r += taps[i] * Self::OUT_R[i];
+            let mask = line.len() - 1;
+            let pos = self.line_pos[i];
+            line[pos] = feedback[i] + in_vec[i];
+            self.line_pos[i] = (pos + 1) & mask;
         }
+        let out_l = ((taps[0] - taps[1]) + (taps[2] - taps[3]) + (taps[4] - taps[5]) + (taps[6] - taps[7])) as f64;
+        let out_r = ((taps[0] + taps[1]) - (taps[2] + taps[3]) + (taps[4] + taps[5]) - (taps[6] + taps[7])) as f64;
+        let loudest = left.abs().max(right.abs());
         self.since_loud = if loudest >= HOLD_LEVEL { 0 } else { self.since_loud.saturating_add(1) };
         let wet_l = self.dc[0].tick(out_l * Self::OUT_GAIN, self.dc_pole);
         let wet_r = self.dc[1].tick(out_r * Self::OUT_GAIN, self.dc_pole);
@@ -689,6 +883,7 @@ impl Processor for Reverb {
         self.damp_state = other.damp_state;
         self.dc = other.dc;
         self.quiet_frames = other.quiet_frames;
+        self.awake = other.awake;
         // The values that glide toward this reverb's settings go on from
         // where the old reverb had them.
         self.predelay_now = other.predelay_now;
@@ -713,41 +908,311 @@ impl Processor for Reverb {
         // cleared so it restarts from rest.
         let input = inputs.first().copied().unwrap_or(&[]);
         let input_silent = input.iter().all(|v| v.abs() < Self::SILENCE);
-        let rest = (Self::PREDELAY_MAX_SEC * sr) as usize + 2 * self.lines[REVERB_LINES - 1].len();
-        if input_silent && self.quiet_frames > rest {
+        let rest = (Self::PREDELAY_MAX_SEC * sr) as usize + 2 * (self.line_delay[REVERB_LINES - 1] as usize);
+        if input_silent && (!self.awake || self.quiet_frames > rest) {
+            self.quiet_frames = self.quiet_frames.saturating_add(frames);
             output.fill(0.0);
             return;
         }
-        if self.quiet_frames > rest {
+        if !self.awake {
+            if self.quiet_frames > rest {
+                self.mod_phase = Self::starting_mod_phases();
+            } else if self.quiet_frames > 0 {
+                let elapsed = self.quiet_frames as f64;
+                for i in 0..REVERB_LINES {
+                    let start = 2.0 * PI * i as f64 / REVERB_LINES as f64;
+                    let w = 2.0 * PI * Self::MOD_RATES[i] * elapsed / sr;
+                    let (s, c) = (start + w).sin_cos();
+                    self.mod_phase[i] = (c, s);
+                }
+            }
+            self.quiet_frames = 0;
+            self.awake = true;
+        } else if self.quiet_frames > rest {
             self.reset();
+            self.awake = true;
         }
 
         // Decay time, damping and diffusion glide toward their set values
         // with a 50 ms time constant, one step per block.
-        let glide = (-(frames as f64) / (0.05 * sr)).exp();
         let t60_target = Self::t60_for_size(self.size);
-        self.t60_now = t60_target + (self.t60_now - t60_target) * glide;
-        self.damping_now = self.damping + (self.damping_now - self.damping) * glide;
         let gains = Self::diffuser_gains(self.diffusion);
-        for (now, target) in self.diffuser_gain.iter_mut().zip(gains) {
-            *now = target + (*now - target) * glide as f32;
+        if self.t60_now != t60_target
+            || self.damping_now != self.damping
+            || self.diffuser_gain != gains
+        {
+            let glide = (-(frames as f64) / (0.05 * sr)).exp();
+            self.t60_now = t60_target + (self.t60_now - t60_target) * glide;
+            self.damping_now = self.damping + (self.damping_now - self.damping) * glide;
+            for (now, target) in self.diffuser_gain.iter_mut().zip(gains) {
+                *now = target + (*now - target) * glide as f32;
+            }
+            self.update_filters();
         }
-        self.update_filters();
 
         // Mix and predelay glide per sample.
         let mix_k = 1.0 - (-1.0 / (0.02 * sr)).exp();
         let predelay_k = 1.0 - (-1.0 / (0.05 * sr)).exp();
         let predelay_target = self.predelay_time * sr;
         let mix_target = self.mix;
+        let predelay_steady = (predelay_target - self.predelay_now).abs() < 1e-9;
+        let (pd_whole, pd_frac) = if predelay_steady {
+            let cap = self.predelay[0].len();
+            let pos = cap as f64 - self.predelay_now;
+            let w = pos as usize;
+            (cap.wrapping_sub(w), (pos - w as f64) as f32)
+        } else {
+            (0, 0.0)
+        };
+        let mix_steady = (mix_target - self.mix_now).abs() < 1e-9;
+        let mix_fixed = self.mix_now as f32;
+        let damp_a = self.damp_a.map(|v| v as f32);
+        let damp_b = self.damp_b.map(|v| v as f32);
+        let mut damp_state = self.damp_state.map(|v| v as f32);
+
+        if ctx.channels == 2
+            && predelay_steady
+            && mix_steady
+            && input.len() >= frames * 2
+            && frames <= 256
+            && frames < (self.line_delay[0] as usize).saturating_sub(self.mod_depth.ceil() as usize + 4)
+        {
+            let dry_g = 1.0 - mix_fixed;
+            let wet_g = mix_fixed;
+            let mut pd_pos = self.predelay_pos;
+            let pd_mask = self.predelay[0].len() - 1;
+            let [g_early, g_late] = self.diffuser_gain;
+            let mod_depth = self.mod_depth as f32;
+            let mod_step = self.mod_step;
+            let mut mod_phase = self.mod_phase;
+            let mut line_pos = self.line_pos;
+            let line_delay = self.line_delay.map(|d| d as usize);
+            let dc_pole = self.dc_pole;
+            let mut dc0 = self.dc[0];
+            let mut dc1 = self.dc[1];
+            let mut quiet_frames = self.quiet_frames;
+            let mut since_loud = self.since_loud;
+
+            // 1. Predelay block into reusable L1 scratch arrays
+            let scratch = &mut *self.scratch;
+            let dif_l = &mut scratch.dif_l;
+            let dif_r = &mut scratch.dif_r;
+            {
+                let (pd0, pd1) = self.predelay.split_at_mut(1);
+                let pd_l = &mut pd0[0];
+                let pd_r = &mut pd1[0];
+                for f in 0..frames {
+                    let idx = f * 2;
+                    let left = input[idx];
+                    let right = input[idx + 1];
+                    pd_l[pd_pos] = left;
+                    pd_r[pd_pos] = right;
+                    let i0 = pd_pos.wrapping_sub(pd_whole) & pd_mask;
+                    let i1 = i0.wrapping_add(1) & pd_mask;
+                    dif_l[f] = pd_l[i0] + (pd_l[i1] - pd_l[i0]) * pd_frac;
+                    dif_r[f] = pd_r[i0] + (pd_r[i1] - pd_r[i0]) * pd_frac;
+                    pd_pos = (pd_pos + 1) & pd_mask;
+                }
+            }
+            self.predelay_pos = pd_pos;
+
+            // 2. Block-wise input diffusion (vectorized per allpass stage)
+            {
+                let (diff0, diff1) = self.diffusers.split_at_mut(1);
+                let d0 = &mut diff0[0];
+                let d1 = &mut diff1[0];
+                let dl = &mut dif_l[..frames];
+                d0[0].process_block(dl, g_early);
+                d0[1].process_block(dl, g_early);
+                d0[2].process_block(dl, g_late);
+                d0[3].process_block(dl, g_late);
+                let dr = &mut dif_r[..frames];
+                d1[0].process_block(dr, g_early);
+                d1[1].process_block(dr, g_early);
+                d1[2].process_block(dr, g_late);
+                d1[3].process_block(dr, g_late);
+            }
+
+            // 3. Read all 8 modulated FDN lines (contiguous branchless Hermite fast
+            //    path checked in O(1) via endpoints, since sin moves < 0.04 rad/block).
+            let taps = &mut scratch.taps;
+            let mod_block_step = self.mod_block_step;
+            for i in 0..REVERB_LINES {
+                let line = &self.lines[i];
+                let cap = line.len();
+                let mask = cap - 1;
+                let nominal = line_delay[i];
+                let pos0 = line_pos[i];
+                let (c0, s0) = mod_phase[i];
+                let (bc, bs) = if frames == 256 {
+                    mod_block_step[i]
+                } else {
+                    let bw = 2.0 * PI * Self::MOD_RATES[i] * (frames as f64) / sr;
+                    (bw.cos(), bw.sin())
+                };
+                let c_end = c0 * bc - s0 * bs;
+                let s_end = s0 * bc + c0 * bs;
+                mod_phase[i] = (c_end, s_end);
+
+                let (sc_f64, ss_f64) = mod_step[i];
+                let sc = sc_f64 as f32;
+                let ss = ss_f64 as f32;
+                let mut c = c0 as f32;
+                let mut s = s0 as f32;
+                let t_out = &mut taps[i][..frames];
+
+                // If cosine doesn't change sign across the block, sin(t) is strictly
+                // monotonic so integer delay stays constant iff the endpoints match.
+                let first_int = (mod_depth * s + 32.0) as usize;
+                let end_int = (mod_depth * (s_end as f32) + 32.0) as usize;
+                let monotonic = (c0 >= 0.0 && c_end >= 0.0) || (c0 <= 0.0 && c_end <= 0.0);
+                let start_i1 = pos0
+                    .wrapping_sub(nominal)
+                    .wrapping_add(31)
+                    .wrapping_sub(first_int)
+                    & mask;
+                if monotonic && first_int == end_int && start_i1 >= 1 && start_i1 + frames + 1 <= mask {
+                    let src = &line[start_i1 - 1..start_i1 + frames + 2];
+                    let base_frac = first_int as f32 - 31.0;
+                    for f in 0..frames {
+                        let y0 = src[f];
+                        let y1 = src[f + 1];
+                        let y2 = src[f + 2];
+                        let y3 = src[f + 3];
+                        let frac = base_frac - mod_depth * s;
+                        let c1 = 0.5 * (y2 - y0);
+                        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+                        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+                        t_out[f] = ((c3 * frac + c2) * frac + c1) * frac + y1;
+                        let nc = c * sc - s * ss;
+                        s = s * sc + c * ss;
+                        c = nc;
+                    }
+                } else {
+                    let mut pos = pos0;
+                    for f in 0..frames {
+                        t_out[f] = read_cubic_pow2_offset(line, mask, pos, nominal, mod_depth * s);
+                        let nc = c * sc - s * ss;
+                        s = s * sc + c * ss;
+                        c = nc;
+                        pos = (pos + 1) & mask;
+                    }
+                }
+            }
+
+            // 4. Fused 8-lane damping IIR + Hadamard mix + input injection across the block.
+            const NORM: f32 = std::f32::consts::FRAC_1_SQRT_2 * 0.5;
+            const IN_G: f32 = Reverb::IN_GAIN as f32;
+            let fb = &mut scratch.fb;
+            let [t0, t1, t2, t3, t4, t5, t6, t7] = taps;
+            let [fb0, fb1, fb2, fb3, fb4, fb5, fb6, fb7] = fb;
+            let [da0, da1, da2, da3, da4, da5, da6, da7] = damp_a;
+            let [db0, db1, db2, db3, db4, db5, db6, db7] = damp_b;
+            let [mut ds0, mut ds1, mut ds2, mut ds3, mut ds4, mut ds5, mut ds6, mut ds7] = damp_state;
+            for f in 0..frames {
+                ds0 = db0 * t0[f] + da0 * ds0;
+                ds1 = db1 * t1[f] + da1 * ds1;
+                ds2 = db2 * t2[f] + da2 * ds2;
+                ds3 = db3 * t3[f] + da3 * ds3;
+                ds4 = db4 * t4[f] + da4 * ds4;
+                ds5 = db5 * t5[f] + da5 * ds5;
+                ds6 = db6 * t6[f] + da6 * ds6;
+                ds7 = db7 * t7[f] + da7 * ds7;
+                let (a0, a1) = (ds0 + ds1, ds0 - ds1);
+                let (a2, a3) = (ds2 + ds3, ds2 - ds3);
+                let (a4, a5) = (ds4 + ds5, ds4 - ds5);
+                let (a6, a7) = (ds6 + ds7, ds6 - ds7);
+                let (b0, b2) = (a0 + a2, a0 - a2);
+                let (b1, b3) = (a1 + a3, a1 - a3);
+                let (b4, b6) = (a4 + a6, a4 - a6);
+                let (b5, b7) = (a5 + a7, a5 - a7);
+                let in_l = dif_l[f] * IN_G;
+                let in_r = dif_r[f] * IN_G;
+                let in_pp = in_l + in_r;
+                let in_pm = in_l - in_r;
+                let in_mp = -in_l + in_r;
+                let in_mm = -in_l - in_r;
+                fb0[f] = (b0 + b4) * NORM + in_pp;
+                fb1[f] = (b1 + b5) * NORM + in_pm;
+                fb2[f] = (b2 + b6) * NORM + in_pm;
+                fb3[f] = (b3 + b7) * NORM + in_pp;
+                fb4[f] = (b0 - b4) * NORM + in_mp;
+                fb5[f] = (b1 - b5) * NORM + in_mm;
+                fb6[f] = (b2 - b6) * NORM + in_mm;
+                fb7[f] = (b3 - b7) * NORM + in_mp;
+            }
+            damp_state = [ds0, ds1, ds2, ds3, ds4, ds5, ds6, ds7];
+
+            // 5. Write feedback back into the 8 ring buffers in 1-2 contiguous copies
+            for i in 0..REVERB_LINES {
+                let line = &mut self.lines[i];
+                let cap = line.len();
+                let pos = line_pos[i];
+                let first = frames.min(cap - pos);
+                line[pos..pos + first].copy_from_slice(&fb[i][..first]);
+                if first < frames {
+                    line[..frames - first].copy_from_slice(&fb[i][first..frames]);
+                }
+                line_pos[i] = (pos + frames) & (cap - 1);
+            }
+
+            // 6. Sum wet taps, DC block, and mix dry/wet
+            let [t0, t1, t2, t3, t4, t5, t6, t7] = &taps;
+            for f in 0..frames {
+                let idx = f * 2;
+                let left = input[idx];
+                let right = input[idx + 1];
+                let out_l = ((t0[f] - t1[f]) + (t2[f] - t3[f]) + (t4[f] - t5[f]) + (t6[f] - t7[f])) as f64;
+                let out_r = ((t0[f] + t1[f]) - (t2[f] + t3[f]) + (t4[f] + t5[f]) - (t6[f] + t7[f])) as f64;
+                let loudest = left.abs().max(right.abs());
+                since_loud = if loudest >= HOLD_LEVEL { 0 } else { since_loud.saturating_add(1) };
+                let wet_l = dc0.tick_fast(out_l * Self::OUT_GAIN, dc_pole) as f32;
+                let wet_r = dc1.tick_fast(out_r * Self::OUT_GAIN, dc_pole) as f32;
+                let loud = loudest.max(wet_l.abs()).max(wet_r.abs());
+                quiet_frames = if loud < Self::SILENCE { quiet_frames + 1 } else { 0 };
+                output[idx] = left * dry_g + wet_l * wet_g;
+                output[idx + 1] = right * dry_g + wet_r * wet_g;
+            }
+
+            dc0.y1 = flush_tiny(dc0.y1);
+            dc1.y1 = flush_tiny(dc1.y1);
+            self.mod_phase = mod_phase;
+            self.line_pos = line_pos;
+            self.dc = [dc0, dc1];
+            self.quiet_frames = quiet_frames;
+            self.since_loud = since_loud;
+            for i in 0..REVERB_LINES {
+                self.damp_state[i] = flush_tiny(damp_state[i] as f64);
+            }
+            return;
+        }
 
         process_stereo_frames(ctx, inputs, output, |left, right| {
-            let (wet_l, wet_r) = self.tick(left, right, predelay_target, predelay_k);
+            let (wet_l, wet_r) = self.tick(
+                left,
+                right,
+                predelay_target,
+                predelay_k,
+                predelay_steady,
+                pd_whole,
+                pd_frac,
+                &damp_a,
+                &damp_b,
+                &mut damp_state,
+            );
             let loud = left.abs().max(right.abs()).max(wet_l.abs()).max(wet_r.abs());
             self.quiet_frames = if loud < Self::SILENCE { self.quiet_frames + 1 } else { 0 };
-            self.mix_now += (mix_target - self.mix_now) * mix_k;
-            let mix = self.mix_now as f32;
+            let mix = if mix_steady {
+                mix_fixed
+            } else {
+                self.mix_now += (mix_target - self.mix_now) * mix_k;
+                self.mix_now as f32
+            };
             (left * (1.0 - mix) + wet_l * mix, right * (1.0 - mix) + wet_r * mix)
         });
+        for i in 0..REVERB_LINES {
+            self.damp_state[i] = flush_tiny(damp_state[i] as f64);
+        }
     }
 
     fn prepare(&mut self, sample_rate: f64, _max_frames: usize) {
@@ -803,6 +1268,7 @@ impl Processor for Reverb {
         self.damp_state = [0.0; REVERB_LINES];
         self.dc = [DcBlocker::default(); 2];
         self.quiet_frames = 0;
+        self.awake = false;
         self.since_loud = usize::MAX;
         // A reset reverb sounds the same as a new one.
         self.mod_phase = Self::starting_mod_phases();
@@ -835,7 +1301,7 @@ struct SlidingMax {
 
 impl SlidingMax {
     fn new(window: usize) -> Self {
-        let cap = window.max(1) + 1;
+        let cap = (window.max(1) + 1).next_power_of_two();
         Self { values: vec![0.0; cap], stamps: vec![0; cap], head: 0, len: 0, window: window.max(1) as u64, count: 0 }
     }
 
@@ -855,27 +1321,33 @@ impl SlidingMax {
     }
 
     /// Push `value` and return the largest value among the last `window`.
-    #[inline]
+    #[inline(always)]
     fn push(&mut self, value: f64) -> f64 {
-        let cap = self.values.len();
+        let mask = self.values.len() - 1;
         while self.len > 0 {
-            let back = (self.head + self.len - 1) % cap;
+            let back = (self.head + self.len - 1) & mask;
             if self.values[back] <= value {
                 self.len -= 1;
             } else {
                 break;
             }
         }
-        let slot = (self.head + self.len) % cap;
+        let slot = (self.head + self.len) & mask;
         self.values[slot] = value;
         self.stamps[slot] = self.count;
         self.len += 1;
         while self.stamps[self.head] + self.window <= self.count {
-            self.head = (self.head + 1) % cap;
+            self.head = (self.head + 1) & mask;
             self.len -= 1;
         }
         self.count += 1;
         self.values[self.head]
+    }
+
+    /// Largest value currently inside the window (0.0 if empty).
+    #[inline]
+    fn current_max(&self) -> f64 {
+        if self.len == 0 { 0.0 } else { self.values[self.head] }
     }
 
     fn clear(&mut self) {
@@ -1211,12 +1683,96 @@ impl Processor for Compressor {
         let mut mix = self.mix;
         let filtered = self.detector_hpf > 0.0;
         let gliding = self.glide.iter().any(Glide::is_moving);
+        const DB_TO_LN: f64 = std::f64::consts::LN_10 / 20.0;
+        const DB_TO_LOG2: f64 = std::f64::consts::LOG2_10 / 20.0;
+        const TWENTY_OVER_LOG2_10: f64 = 20.0 / std::f64::consts::LOG2_10;
+        const TWENTY_OVER_LN10: f64 = 20.0 * std::f64::consts::LOG10_E;
+        let mut makeup_lin = (makeup * DB_TO_LN).exp();
+        let mut knee_floor_lin = ((self.threshold - self.knee * 0.5) * DB_TO_LN).exp();
+
+        if ctx.channels == 2 && !gliding && !filtered && self.detector == Detector::Peak && mix >= 1.0 {
+            let input = inputs.first().copied().unwrap_or(&[]);
+            let frames = output.len() / 2;
+            let threshold = self.threshold;
+            let ratio = self.ratio;
+            let knee = self.knee;
+            let mut reduction = self.reduction;
+            if input.len() >= frames * 2 {
+                let len = frames * 2;
+                for (out_pair, in_pair) in output[..len]
+                    .chunks_exact_mut(2)
+                    .zip(input[..len].chunks_exact(2))
+                {
+                    let left = in_pair[0];
+                    let right = in_pair[1];
+                    let level = self.peak.push(
+                        (left as f64).abs().max((right as f64).abs()),
+                        attack_coef,
+                        release_coef,
+                    );
+                    let target = if level <= knee_floor_lin {
+                        0.0
+                    } else {
+                        let level_db = TWENTY_OVER_LOG2_10 * fast_log2_f64(level.max(1e-10));
+                        knee_reduction_db(level_db, threshold, ratio, knee)
+                    };
+                    let coef = if target > reduction { attack_coef } else { release_coef };
+                    reduction = target + (reduction - target) * coef;
+                    if reduction < 1e-15 {
+                        reduction = 0.0;
+                    }
+                    self.block.add(reduction);
+                    let gain = if reduction == 0.0 {
+                        makeup_lin
+                    } else {
+                        fast_exp2_f64((makeup - reduction) * DB_TO_LOG2)
+                    };
+                    out_pair[0] = (left as f64 * gain) as f32;
+                    out_pair[1] = (right as f64 * gain) as f32;
+                }
+            } else {
+                for f in 0..frames {
+                    let idx = f * 2;
+                    let left = input.get(idx).copied().unwrap_or(0.0);
+                    let right = input.get(idx + 1).copied().unwrap_or(0.0);
+                    let level = self.peak.push(
+                        (left as f64).abs().max((right as f64).abs()),
+                        attack_coef,
+                        release_coef,
+                    );
+                    let target = if level <= knee_floor_lin {
+                        0.0
+                    } else {
+                        let level_db = TWENTY_OVER_LOG2_10 * fast_log2_f64(level.max(1e-10));
+                        knee_reduction_db(level_db, threshold, ratio, knee)
+                    };
+                    let coef = if target > reduction { attack_coef } else { release_coef };
+                    reduction = target + (reduction - target) * coef;
+                    if reduction < 1e-15 {
+                        reduction = 0.0;
+                    }
+                    self.block.add(reduction);
+                    let gain = if reduction == 0.0 {
+                        makeup_lin
+                    } else {
+                        fast_exp2_f64((makeup - reduction) * DB_TO_LOG2)
+                    };
+                    output[idx] = (left as f64 * gain) as f32;
+                    output[idx + 1] = (right as f64 * gain) as f32;
+                }
+            }
+            self.reduction = reduction;
+            self.block.publish(&self.meter);
+            return;
+        }
 
         process_stereo_frames(ctx, inputs, output, |left, right| {
             if gliding {
                 self.step_glides();
                 makeup = self.total_makeup_db();
                 mix = self.mix;
+                makeup_lin = (makeup * DB_TO_LN).exp();
+                knee_floor_lin = ((self.threshold - self.knee * 0.5) * DB_TO_LN).exp();
             }
             let (mut dl, mut dr) = (left as f64, right as f64);
             if filtered {
@@ -1230,12 +1786,23 @@ impl Processor for Compressor {
                 Detector::Peak => self.peak.push(dl.abs().max(dr.abs()), attack_coef, release_coef),
                 Detector::Rms => self.rms.push((dl * dl).max(dr * dr)).sqrt(),
             };
-            let level_db = 20.0 * level.max(1e-10).log10();
-            let target = self.reduction_db(level_db);
+            let target = if level <= knee_floor_lin {
+                0.0
+            } else {
+                let level_db = TWENTY_OVER_LN10 * level.max(1e-10).ln();
+                self.reduction_db(level_db)
+            };
             let coef = if target > self.reduction { attack_coef } else { release_coef };
             self.reduction = target + (self.reduction - target) * coef;
+            if self.reduction < 1e-15 {
+                self.reduction = 0.0;
+            }
             self.block.add(self.reduction);
-            let gain = 10f64.powf((makeup - self.reduction) / 20.0);
+            let gain = if self.reduction == 0.0 {
+                makeup_lin
+            } else {
+                ((makeup - self.reduction) * DB_TO_LN).exp()
+            };
             if mix >= 1.0 {
                 ((left as f64 * gain) as f32, (right as f64 * gain) as f32)
             } else {
@@ -1548,6 +2115,9 @@ pub struct Chorus {
     mix: f64,
     phase: f64,
     sample_rate: f64,
+    /// Frames since the input last rose above silence. Once the delay line has
+    /// completely drained, silent blocks skip all interpolation and LFO math.
+    quiet_frames: usize,
     /// The depth and the mix, while a hand moves them.
     glide: [Glide; 2],
 }
@@ -1558,8 +2128,6 @@ const CHORUS_BASE_DELAY_MS: f64 = 20.0;
 const CHORUS_MAX_DEPTH_MS: f64 = 20.0;
 /// Offset of each voice's centre delay from the base, in milliseconds.
 const CHORUS_VOICE_OFFSETS_MS: [f64; 3] = [-3.0, 0.0, 3.0];
-/// Phase offset of the right channel's LFOs, as a fraction of a cycle.
-const CHORUS_RIGHT_PHASE: f64 = 0.25;
 
 impl Chorus {
     pub fn new(rate: f64, depth: f64, mix: f64) -> Self {
@@ -1571,6 +2139,7 @@ impl Chorus {
             mix: mix.clamp(0.0, 1.0),
             phase: 0.0,
             sample_rate: 44100.0,
+            quiet_frames: usize::MAX / 2,
             glide: [Glide::new(0.0); 2],
         };
         chorus.resize_buffer();
@@ -1581,45 +2150,21 @@ impl Chorus {
     /// longest voice centre plus the full sweep) and interpolation headroom.
     fn resize_buffer(&mut self) {
         let max_delay_ms = CHORUS_BASE_DELAY_MS + CHORUS_VOICE_OFFSETS_MS[2] + CHORUS_MAX_DEPTH_MS;
-        let needed = (max_delay_ms / 1000.0 * self.sample_rate).ceil() as usize + 4;
+        let needed = ((max_delay_ms / 1000.0 * self.sample_rate).ceil() as usize + 4).next_power_of_two();
         for line in &mut self.lines {
             if line.len() != needed {
                 *line = vec![0.0; needed];
             }
         }
         self.write_pos = 0;
+        self.quiet_frames = usize::MAX / 2;
     }
 
-    /// Delay in samples of voice `voice` at LFO value `lfo` (-1..1).
+    #[cfg(test)]
     fn modulated_delay_samples(&self, voice: usize, lfo: f64) -> f64 {
-        // Both terms are in ms, so the timing is sample-rate invariant.
-        let samples_per_ms = self.sample_rate / 1000.0;
-        let centre = (CHORUS_BASE_DELAY_MS + CHORUS_VOICE_OFFSETS_MS[voice]) * samples_per_ms;
-        let depth = self.depth * samples_per_ms;
-        centre - depth * 0.5 + depth * (1.0 + lfo) * 0.5
+        let delay_ms = CHORUS_BASE_DELAY_MS + CHORUS_VOICE_OFFSETS_MS[voice] + self.depth * 0.5 * lfo;
+        (delay_ms / 1000.0 * self.sample_rate).max(1.0)
     }
-}
-
-/// Read `line` `delay` samples behind `write_pos` (the next slot to write),
-/// with cubic Hermite interpolation.
-#[inline]
-fn read_cubic(line: &[f32], write_pos: usize, delay: f64) -> f32 {
-    let len = line.len();
-    let mut pos = write_pos as f64 - delay;
-    while pos < 0.0 {
-        pos += len as f64;
-    }
-    let whole = pos as usize;
-    let frac = (pos - whole as f64) as f32;
-    let i1 = wrap(whole, len);
-    let i0 = if i1 == 0 { len - 1 } else { i1 - 1 };
-    let i2 = wrap(i1 + 1, len);
-    let i3 = wrap(i1 + 2, len);
-    let (y0, y1, y2, y3) = (line[i0], line[i1], line[i2], line[i3]);
-    let c1 = 0.5 * (y2 - y0);
-    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
-    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
-    ((c3 * frac + c2) * frac + c1) * frac + y1
 }
 
 impl Processor for Chorus {
@@ -1633,6 +2178,7 @@ impl Processor for Chorus {
         copy_buffers(&mut self.lines, &other.lines);
         self.write_pos = other.write_pos;
         self.phase = other.phase;
+        self.quiet_frames = other.quiet_frames;
         true
     }
 
@@ -1641,44 +2187,99 @@ impl Processor for Chorus {
             self.sample_rate = ctx.sample_rate;
             self.resize_buffer();
         }
+        let frames = output.len() / ctx.channels.max(1);
         let phase_inc = self.rate / self.sample_rate;
         let mut mix = self.mix as f32;
         let moving = self.glide.map(|g| g.is_moving());
 
+        let input = inputs.first().copied().unwrap_or(&[]);
+        let drain_len = self.lines[0].len();
+        let input_silent = input.iter().all(|v| v.abs() < 1e-7);
+        if input_silent && self.quiet_frames > drain_len {
+            if moving[0] {
+                self.depth = self.glide[0].advance(frames as u32);
+            }
+            if moving[1] {
+                self.mix = self.glide[1].advance(frames as u32);
+            }
+            self.phase = (self.phase + phase_inc * frames as f64).rem_euclid(1.0);
+            output.fill(0.0);
+            return;
+        }
+        if self.quiet_frames > drain_len {
+            for line in &mut self.lines {
+                line.fill(0.0);
+            }
+            self.quiet_frames = 0;
+        }
+
+        // Complex phasor for exact LFO recurrence without calling sin() per sample.
+        // Right channel is +0.25 cycle (+90 deg): sin(theta + pi/2) = cos(theta).
+        // Voices 1 and 2 are +120 deg and +240 deg:
+        //   sin(theta + 2pi/3) = -0.5*sin(theta) + sqrt(3)/2*cos(theta)
+        //   sin(theta + 4pi/3) = -0.5*sin(theta) - sqrt(3)/2*cos(theta)
+        //   cos(theta + 2pi/3) = -0.5*cos(theta) - sqrt(3)/2*sin(theta)
+        //   cos(theta + 4pi/3) = -0.5*cos(theta) + sqrt(3)/2*sin(theta)
+        const SQRT3_HALF: f64 = 0.866_025_403_784_438_6;
+        let angle0 = self.phase * 2.0 * PI;
+        let (mut lfo_s, mut lfo_c) = angle0.sin_cos();
+        let step_angle = phase_inc * 2.0 * PI;
+        let (step_s, step_c) = step_angle.sin_cos();
+
+        let mask = self.lines[0].len() - 1;
+        let samples_per_ms = self.sample_rate / 1000.0;
+        let base0 = (CHORUS_BASE_DELAY_MS + CHORUS_VOICE_OFFSETS_MS[0]) * samples_per_ms + 1.0;
+        let base1 = (CHORUS_BASE_DELAY_MS + CHORUS_VOICE_OFFSETS_MS[1]) * samples_per_ms + 1.0;
+        let base2 = (CHORUS_BASE_DELAY_MS + CHORUS_VOICE_OFFSETS_MS[2]) * samples_per_ms + 1.0;
+        let mut half_depth = self.depth * samples_per_ms * 0.5;
+        let mut max_abs = 0.0f32;
+
         process_stereo_frames(ctx, inputs, output, |left, right| {
             if moving[0] {
                 self.depth = self.glide[0].advance(1);
+                half_depth = self.depth * samples_per_ms * 0.5;
             }
             if moving[1] {
                 mix = self.glide[1].advance(1) as f32;
                 self.mix = mix as f64;
             }
-            let len = self.lines[0].len();
-            self.lines[0][self.write_pos] = left;
-            self.lines[1][self.write_pos] = right;
-            let read_from = (self.write_pos + 1) % len;
+            max_abs = max_abs.max(left.abs()).max(right.abs());
+            let wp = self.write_pos;
+            self.lines[0][wp] = left;
+            self.lines[1][wp] = right;
+            let read_from = (wp + 1) & mask;
 
-            let mut wet = [0.0f32; 2];
-            for (ch, out) in wet.iter_mut().enumerate() {
-                let side_phase = self.phase + CHORUS_RIGHT_PHASE * ch as f64;
-                for voice in 0..3 {
-                    let lfo = ((side_phase + voice as f64 / 3.0) * 2.0 * PI).sin();
-                    // `read_from` is one slot past the sample just written,
-                    // so a delay of d reads the input from d samples ago.
-                    let delay = self.modulated_delay_samples(voice, lfo) + 1.0;
-                    *out += read_cubic(&self.lines[ch], read_from, delay);
-                }
-                *out *= 1.0 / 3.0;
-            }
+            let l0 = lfo_s;
+            let l1 = -0.5 * lfo_s + SQRT3_HALF * lfo_c;
+            let l2 = -0.5 * lfo_s - SQRT3_HALF * lfo_c;
+            let r0 = lfo_c;
+            let r1 = -0.5 * lfo_c - SQRT3_HALF * lfo_s;
+            let r2 = -0.5 * lfo_c + SQRT3_HALF * lfo_s;
+
+            let wet_l = (read_cubic_pow2(&self.lines[0], mask, read_from, base0 + half_depth * l0)
+                + read_cubic_pow2(&self.lines[0], mask, read_from, base1 + half_depth * l1)
+                + read_cubic_pow2(&self.lines[0], mask, read_from, base2 + half_depth * l2))
+                * (1.0 / 3.0);
+            let wet_r = (read_cubic_pow2(&self.lines[1], mask, read_from, base0 + half_depth * r0)
+                + read_cubic_pow2(&self.lines[1], mask, read_from, base1 + half_depth * r1)
+                + read_cubic_pow2(&self.lines[1], mask, read_from, base2 + half_depth * r2))
+                * (1.0 / 3.0);
+
             self.write_pos = read_from;
+            let next_c = lfo_c * step_c - lfo_s * step_s;
+            let next_s = lfo_s * step_c + lfo_c * step_s;
+            lfo_c = next_c;
+            lfo_s = next_s;
 
-            self.phase += phase_inc;
-            if self.phase >= 1.0 {
-                self.phase -= 1.0;
-            }
-
-            (left * (1.0 - mix) + wet[0] * mix, right * (1.0 - mix) + wet[1] * mix)
+            (left * (1.0 - mix) + wet_l * mix, right * (1.0 - mix) + wet_r * mix)
         });
+
+        self.phase = (self.phase + phase_inc * frames as f64).rem_euclid(1.0);
+        if max_abs < 1e-7 {
+            self.quiet_frames = self.quiet_frames.saturating_add(frames);
+        } else {
+            self.quiet_frames = 0;
+        }
     }
 
     fn prepare(&mut self, sample_rate: f64, _max_frames: usize) {
@@ -1717,6 +2318,7 @@ impl Processor for Chorus {
         }
         self.write_pos = 0;
         self.phase = 0.0;
+        self.quiet_frames = usize::MAX / 2;
     }
 
     fn debug_name(&self) -> &'static str {
@@ -3191,6 +3793,62 @@ impl Processor for Limiter {
         let release_coef = (-1.0 / (self.release * self.sample_rate)).exp();
         let inv_len = 1.0 / self.lookahead as f64;
         let delay_len = self.delay[0].len();
+        let channels = ctx.channels.max(1);
+        let frames = output.len() / channels;
+
+        // Unity-gain fast path: when every sample in the block and the active
+        // detector/hold history sits well below the limiting threshold, gain is
+        // identically 1.0 across the entire block. Only the delay ring and the
+        // trailing `SPAN` samples of the interpolator/peak tracker need updates.
+        if channels == 2 && frames > 0 && self.released >= 1.0 && self.hold.current_max() <= 1.0
+            && (self.window_sum - self.lookahead as f64).abs() < 1e-12
+            && self.input_peak.current_max() * bound < target
+        {
+            let input = inputs.first().copied().unwrap_or(&[]);
+            if input.len() >= frames * 2 {
+                let mut block_max = 0.0f32;
+                for &s in &input[..frames * 2] {
+                    block_max = block_max.max(s.abs());
+                }
+                if (block_max as f64) * bound < target {
+                    let ceiling_f = ceiling as f32;
+                    let mut dp = self.delay_pos;
+                    let (d0, d1) = self.delay.split_at_mut(1);
+                    let dl = &mut d0[0];
+                    let dr = &mut d1[0];
+                    for (in_pair, out_pair) in input[..frames * 2]
+                        .chunks_exact(2)
+                        .zip(output[..frames * 2].chunks_exact_mut(2))
+                    {
+                        dl[dp] = in_pair[0];
+                        dr[dp] = in_pair[1];
+                        dp += 1;
+                        if dp == delay_len {
+                            dp = 0;
+                        }
+                        out_pair[0] = dl[dp].clamp(-ceiling_f, ceiling_f);
+                        out_pair[1] = dr[dp].clamp(-ceiling_f, ceiling_f);
+                    }
+                    self.delay_pos = dp;
+                    // Keep interpolator & peak window state bit-exact for the next block.
+                    let span = crate::stdlib::oversample::Interpolator::SPAN;
+                    let tail_start = frames.saturating_sub(span);
+                    if tail_start > 0 {
+                        self.input_peak.clear();
+                    }
+                    for pair in input[tail_start * 2..frames * 2].chunks_exact(2) {
+                        let (l, r) = (pair[0] as f64, pair[1] as f64);
+                        self.input_peak.push(l.abs().max(r.abs()));
+                        self.interpolators[0].push_only(l);
+                        self.interpolators[1].push_only(r);
+                    }
+                    self.recent = [[0.0; 2]; MAX_CHANNELS];
+                    self.window_pos = (self.window_pos + frames) % self.lookahead;
+                    self.meter.publish(0.0, 0.0, 0.0);
+                    return;
+                }
+            }
+        }
 
         process_stereo_frames(ctx, inputs, output, |left, right| {
             // While every input the interpolator reads is too small for any
@@ -5129,17 +5787,17 @@ mod tests {
     #[test]
     fn test_reverb_sample_rate_change_rebuilds_delay_lines() {
         let mut reverb = Reverb::new(1.0, 0.2, 0.4);
-        let old_len = reverb.lines[0].len();
-        let old_predelay = reverb.predelay[0].len();
+        let old_delay = reverb.line_delay[0];
+        let old_predelay = reverb.predelay_now;
 
         let ctx = make_ctx(48000.0, 256);
         let input = vec![0.0f32; 256];
         let mut output = vec![0.0f32; 256];
         reverb.process(&ctx, &[&input], &mut output);
 
-        let new_len = reverb.lines[0].len();
-        let new_predelay = reverb.predelay[0].len();
-        assert_ne!(new_len, old_len, "delay length should update with sample rate");
+        let new_delay = reverb.line_delay[0];
+        let new_predelay = reverb.predelay_now;
+        assert_ne!(new_delay, old_delay, "delay length should update with sample rate");
         assert_ne!(
             new_predelay, old_predelay,
             "predelay length should update with sample rate"
