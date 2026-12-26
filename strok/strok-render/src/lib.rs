@@ -25,7 +25,8 @@ pub use diff::{
     GOLDEN_FRACTION_TOLERANCE, GOLDEN_MEAN_TOLERANCE, PER_PIXEL_CHANGE_THRESHOLD,
 };
 pub use render::{
-    render_svg_string, render_to_png, stamp_timestamp_badge, target_dimensions, MediaFormat,
-    MediaImage, MediaResolver, RenderContext, RenderError, RenderOptions, RenderRegion,
+    premultiplied_rgba_to_yuv420p, render_svg_string, render_to_png, stamp_timestamp_badge,
+    straight_rgba_to_yuv420p, target_dimensions, MediaFormat, MediaImage, MediaResolver,
+    RenderContext, RenderError, RenderOptions, RenderRegion,
 };
 pub use sheet::{contact_sheet, SheetOptions, SheetTile};

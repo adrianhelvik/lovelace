@@ -34,6 +34,18 @@ fn hash(p: vec2f) -> f32 {
   return f32((q.x ^ (q.x >> 16u)) >> 8u) / 16777215.0;
 }
 
+// Vectorized 4-corner hash: bit-exact with calling `hash` 4 times.
+fn hash4(px: vec4f, py: vec4f) -> vec4f {
+  var qx = bitcast<vec4u>(px + vec4f(0.0)) * 1664525u;
+  var qy = bitcast<vec4u>(py + vec4f(0.0)) * 1013904223u;
+  qx += qy * 1664525u;
+  qy += qx * 1664525u;
+  qx ^= qx >> vec4u(16u);
+  qy ^= qy >> vec4u(16u);
+  qx += qy * 1664525u;
+  return vec4f((qx ^ (qx >> vec4u(16u))) >> vec4u(8u)) * (1.0 / 16777215.0);
+}
+
 fn hash3(p: vec3f) -> f32 {
   return hash(vec2f(hash(p.xy) * 4096.0 + p.z, p.z * 1.7 + 3.1));
 }
@@ -43,22 +55,27 @@ fn noise(p: vec2f) -> f32 {
   let i = floor(p);
   let f = p - i;
   let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  let a = hash(i);
-  let b = hash(i + vec2f(1.0, 0.0));
-  let c = hash(i + vec2f(0.0, 1.0));
-  let d = hash(i + vec2f(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
+  let h = hash4(
+    vec4f(i.x, i.x + 1.0, i.x, i.x + 1.0),
+    vec4f(i.y, i.y, i.y + 1.0, i.y + 1.0),
+  );
+  return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y) * 2.0 - 1.0;
 }
 
 fn noise3(p: vec3f) -> f32 {
   let i = floor(p);
   let f = p - i;
   let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  let o = vec2f(0.0, 1.0);
-  let near = mix(mix(hash3(i), hash3(i + o.yxx), u.x),
-                 mix(hash3(i + o.xyx), hash3(i + o.yyx), u.x), u.y);
-  let far = mix(mix(hash3(i + o.xxy), hash3(i + o.yxy), u.x),
-                mix(hash3(i + o.xyy), hash3(i + o.yyy), u.x), u.y);
+  let hxy = hash4(
+    vec4f(i.x, i.x + 1.0, i.x, i.x + 1.0),
+    vec4f(i.y, i.y, i.y + 1.0, i.y + 1.0),
+  ) * 4096.0;
+  let z0 = i.z;
+  let z1 = i.z + 1.0;
+  let near_h = hash4(hxy + vec4f(z0), vec4f(z0 * 1.7 + 3.1));
+  let far_h = hash4(hxy + vec4f(z1), vec4f(z1 * 1.7 + 3.1));
+  let near = mix(mix(near_h.x, near_h.y, u.x), mix(near_h.z, near_h.w, u.x), u.y);
+  let far = mix(mix(far_h.x, far_h.y, u.x), mix(far_h.z, far_h.w, u.x), u.y);
   return mix(near, far, u.z) * 2.0 - 1.0;
 }
 

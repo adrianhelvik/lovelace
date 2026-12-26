@@ -15,8 +15,34 @@ use crate::animate::{
 };
 use crate::diagnostics::{suggest, Diagnostic};
 use crate::expr::{eval_scalar, Env};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
+
+type ImportCacheEntry = (Option<SystemTime>, Arc<String>);
+type ImportCacheMap = HashMap<PathBuf, ImportCacheEntry>;
+
+fn read_import_cached(canonical: &Path) -> std::io::Result<Arc<String>> {
+    static CACHE: OnceLock<Mutex<ImportCacheMap>> = OnceLock::new();
+    let mtime = std::fs::metadata(canonical).ok().and_then(|m| m.modified().ok());
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_mtime, text)) = guard.get(canonical) {
+            if *cached_mtime == mtime && mtime.is_some() {
+                return Ok(Arc::clone(text));
+            }
+        }
+    }
+    let text = Arc::new(std::fs::read_to_string(canonical)?);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(canonical.to_path_buf(), (mtime, Arc::clone(&text)));
+    }
+    Ok(text)
+}
 
 mod place;
 mod shader;
@@ -233,7 +259,7 @@ fn resolve_imports(
             )));
         }
 
-        let content = std::fs::read_to_string(&canonical).map_err(|e| {
+        let content = read_import_cached(&canonical).map_err(|e| {
             StrokError::ParseError(format!("cannot read import '{}': {}", import.path, e))
         })?;
 

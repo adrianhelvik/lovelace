@@ -100,6 +100,12 @@ pub(crate) fn stack(
 }
 
 #[inline(always)]
+fn block_is_zero(block: &Block) -> bool {
+    let words: [u64; BLOCK / 8] = bytemuck::cast(*block);
+    (words[0] | words[1] | words[2] | words[3] | words[4] | words[5] | words[6] | words[7]) == 0
+}
+
+#[inline(always)]
 fn each_block(
     target: &mut Pixmap,
     layer: &Pixmap,
@@ -120,11 +126,11 @@ fn each_block(
         let (src_blocks, src_rest) = src[..bytes].as_chunks::<BLOCK>();
         for (out, block) in blocks.iter_mut().zip(src_blocks) {
             // In every mode, nothing on top changes nothing.
-            if *block != [0; BLOCK] {
+            if !block_is_zero(block) {
                 paint(out, block);
             }
         }
-        if !rest.is_empty() {
+        if !rest.is_empty() && src_rest.iter().any(|&b| b != 0) {
             let (mut out, mut block) = ([0; BLOCK], [0; BLOCK]);
             out[..rest.len()].copy_from_slice(rest);
             block[..rest.len()].copy_from_slice(src_rest);

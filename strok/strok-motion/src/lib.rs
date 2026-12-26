@@ -558,6 +558,9 @@ impl RenderPlan {
                 track,
                 ..
             } => {
+                if !source.contains("video") && !source.contains("use ") {
+                    return;
+                }
                 for frac in [0.0_f64, 0.5, 1.0] {
                     let t = span.start + (span.end - span.start) * frac;
                     let tc = track.timeline_context(t, *duration, *fps);
@@ -577,6 +580,9 @@ impl RenderPlan {
                     if end <= start {
                         continue;
                     }
+                    if !shot.source.contains("video") && !shot.source.contains("use ") {
+                        continue;
+                    }
                     let sc = scheme_override.or(shot.scheme.as_deref());
                     for frac in [0.0_f64, 0.5, 1.0] {
                         let global_t = start + (end - start) * frac;
@@ -593,6 +599,60 @@ impl RenderPlan {
         }
         if !svgs.is_empty() {
             cache.prewarm_from_svgs(&svgs, self.fps());
+        }
+    }
+
+    /// Render a single frame directly to BT.601 limited-range YUV420p bytes
+    /// for MP4 export, skipping straight-alpha unpremultiplication on single-shot
+    /// non-shutter frames and offloading RGB->YUV420p conversion to worker threads.
+    #[allow(clippy::too_many_arguments)]
+    fn render_yuv420p_at(
+        &self,
+        ctx: &RenderContext,
+        t: f64,
+        w: u32,
+        h: u32,
+        render_opts: &RenderOptions,
+        scheme_override: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        match self {
+            Self::Single {
+                source,
+                file_path,
+                duration,
+                fps,
+                track,
+                ..
+            } => render_exposure_yuv420p(
+                ctx,
+                source,
+                file_path.as_deref(),
+                scheme_override,
+                *fps,
+                (w, h),
+                render_opts,
+                |offset| track.timeline_context(t + offset, *duration, *fps),
+            ),
+            Self::Sequence {
+                shots, fps, track, ..
+            } => {
+                let (rgba, _) = render_sequence_rgba(
+                    ctx,
+                    shots,
+                    t,
+                    *fps,
+                    track,
+                    w,
+                    h,
+                    render_opts,
+                    scheme_override,
+                )?;
+                Ok(strok_render::straight_rgba_to_yuv420p(
+                    &rgba,
+                    w as usize,
+                    h as usize,
+                ))
+            }
         }
     }
 
@@ -940,7 +1000,7 @@ fn in_order<T: Send>(
         let (threads, queues): (Vec<_>, Vec<_>) = (0..count)
             .take(workers)
             .map(|first| {
-                let (done, queue) = std::sync::mpsc::sync_channel(1);
+                let (done, queue) = std::sync::mpsc::sync_channel(4);
                 let make = &make;
                 let thread = scope.spawn(move || {
                     for frame in (first..count).step_by(workers) {
@@ -1035,6 +1095,50 @@ fn render_exposure(
         exposure.add(&moment(&scene)?);
     }
     Ok(exposure.develop())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_exposure_yuv420p(
+    ctx: &RenderContext,
+    source: &str,
+    file_path: Option<&Path>,
+    scheme: Option<&str>,
+    fps: f64,
+    size: (u32, u32),
+    opts: &RenderOptions,
+    clock: impl Fn(f64) -> TimeContext,
+) -> Result<Vec<u8>> {
+    let first = evaluate_frame(source, file_path, clock(0.0), scheme)?;
+    let shutter = first.shutter();
+    let moments = shutter.map_or(1, |(_, moments)| moments.max(1));
+    let opts = &RenderOptions {
+        world_samples: Some(opts.world_samples.unwrap_or(1.0) / f64::from(moments)),
+        ..opts.clone()
+    };
+    let Some((angle, samples)) = shutter else {
+        let svg = resolve::resolve_scene(&first);
+        let document = first.document_size;
+        return Ok(ctx.render_svg_to_yuv420p(&svg, size.0, size.1, document.w, document.h, opts)?);
+    };
+
+    let moment = |scene: &Scene| -> Result<Vec<u8>> {
+        let svg = resolve::resolve_scene(scene);
+        let document = scene.document_size;
+        Ok(ctx.render_svg_to_rgba(&svg, size.0, size.1, document.w, document.h, opts)?)
+    };
+    let open = angle / 360.0 / fps;
+    let mut exposure = Exposure::new(moment(&first)?);
+    for i in 1..samples {
+        let offset = open * f64::from(i) / f64::from(samples);
+        let scene = evaluate_frame(source, file_path, clock(offset), scheme)?;
+        exposure.add(&moment(&scene)?);
+    }
+    let rgba = exposure.develop();
+    Ok(strok_render::straight_rgba_to_yuv420p(
+        &rgba,
+        size.0 as usize,
+        size.1 as usize,
+    ))
 }
 
 /// Collects light from several pictures. Averaging has to happen in linear
@@ -1402,6 +1506,7 @@ fn encode_plan(
     };
     let audio_path = audio_input.as_ref().map(|(p, _)| p.as_path());
 
+    let pipe_yuv420p = matches!(format, VideoFormat::Mp4);
     let mut cmd = Command::new("ffmpeg");
     cmd.args([
         "-y",
@@ -1412,7 +1517,7 @@ fn encode_plan(
         "-vcodec",
         "rawvideo",
         "-pix_fmt",
-        "rgba",
+        if pipe_yuv420p { "yuv420p" } else { "rgba" },
         "-s",
         &format!("{w}x{h}"),
         "-r",
@@ -1443,7 +1548,7 @@ fn encode_plan(
 
     match format {
         VideoFormat::Mp4 => {
-            let crf = opts.crf.unwrap_or(18).to_string();
+            let crf = opts.crf.unwrap_or(14).to_string();
             cmd.args([
                 "-c:v",
                 "libx264",
@@ -1452,7 +1557,7 @@ fn encode_plan(
                 "-crf",
                 &crf,
                 "-preset",
-                "medium",
+                "ultrafast",
                 "-movflags",
                 "+faststart",
             ]);
@@ -1506,7 +1611,8 @@ fn encode_plan(
         }
     })?;
 
-    let mut stdin = BufWriter::new(
+    let mut stdin = BufWriter::with_capacity(
+        4 * 1024 * 1024,
         child
             .stdin
             .take()
@@ -1534,12 +1640,16 @@ fn encode_plan(
         workers,
         |frame| {
             let t = span.start + f64::from(frame) / fps;
-            let (rgba, _) = plan.render_rgba_at(&ctx, t, w, h, &render_opts, scheme)?;
-            Ok(rgba)
+            if pipe_yuv420p {
+                plan.render_yuv420p_at(&ctx, t, w, h, &render_opts, scheme)
+            } else {
+                let (rgba, _) = plan.render_rgba_at(&ctx, t, w, h, &render_opts, scheme)?;
+                Ok(rgba)
+            }
         },
-        |rgba| {
+        |frame_bytes| {
             stdin
-                .write_all(&rgba)
+                .write_all(&frame_bytes)
                 .map_err(|e| anyhow::anyhow!("failed writing frame to ffmpeg: {e}"))?;
             done += 1;
             if let Some(progress) = opts.progress {

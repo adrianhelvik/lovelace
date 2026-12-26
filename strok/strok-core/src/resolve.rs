@@ -13,7 +13,48 @@ use crate::shader::{check_paint, FinishJob, FinishOp, FinishStep, Shader, Shader
 use crate::shape::*;
 use crate::types::{self, Color, Direction, GradientStop, LinearGradient, RadialGradient};
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+
+thread_local! {
+    /// Per-resolve_scene index of `SceneNode::Link` (link_name -> source_name),
+    /// turning O(N^2) tree walks in `find_link_source_shape` into O(1).
+    static LINK_INDEX: RefCell<Option<HashMap<String, String>>> = const { RefCell::new(None) };
+}
+
+struct LinkIndexGuard;
+
+impl LinkIndexGuard {
+    fn install(nodes: &[SceneNode]) -> Self {
+        let mut map = HashMap::new();
+        collect_links(nodes, &mut map);
+        LINK_INDEX.with(|cell| {
+            *cell.borrow_mut() = Some(map);
+        });
+        Self
+    }
+}
+
+impl Drop for LinkIndexGuard {
+    fn drop(&mut self) {
+        LINK_INDEX.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+    }
+}
+
+fn collect_links(nodes: &[SceneNode], map: &mut HashMap<String, String>) {
+    for node in nodes {
+        match node {
+            SceneNode::Link(l) => {
+                map.entry(l.name.clone()).or_insert_with(|| l.source.clone());
+            }
+            SceneNode::Group(g) => collect_links(&g.children, map),
+            SceneNode::Frame(fr) => collect_links(&fr.children, map),
+            _ => {}
+        }
+    }
+}
 
 /// Bounding box: (min_x, min_y, max_x, max_y).
 type Bbox = (f64, f64, f64, f64);
@@ -24,6 +65,7 @@ type SvgDef = (String, String);
 
 /// Resolve a Scene into an SVG string.
 pub fn resolve_scene(scene: &Scene) -> String {
+    let _link_guard = LinkIndexGuard::install(&scene.nodes);
     let w = scene.document_size.w;
     let h = scene.document_size.h;
 
@@ -2349,6 +2391,23 @@ fn signed_noise(i: u64, salt: u64) -> f64 {
 /// Returns (geometry_source, attr_source) — if the shape is a link,
 /// geometry comes from the source, attrs from the link override.
 fn find_link_source_shape<'a>(scene: &'a Scene, shape: &'a Shape) -> (&'a Shape, &'a Shape) {
+    let cached = LINK_INDEX.with(|cell| {
+        cell.borrow().as_ref().map(|map| {
+            if map.is_empty() {
+                None
+            } else {
+                map.get(&shape.name).cloned()
+            }
+        })
+    });
+    if let Some(opt_src) = cached {
+        if let Some(source_name) = opt_src {
+            if let Some(source) = scene.find_shape(&source_name) {
+                return (source, shape);
+            }
+        }
+        return (shape, shape);
+    }
     // Search scene nodes for a Link that matches this shape's name
     if let Some(link) = find_link_in_nodes(&scene.nodes, &shape.name) {
         if let Some(source) = scene.find_shape(&link.source) {

@@ -62,12 +62,20 @@ pub fn decode_png(bytes: &[u8]) -> Result<RgbaImage, DiffError> {
         .map_err(|e| DiffError::Decode(e.to_string()))
 }
 
-/// Encode an RGBA8 image as PNG bytes.
+/// Encode an RGBA8 image as PNG bytes (lossless, fast compression).
 pub fn encode_png(img: &RgbaImage) -> Result<Vec<u8>, DiffError> {
-    let mut buf = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut buf, image::ImageFormat::Png)
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::ImageEncoder;
+    let mut buf = Vec::with_capacity((img.width() as usize * img.height() as usize).min(1 << 20));
+    PngEncoder::new_with_quality(&mut buf, CompressionType::Fast, FilterType::Sub)
+        .write_image(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            image::ExtendedColorType::Rgba8,
+        )
         .map_err(|e| DiffError::Encode(e.to_string()))?;
-    Ok(buf.into_inner())
+    Ok(buf)
 }
 
 /// Encode a raw straight-alpha RGBA8 buffer (`w * h * 4` bytes) as PNG bytes.

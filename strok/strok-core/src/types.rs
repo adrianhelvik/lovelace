@@ -1149,10 +1149,27 @@ pub fn fmt_num(n: f64) -> String {
         return "0".to_string();
     }
     let abs = n.abs();
-    // Number of integer digits (>=1). For abs < 1 this is 1 conceptually; we
-    // grant extra fraction digits below.
+    // Fast exact integer path (covers document coords, viewBox, counts, etc.).
+    if abs < 1e12 && n.fract() == 0.0 {
+        return (n as i64).to_string();
+    }
+    // Number of integer digits (>=1) via comparisons (avoids libm log10).
     let int_digits = if abs >= 1.0 {
-        abs.log10().floor() as i32 + 1
+        if abs < 10.0 {
+            1
+        } else if abs < 100.0 {
+            2
+        } else if abs < 1_000.0 {
+            3
+        } else if abs < 10_000.0 {
+            4
+        } else if abs < 100_000.0 {
+            5
+        } else if abs < 1_000_000.0 {
+            6
+        } else {
+            abs.log10().floor() as i32 + 1
+        }
     } else {
         0
     };
@@ -1162,10 +1179,71 @@ pub fn fmt_num(n: f64) -> String {
     let mut frac_digits = 6 - int_digits;
     if abs < 1.0 {
         // leading zeros after the point, e.g. 0.004 → 2 leading zeros.
-        let lead = (-abs.log10().floor()) as i32 - 1;
+        let lead = if abs >= 0.1 {
+            0
+        } else if abs >= 0.01 {
+            1
+        } else if abs >= 0.001 {
+            2
+        } else if abs >= 0.000_1 {
+            3
+        } else {
+            (-abs.log10().floor()) as i32 - 1
+        };
         frac_digits = 6 + lead.max(0);
     }
     let frac_digits = frac_digits.clamp(0, 10) as usize;
+
+    // Fast fixed-point formatter for common coordinate/parameter ranges (avoids
+    // rustc's bigint dragon::format_exact).
+    if abs < 1e7 && frac_digits <= 6 {
+        const POW10: [f64; 7] = [1.0, 10.0, 100.0, 1_000.0, 10_000.0, 100_000.0, 1_000_000.0];
+        const POW10_U: [u64; 7] = [1, 10, 100, 1_000, 10_000, 100_000, 1_000_000];
+        let scaled = (abs * POW10[frac_digits]).round() as u64;
+        if scaled == 0 {
+            return "0".to_string();
+        }
+        let scale_u = POW10_U[frac_digits];
+        let int_part = scaled / scale_u;
+        let mut frac_part = scaled % scale_u;
+        let mut out = String::with_capacity(16);
+        if n < 0.0 {
+            out.push('-');
+        }
+        // Format integer part
+        let mut buf = [0u8; 20];
+        let mut idx = 20;
+        let mut v = int_part;
+        loop {
+            idx -= 1;
+            buf[idx] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        if let Ok(int_str) = std::str::from_utf8(&buf[idx..]) {
+            out.push_str(int_str);
+        }
+        if frac_part != 0 {
+            out.push('.');
+            let mut fbuf = [b'0'; 6];
+            let mut digits = frac_digits;
+            while frac_part.is_multiple_of(10) {
+                frac_part /= 10;
+                digits -= 1;
+            }
+            for i in (0..digits).rev() {
+                fbuf[i] = b'0' + (frac_part % 10) as u8;
+                frac_part /= 10;
+            }
+            if let Ok(frac_str) = std::str::from_utf8(&fbuf[..digits]) {
+                out.push_str(frac_str);
+            }
+        }
+        return out;
+    }
+
     let s = format!("{:.*}", frac_digits, n);
     let s = if s.contains('.') {
         s.trim_end_matches('0').trim_end_matches('.').to_string()

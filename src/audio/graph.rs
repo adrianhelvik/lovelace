@@ -980,6 +980,7 @@ struct PoolShared {
     generation: AtomicUsize,
     next_task: AtomicUsize,
     done_tasks: AtomicUsize,
+    finished_workers: AtomicUsize,
     wake_lock: Mutex<usize>,
     wake_cv: Condvar,
 }
@@ -1007,6 +1008,7 @@ impl GraphWorkerPool {
             generation: AtomicUsize::new(0),
             next_task: AtomicUsize::new(0),
             done_tasks: AtomicUsize::new(0),
+            finished_workers: AtomicUsize::new(0),
             wake_lock: Mutex::new(0),
             wake_cv: Condvar::new(),
         });
@@ -1042,6 +1044,7 @@ impl GraphWorkerPool {
                     }
                     seen_gen = cur_gen;
                     Self::run_work(&shared_w, &mut pool);
+                    shared_w.finished_workers.fetch_add(1, Ordering::Release);
                 }
             }));
         }
@@ -1059,8 +1062,16 @@ impl GraphWorkerPool {
         let Some(job) = (unsafe { &*shared.job.get() }) else {
             return;
         };
-        let tasks = unsafe { std::slice::from_raw_parts(job.tasks_ptr, job.tasks_len) };
-        let tempo_map = unsafe { std::slice::from_raw_parts(job.ctx.tempo_map_ptr, job.ctx.tempo_map_len) };
+        let tasks = if job.tasks_len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(job.tasks_ptr, job.tasks_len) }
+        };
+        let tempo_map = if job.ctx.tempo_map_len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(job.ctx.tempo_map_ptr, job.ctx.tempo_map_len) }
+        };
         let mod_sources = unsafe { job.ctx.mod_sources_ptr.as_ref() };
         let ctx = ProcessContext {
             sample_rate: job.ctx.sample_rate,
@@ -1095,7 +1106,8 @@ impl GraphWorkerPool {
         }
         self.shared.next_task.store(0, Ordering::Relaxed);
         self.shared.done_tasks.store(0, Ordering::Relaxed);
-        // SAFETY: All workers are idle from the previous generation.
+        self.shared.finished_workers.store(0, Ordering::Relaxed);
+        // SAFETY: All workers have signalled `finished_workers` from the previous generation.
         unsafe {
             *self.shared.job.get() = Some(BatchJob {
                 tasks_ptr: tasks.as_ptr(),
@@ -1115,10 +1127,12 @@ impl GraphWorkerPool {
         // Main thread also steals and executes tasks.
         Self::run_work(&self.shared, main_pool);
 
-        while self.shared.done_tasks.load(Ordering::Acquire) < len {
+        while self.shared.done_tasks.load(Ordering::Acquire) < len
+            || self.shared.finished_workers.load(Ordering::Acquire) < self.workers.len()
+        {
             std::hint::spin_loop();
         }
-        // SAFETY: All workers have finished reading `job`.
+        // SAFETY: Every worker has exited `run_work` for this generation.
         unsafe {
             *self.shared.job.get() = None;
         }

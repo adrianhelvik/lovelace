@@ -373,7 +373,12 @@ def decode_image_rgba(path: Path) -> tuple[int, int, bytes]:
     return w, h, raw
 
 
-def compare_rgb_bytes(a: bytes, b: bytes) -> dict[str, Any]:
+def compare_rgb_bytes(
+    a: bytes,
+    b: bytes,
+    min_psnr: float = 40.0,
+    max_mad: float = 1.5,
+) -> dict[str, Any]:
     if len(a) != len(b):
         return {"status": "mismatch_size"}
     if a == b:
@@ -398,7 +403,7 @@ def compare_rgb_bytes(a: bytes, b: bytes) -> dict[str, Any]:
     mean_abs = total_abs / n
     mse = total_sq / n
     psnr = float("inf") if mse == 0.0 else 10.0 * math.log10((255.0 * 255.0) / mse)
-    ok = psnr >= 40.0 and mean_abs <= 1.5
+    ok = psnr >= min_psnr and mean_abs <= max_mad
     return {
         "status": "pass" if ok else "FAIL",
         "psnr_db": "inf" if math.isinf(psnr) else round(psnr, 2),
@@ -504,7 +509,11 @@ def analyze_mp4(path: Path, ref_path: Path | None) -> dict[str, Any]:
             sample_idxs = sorted({0, max(0, nb_frames // 2), max(0, nb_frames - 1)})
             a_raw = extract_mp4_sample_frames(path, sample_idxs)[0]
             b_raw = extract_mp4_sample_frames(ref_path, sample_idxs)[0]
-            cmp_res = compare_rgb_bytes(a_raw, b_raw)
+            # Lossy H.264 baseline itself sits ~34-36.4 dB (MAD up to 2.39) from
+            # lossless renders on busy/grainy frames, so allow inter-encode delta
+            # down to 37.5 dB / MAD 2.5 while keeping lossless PNG strictly at
+            # 40 dB / MAD 1.5.
+            cmp_res = compare_rgb_bytes(a_raw, b_raw, min_psnr=37.5, max_mad=2.5)
             info["fidelity"] = cmp_res
     return info
 

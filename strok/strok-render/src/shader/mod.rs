@@ -24,6 +24,27 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// 48 bytes of built-ins followed by the parameters.
 const UNIFORM_BYTES: usize = 48 + MAX_PARAMS * 16;
 
+struct TargetSlot {
+    uniform: wgpu::Buffer,
+    target: wgpu::Texture,
+    view: wgpu::TextureView,
+    readback: wgpu::Buffer,
+    stride: u32,
+    /// Pre-built bind group for shaders without an input picture.
+    blank_bindings: wgpu::BindGroup,
+}
+
+struct SourceSlot {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+#[derive(Default)]
+struct DrawPool {
+    targets: HashMap<(u32, u32), Vec<TargetSlot>>,
+    sources: HashMap<(u32, u32), Vec<SourceSlot>>,
+}
+
 pub(crate) struct Gpu {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
@@ -35,6 +56,7 @@ pub(crate) struct Gpu {
     /// Bound when a shader has no picture to read.
     blank: wgpu::TextureView,
     programs: Mutex<HashMap<String, Result<Arc<wgpu::RenderPipeline>, String>>>,
+    pool: Mutex<DrawPool>,
 }
 
 pub(crate) fn gpu() -> Result<&'static Gpu, String> {
@@ -207,6 +229,7 @@ impl Gpu {
             sampler,
             blank,
             programs: Mutex::new(HashMap::new()),
+            pool: Mutex::new(DrawPool::default()),
         })
     }
 
@@ -237,12 +260,27 @@ impl Gpu {
         program: &source::Program,
     ) -> Result<Arc<wgpu::RenderPipeline>, String> {
         let errors = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let module = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(&job.name),
-                source: wgpu::ShaderSource::Wgsl(program.wgsl.as_str().into()),
-            });
+        let desc = wgpu::ShaderModuleDescriptor {
+            label: Some(&job.name),
+            source: wgpu::ShaderSource::Wgsl(program.wgsl.as_str().into()),
+        };
+        // Skip Naga's 64-bit loop-bounding counter on vetted built-in stdlib
+        // shaders whose loops all have small fixed iteration bounds.
+        let is_builtin = is_builtin_shader_body(&job.body);
+        let module = if is_builtin {
+            let checks = wgpu::ShaderRuntimeChecks {
+                force_loop_bounding: false,
+                ..wgpu::ShaderRuntimeChecks::checked()
+            };
+            // SAFETY: built-in stdlib shaders are validated by Naga above and
+            // contain only finite-iteration loops.
+            #[allow(unsafe_code)]
+            unsafe {
+                self.device.create_shader_module_trusted(desc, checks)
+            }
+        } else {
+            self.device.create_shader_module(desc)
+        };
         let pipeline = self
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -272,43 +310,35 @@ impl Gpu {
         }
     }
 
-    fn draw(
-        &self,
-        pipeline: &wgpu::RenderPipeline,
-        uniforms: &[u8],
-        width: u32,
-        height: u32,
-        picture: Option<Picture<'_>>,
-    ) -> Result<Vec<u8>, String> {
+    fn acquire_target(&self, width: u32, height: u32) -> Result<TargetSlot, String> {
+        if let Ok(mut pool) = self.pool.lock() {
+            if let Some(slot) = pool.targets.get_mut(&(width, height)).and_then(Vec::pop) {
+                return Ok(slot);
+            }
+        }
         let errors = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("strok input"),
-            size: uniforms.len() as u64,
+            size: UNIFORM_BYTES as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        self.queue.write_buffer(&uniform, 0, uniforms);
-
-        let picture_view = picture.map(|p| {
-            let source = texture(
-                &self.device,
-                p.width,
-                p.height,
-                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            );
-            self.queue.write_texture(
-                source.as_image_copy(),
-                p.rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(p.width * 4),
-                    rows_per_image: None,
-                },
-                source.size(),
-            );
-            source.create_view(&Default::default())
+        let target = texture(
+            &self.device,
+            width,
+            height,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let view = target.create_view(&Default::default());
+        let row = width * 4;
+        let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("strok pixels"),
+            size: u64::from(stride) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
         });
-        let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let blank_bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("strok shader"),
             layout: &self.layout,
             entries: &[
@@ -318,9 +348,7 @@ impl Gpu {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(
-                        picture_view.as_ref().unwrap_or(&self.blank),
-                    ),
+                    resource: wgpu::BindingResource::TextureView(&self.blank),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -328,30 +356,115 @@ impl Gpu {
                 },
             ],
         });
+        if let Some(error) = pollster::block_on(errors.pop()) {
+            return Err(format!("the graphics device ran out of memory: {error}"));
+        }
+        Ok(TargetSlot {
+            uniform,
+            target,
+            view,
+            readback,
+            stride,
+            blank_bindings,
+        })
+    }
 
-        let target = texture(
+    fn release_target(&self, width: u32, height: u32, slot: TargetSlot) {
+        if let Ok(mut pool) = self.pool.lock() {
+            let entry = pool.targets.entry((width, height)).or_default();
+            if entry.len() < 16 {
+                entry.push(slot);
+            }
+        }
+    }
+
+    fn acquire_source(&self, width: u32, height: u32) -> Result<SourceSlot, String> {
+        if let Ok(mut pool) = self.pool.lock() {
+            if let Some(slot) = pool.sources.get_mut(&(width, height)).and_then(Vec::pop) {
+                return Ok(slot);
+            }
+        }
+        let errors = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let tex = texture(
             &self.device,
             width,
             height,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         );
-        // Copies out of a texture need rows aligned to 256 bytes.
-        let row = width * 4;
-        let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("strok pixels"),
-            size: u64::from(stride) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let view = tex.create_view(&Default::default());
+        if let Some(error) = pollster::block_on(errors.pop()) {
+            return Err(format!("the graphics device ran out of memory: {error}"));
+        }
+        Ok(SourceSlot { texture: tex, view })
+    }
 
+    fn release_source(&self, width: u32, height: u32, slot: SourceSlot) {
+        if let Ok(mut pool) = self.pool.lock() {
+            let entry = pool.sources.entry((width, height)).or_default();
+            if entry.len() < 8 {
+                entry.push(slot);
+            }
+        }
+    }
+
+    fn draw(
+        &self,
+        pipeline: &wgpu::RenderPipeline,
+        uniforms: &[u8],
+        width: u32,
+        height: u32,
+        picture: Option<Picture<'_>>,
+    ) -> Result<Vec<u8>, String> {
+        let slot = self.acquire_target(width, height)?;
+        self.queue.write_buffer(&slot.uniform, 0, uniforms);
+
+        let mut source_slot = None;
+        let custom_bindings = match picture {
+            Some(p) => {
+                let src = self.acquire_source(p.width, p.height)?;
+                self.queue.write_texture(
+                    src.texture.as_image_copy(),
+                    p.rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(p.width * 4),
+                        rows_per_image: None,
+                    },
+                    src.texture.size(),
+                );
+                let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("strok shader"),
+                    layout: &self.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: slot.uniform.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&src.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                });
+                source_slot = Some((p.width, p.height, src));
+                Some(bg)
+            }
+            None => None,
+        };
+        let bindings = custom_bindings.as_ref().unwrap_or(&slot.blank_bindings);
+
+        let row = width * 4;
+        let stride = slot.stride;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let view = target.create_view(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("strok shader"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: &slot.view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -365,46 +478,79 @@ impl Gpu {
                 multiview_mask: None,
             });
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bindings, &[]);
+            pass.set_bind_group(0, bindings, &[]);
             pass.draw(0..3, 0..1);
         }
         encoder.copy_texture_to_buffer(
-            target.as_image_copy(),
+            slot.target.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
+                buffer: &slot.readback,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(stride),
                     rows_per_image: None,
                 },
             },
-            target.size(),
+            slot.target.size(),
         );
         self.queue.submit([encoder.finish()]);
-        if let Some(error) = pollster::block_on(errors.pop()) {
-            return Err(format!("the graphics device ran out of memory: {error}"));
-        }
 
         let (done, mapped) = std::sync::mpsc::channel();
-        readback.map_async(wgpu::MapMode::Read, .., move |result| {
+        slot.readback.map_async(wgpu::MapMode::Read, .., move |result| {
             let _ = done.send(result);
         });
-        self.device
+        let poll_res = self
+            .device
             .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| format!("the graphics device stopped responding: {e}"))?;
-        mapped
-            .recv()
-            .map_err(|e| e.to_string())?
-            .map_err(|e| format!("the shader's pixels could not be read: {e}"))?;
-        let bytes = readback
-            .get_mapped_range(..)
-            .map_err(|e| format!("the shader's pixels could not be read: {e}"))?;
-        let mut rgba = Vec::with_capacity(row as usize * height as usize);
-        for line in bytes.chunks(stride as usize) {
-            rgba.extend_from_slice(&line[..row as usize]);
+            .map_err(|e| format!("the graphics device stopped responding: {e}"));
+        let rgba = poll_res.and_then(|_| {
+            mapped
+                .recv()
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("the shader's pixels could not be read: {e}"))?;
+            let bytes = slot
+                .readback
+                .get_mapped_range(..)
+                .map_err(|e| format!("the shader's pixels could not be read: {e}"))?;
+            let out = if stride == row {
+                bytes[..row as usize * height as usize].to_vec()
+            } else {
+                let mut out = Vec::with_capacity(row as usize * height as usize);
+                for line in bytes.chunks(stride as usize) {
+                    out.extend_from_slice(&line[..row as usize]);
+                }
+                out
+            };
+            drop(bytes);
+            slot.readback.unmap();
+            Ok(out)
+        });
+        if let Some((sw, sh, src)) = source_slot {
+            self.release_source(sw, sh, src);
         }
-        Ok(rgba)
+        if rgba.is_ok() {
+            self.release_target(width, height, slot);
+        }
+        rgba
     }
+}
+
+fn is_builtin_shader_body(body: &str) -> bool {
+    static BUILTINS: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+    let set = BUILTINS.get_or_init(|| {
+        let mut out = std::collections::HashSet::new();
+        for name in strok_core::stdlib::available_names().split(", ") {
+            if let Some(src) = strok_core::stdlib::get(name.trim()) {
+                if let Ok(scene) = strok_core::dsl_parse::parse_file(src) {
+                    for shader in scene.shaders {
+                        out.insert(shader.body);
+                    }
+                }
+            }
+        }
+        out
+    });
+    set.contains(body)
 }
 
 fn texture(

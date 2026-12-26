@@ -177,19 +177,128 @@ impl Gradient {
         let Some(area) = area(path, transform, visible, width, height) else {
             return true;
         };
-        let Some(mut mask) = Mask::new(width, height) else {
+        // Fast path: axis-aligned integer rectangle needs no mask allocation or rasterization.
+        if let Some(rect) = axis_aligned_int_rect(path, transform) {
+            if let Some(fill_area) = rect.intersect(&visible).and_then(|r| {
+                IntRect::from_xywh(0, 0, width, height).and_then(|p| r.intersect(&p))
+            }) {
+                if self.radial {
+                    self.paint_full::<true>(fill_area, target);
+                } else {
+                    self.paint_full::<false>(fill_area, target);
+                }
+            }
+            return true;
+        }
+        // For axis-aligned transforms (no rotation/skew), an integer translation
+        // to `area` is subpixel-exact and shrinks the mask to `area.width x area.height`.
+        let tight = transform.kx == 0.0 && transform.ky == 0.0;
+        let (mask_w, mask_h, mask_t, ox, oy) = if tight {
+            (
+                area.width(),
+                area.height(),
+                transform.post_translate(-(area.x() as f32), -(area.y() as f32)),
+                area.x() as usize,
+                area.y() as usize,
+            )
+        } else {
+            (width, height, transform, 0, 0)
+        };
+        let Some(mut mask) = Mask::new(mask_w, mask_h) else {
             return false;
         };
-        mask.fill_path(path, rule, anti_alias, transform);
+        mask.fill_path(path, rule, anti_alias, mask_t);
         if self.radial {
-            self.paint::<true>(area, &mask, target);
+            self.paint::<true>(area, &mask, ox, oy, target);
         } else {
-            self.paint::<false>(area, &mask, target);
+            self.paint::<false>(area, &mask, ox, oy, target);
         }
         true
     }
 
-    fn paint<const RADIAL: bool>(&self, area: IntRect, mask: &Mask, target: &mut Pixmap) {
+    /// Paint a full-coverage rectangle directly without a coverage mask.
+    fn paint_full<const RADIAL: bool>(&self, area: IntRect, target: &mut Pixmap) {
+        let mut near = 0;
+        let mut same = Vec::new();
+        if !RADIAL && self.unit.kx == 0.0 {
+            same = vec![[0; 4 * LANES]; area.width().div_ceil(LANES as u32) as usize];
+            for (i, block) in same.iter_mut().enumerate() {
+                let x = area.x() as usize + i * LANES;
+                *block = self.block::<RADIAL>(x, area.y() as usize, &mut near);
+            }
+        }
+        let width = target.width() as usize;
+        let columns = area.x() as usize..area.right() as usize;
+        let full_cover = [255u8; LANES];
+        let radial_transparent_outside = RADIAL
+            && self.unit.ky == 0.0
+            && self
+                .parts
+                .last()
+                .is_some_and(|p| p.plain == Some([0; 4]) && p.from <= 1.0);
+        for y in area.y() as usize..area.bottom() as usize {
+            if radial_transparent_outside {
+                let down = (y as f32 + 0.5) * self.unit.sy + self.unit.ty;
+                if down * down >= 1.0 {
+                    continue;
+                }
+            }
+            let out = &mut target.data_mut()[4 * y * width..][4 * columns.start..4 * columns.end];
+            if !RADIAL && self.unit.sx == 0.0 {
+                let block = self.block::<RADIAL>(columns.start, y, &mut near);
+                if block[3] == 0 {
+                    continue;
+                }
+                let (blocks, rest) = out.as_chunks_mut::<{ 4 * LANES }>();
+                if self.opaque {
+                    for dst in blocks {
+                        *dst = block;
+                    }
+                    if !rest.is_empty() {
+                        rest.copy_from_slice(&block[..rest.len()]);
+                    }
+                } else {
+                    for dst in blocks {
+                        self.blend(dst, &block, &full_cover);
+                    }
+                    if !rest.is_empty() {
+                        let mut tmp = [0; 4 * LANES];
+                        tmp[..rest.len()].copy_from_slice(rest);
+                        self.blend(&mut tmp, &block, &full_cover);
+                        rest.copy_from_slice(&tmp[..rest.len()]);
+                    }
+                }
+                continue;
+            }
+            let (blocks, rest) = out.as_chunks_mut::<{ 4 * LANES }>();
+            for (i, dst) in blocks.iter_mut().enumerate() {
+                let color = match same.get(i) {
+                    Some(block) => *block,
+                    None => self.block::<RADIAL>(columns.start + i * LANES, y, &mut near),
+                };
+                self.blend(dst, &color, &full_cover);
+            }
+            if !rest.is_empty() {
+                let mut tmp = [0; 4 * LANES];
+                tmp[..rest.len()].copy_from_slice(rest);
+                let color = match same.get(blocks.len()) {
+                    Some(block) => *block,
+                    None => self.block::<RADIAL>(columns.start + blocks.len() * LANES, y, &mut near),
+                };
+                self.blend(&mut tmp, &color, &full_cover);
+                rest.copy_from_slice(&tmp[..rest.len()]);
+            }
+        }
+    }
+
+    fn paint<const RADIAL: bool>(
+        &self,
+        area: IntRect,
+        mask: &Mask,
+        mask_ox: usize,
+        mask_oy: usize,
+        target: &mut Pixmap,
+    ) {
         let mut near = 0;
         // Where the colors only change from left to right, every row is the same.
         let mut same = Vec::new();
@@ -201,9 +310,25 @@ impl Gradient {
             }
         }
         let width = target.width() as usize;
-        let columns = area.x() as usize..area.right() as usize;
-        for y in area.y() as usize..area.bottom() as usize {
-            let covers = &mask.data()[y * width..][columns.clone()];
+        let mask_w = mask.width() as usize;
+        let area_x = area.x() as usize;
+        let area_y = area.y() as usize;
+        let columns = area_x..area.right() as usize;
+        let mask_cols = (area_x - mask_ox)..(area.right() as usize - mask_ox);
+        let radial_transparent_outside = RADIAL
+            && self.unit.ky == 0.0
+            && self
+                .parts
+                .last()
+                .is_some_and(|p| p.plain == Some([0; 4]) && p.from <= 1.0);
+        for y in area_y..area.bottom() as usize {
+            if radial_transparent_outside {
+                let down = (y as f32 + 0.5) * self.unit.sy + self.unit.ty;
+                if down * down >= 1.0 {
+                    continue;
+                }
+            }
+            let covers = &mask.data()[(y - mask_oy) * mask_w..][mask_cols.clone()];
             let out = &mut target.data_mut()[4 * y * width..][4 * columns.start..4 * columns.end];
             // And where they only change from top to bottom, a row has one color.
             let mut row = None;
@@ -250,30 +375,82 @@ impl Gradient {
         let down = y * unit.sy + unit.ty;
         let x = x as f32;
         let mut t = STEPS;
-        for t in &mut t {
-            let x = x + *t;
-            *t = x * unit.sx + across;
-            if RADIAL {
-                let v = x * unit.ky + down;
-                *t = (*t * *t + v * v).sqrt();
-            }
+        if RADIAL && unit.ky == 0.0 {
+            let down2 = down * down;
+            // Fast check for blocks entirely outside unit radius when clamped.
             if self.clamp {
-                *t = t.clamp(0.0, 1.0);
+                let u0 = (x + STEPS[0]) * unit.sx + across;
+                let u1 = (x + STEPS[LANES - 1]) * unit.sx + across;
+                if u0 * u0 + down2 >= 1.0 && u1 * u1 + down2 >= 1.0 && (u0 * u1 >= 0.0) {
+                    let last = &self.parts[self.parts.len() - 1];
+                    let color = last.plain.unwrap_or_else(|| last.color(1.0));
+                    let mut out = [0; 4 * LANES];
+                    if color != [0; 4] {
+                        out.as_chunks_mut::<4>().0.fill(color);
+                    }
+                    return out;
+                }
+            }
+            for t in &mut t {
+                let u = (x + *t) * unit.sx + across;
+                *t = (u * u + down2).sqrt();
+                if self.clamp {
+                    *t = t.min(1.0);
+                }
+            }
+        } else {
+            for t in &mut t {
+                let x = x + *t;
+                *t = x * unit.sx + across;
+                if RADIAL {
+                    let v = x * unit.ky + down;
+                    *t = (*t * *t + v * v).sqrt();
+                }
+                if self.clamp {
+                    *t = t.clamp(0.0, 1.0);
+                }
             }
         }
 
         let mut out = [0; 4 * LANES];
-        if !self.all_in(*near, &t) {
-            *near = self.part(t[0]);
-        }
-        let part = &self.parts[*near];
-        if !self.all_in(*near, &t) {
-            for (out, t) in out.as_chunks_mut::<4>().0.iter_mut().zip(t) {
-                *out = self.parts[self.part(t)].color(t);
+        let single_part = self.parts.len() == 1;
+        let part_idx = if single_part {
+            0
+        } else {
+            let (mut t_min, mut t_max) = (t[0], t[0]);
+            for &v in &t[1..] {
+                t_min = t_min.min(v);
+                t_max = t_max.max(v);
             }
-        } else if let Some(color) = part.plain {
+            if !self.range_in(*near, t_min, t_max) {
+                *near = self.part(t[0]);
+            }
+            if !self.range_in(*near, t_min, t_max) {
+                for (out, t) in out.as_chunks_mut::<4>().0.iter_mut().zip(t) {
+                    *out = self.parts[self.part(t)].color(t);
+                }
+                return out;
+            }
+            *near
+        };
+        let part = &self.parts[part_idx];
+        if let Some(color) = part.plain {
             if color != [0; 4] {
                 out.as_chunks_mut::<4>().0.fill(color);
+            }
+        } else if part.factor[3] == 0.0 && part.bias[3] >= 1.0 {
+            // Fully opaque stop segment: alpha is 255 everywhere, so skip
+            // per-channel premultiplication.
+            let mut pixels = [0xff00_0000u32; LANES];
+            for k in 0..3 {
+                let (factor, bias) = (part.factor[k], part.bias[k]);
+                for i in 0..LANES {
+                    let color = level((t[i] * factor + bias).clamp(0.0, 1.0));
+                    pixels[i] |= u32::from(color) << (8 * k);
+                }
+            }
+            for (out, pixel) in out.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
+                *out = pixel.to_le_bytes();
             }
         } else {
             let mut alpha = [0; LANES];
@@ -301,19 +478,14 @@ impl Gradient {
     }
 
     #[inline(always)]
-    fn all_in(&self, part: usize, t: &[f32; LANES]) -> bool {
-        let first = part == 0;
-        let start = if first {
+    fn range_in(&self, part: usize, t_min: f32, t_max: f32) -> bool {
+        let start = if part == 0 {
             f32::NEG_INFINITY
         } else {
             self.parts[part].from
         };
         let end = self.parts.get(part + 1).map_or(f32::INFINITY, |p| p.from);
-        let mut inside = [0; LANES];
-        for (inside, t) in inside.iter_mut().zip(t) {
-            *inside = u32::from(*t >= start) & u32::from(*t < end);
-        }
-        inside == [1; LANES]
+        t_min >= start && t_max < end
     }
 
     /// Which part `t` is in. What comes before the first one looks like it.
@@ -363,6 +535,72 @@ impl Gradient {
             }
         }
     }
+}
+
+/// If `path` under `transform` is an exact axis-aligned integer rectangle,
+/// return its `IntRect`.
+fn axis_aligned_int_rect(path: &sk::Path, transform: Transform) -> Option<IntRect> {
+    if transform.kx.abs() > 1e-5 || transform.ky.abs() > 1e-5 {
+        return None;
+    }
+    let mut pts = [sk::Point::zero(); 5];
+    let mut n = 0usize;
+    let mut closed = false;
+    for seg in path.segments() {
+        match seg {
+            sk::PathSegment::MoveTo(p) if n == 0 => {
+                pts[0] = p;
+                n = 1;
+            }
+            sk::PathSegment::LineTo(p) if (1..5).contains(&n) => {
+                pts[n] = p;
+                n += 1;
+            }
+            sk::PathSegment::Close if !closed => {
+                closed = true;
+            }
+            _ => return None,
+        }
+    }
+    if !closed {
+        return None;
+    }
+    let mut t_pts: [sk::Point; 4] = match n {
+        4 => [pts[0], pts[1], pts[2], pts[3]],
+        5 if (pts[4].x - pts[0].x).abs() < 1e-4 && (pts[4].y - pts[0].y).abs() < 1e-4 => {
+            [pts[0], pts[1], pts[2], pts[3]]
+        }
+        _ => return None,
+    };
+    transform.map_points(&mut t_pts);
+    let min_x = t_pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+    let max_x = t_pts.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+    let min_y = t_pts.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let max_y = t_pts.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+    for p in &t_pts {
+        let on_x = (p.x - min_x).abs() < 1e-3 || (p.x - max_x).abs() < 1e-3;
+        let on_y = (p.y - min_y).abs() < 1e-3 || (p.y - max_y).abs() < 1e-3;
+        if !on_x || !on_y {
+            return None;
+        }
+    }
+    let x0 = min_x.round();
+    let y0 = min_y.round();
+    let x1 = max_x.round();
+    let y1 = max_y.round();
+    if (min_x - x0).abs() > 0.005
+        || (min_y - y0).abs() > 0.005
+        || (max_x - x1).abs() > 0.005
+        || (max_y - y1).abs() > 0.005
+    {
+        return None;
+    }
+    let w = (x1 - x0) as i32;
+    let h = (y1 - y0) as i32;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    IntRect::from_xywh(x0 as i32, y0 as i32, w as u32, h as u32)
 }
 
 /// The pixels that a path can reach, as far as they show.

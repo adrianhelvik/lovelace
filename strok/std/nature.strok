@@ -16,6 +16,7 @@ shader fjord sun_x=0 sun_y=0.06 ahead=0 eye=1 peaks=1 snow=0.5 wind=0.4 haze=0.4
   fn height(p: vec2f, detail: i32) -> f32 {
     // Two mountain walls with open water between them.
     let valley = smoothstep(2.0, 16.0, abs(p.x + 2.5 * sin(p.y * 0.07)));
+    if (valley <= 0.0 || peaks == 0.0) { return -0.7; }
     var q = p * 0.085 + vec2f(3.7, 1.3);
     var sum = 0.0;
     var gain = 0.5;
@@ -27,10 +28,14 @@ shader fjord sun_x=0 sun_y=0.06 ahead=0 eye=1 peaks=1 snow=0.5 wind=0.4 haze=0.4
       let f = q - c;
       let u = f * f * (3.0 - 2.0 * f);
       let du = 6.0 * f * (1.0 - f);
-      let n00 = hash(c);
-      let n10 = hash(c + vec2f(1.0, 0.0));
-      let n01 = hash(c + vec2f(0.0, 1.0));
-      let n11 = hash(c + vec2f(1.0, 1.0));
+      let h = hash4(
+        vec4f(c.x, c.x + 1.0, c.x, c.x + 1.0),
+        vec4f(c.y, c.y, c.y + 1.0, c.y + 1.0),
+      );
+      let n00 = h.x;
+      let n10 = h.y;
+      let n01 = h.z;
+      let n11 = h.w;
       let k = n00 - n10 - n01 + n11;
       let v = n00 + (n10 - n00) * u.x + (n01 - n00) * u.y + k * u.x * u.y;
       slope += du * vec2f(n10 - n00 + k * u.y, n01 - n00 + k * u.x);
@@ -73,23 +78,30 @@ shader fjord sun_x=0 sun_y=0.06 ahead=0 eye=1 peaks=1 snow=0.5 wind=0.4 haze=0.4
   fn sky(d: vec3f) -> vec3f {
     let h = max(d.y, 0.0);
     let toward = max(dot(d, sun()), 0.0);
-    var c = mix(linear(sky_low), linear(sky_high), 1.0 - exp(-h * 5.0));
-    c += dusk() * (pow(toward, 6.0) * 0.35 + pow(toward, 60.0) * 0.8);
-    c += dusk() * smoothstep(0.99955, 0.9998, toward) * 14.0 * smoothstep(-0.03, 0.0, d.y);
-    c += vec3f(0.85, 0.92, 1.0) * starlight(d) * stars * 1.6 + curtain(d);
+    let low_c = linear(sky_low);
+    let high_c = linear(sky_high);
+    let dusk_c = dusk();
+    var c = mix(low_c, high_c, 1.0 - exp(-h * 5.0));
+    c += dusk_c * (pow(toward, 6.0) * 0.35 + pow(toward, 60.0) * 0.8);
+    c += dusk_c * smoothstep(0.99955, 0.9998, toward) * 14.0 * smoothstep(-0.03, 0.0, d.y);
+    if (stars > 0.0) { c += vec3f(0.85, 0.92, 1.0) * starlight(d) * stars * 1.6; }
+    if (aurora > 0.0) { c += curtain(d); }
     // High, thin cloud lit from below.
-    let plane = d.xz / (h + 0.12);
-    let cloud = smoothstep(0.45 - clouds, 1.0 - clouds, fbm(plane * vec2f(0.55, 1.4) + vec2f(time * 0.012, 4.0), 6));
-    let glow = mix(linear(sky_low) * 0.9, dusk() * 1.8, pow(toward, 5.0));
-    return mix(c, glow, cloud * min(clouds * 1.2, 0.8) * smoothstep(0.0, 0.12, h));
+    if (clouds > 0.0 && h > 0.0) {
+      let plane = d.xz / (h + 0.12);
+      let cloud = smoothstep(0.45 - clouds, 1.0 - clouds, fbm(plane * vec2f(0.55, 1.4) + vec2f(time * 0.012, 4.0), 6));
+      let glow = mix(low_c * 0.9, dusk_c * 1.8, pow(toward, 5.0));
+      c = mix(c, glow, cloud * min(clouds * 1.2, 0.8) * smoothstep(0.0, 0.12, h));
+    }
+    return c;
   }
-  fn march(o: vec3f, d: vec3f, detail: i32, steps: i32) -> f32 {
+  fn march(o: vec3f, d: vec3f, detail: i32, steps: i32, limit: f32) -> f32 {
     var t = 0.05;
     for (var i = 0; i < steps; i++) {
       let p = o + d * t;
       let gap = p.y - height(p.xz, detail);
       if (gap < 0.0015 * t) { return t; }
-      if (t > FAR || p.y > 13.0) { break; }
+      if (t > limit || p.y > 13.0) { break; }
       t += max(gap * 0.38, 0.004 * t);
     }
     return -1.0;
@@ -130,11 +142,14 @@ shader fjord sun_x=0 sun_y=0.06 ahead=0 eye=1 peaks=1 snow=0.5 wind=0.4 haze=0.4
     var direct = max(dot(n, l), 0.0) * risen;
     if (direct > 0.0) { direct *= shadow(p + n * 0.03, l); }
     let up = 0.5 + 0.5 * n.y;
-    var light = linear(sunlight) * direct * 3.4;
+    let sun_c = linear(sunlight);
+    let low_c = linear(sky_low);
+    let high_c = linear(sky_high);
+    var light = sun_c * direct * 3.4;
     light += vec3f(0.012, 0.045, 0.03) * aurora * up;
-    light += mix(linear(sky_low) * 0.16, linear(sky_high) * 2.6 + linear(sky_low) * 0.1, up) * (0.45 + 0.55 * up);
+    light += mix(low_c * 0.16, high_c * 2.6 + low_c * 0.1, up) * (0.45 + 0.55 * up);
     // Snow glows a little where the sun shines through its edge.
-    light += linear(sunlight) * risen * cover * pow(max(dot(n, -l) * 0.5 + 0.5, 0.0), 3.0) * 0.12;
+    light += sun_c * risen * cover * pow(max(dot(n, -l) * 0.5 + 0.5, 0.0), 3.0) * 0.12;
     return base * light;
   }
   fn air(c: vec3f, d: vec3f, t: f32) -> vec3f {
@@ -155,17 +170,19 @@ shader fjord sun_x=0 sun_y=0.06 ahead=0 eye=1 peaks=1 snow=0.5 wind=0.4 haze=0.4
   let origin = vec3f(0.4, 0.05 + eye, ahead);
   let screen = (uv - vec2f(0.5, 0.56)) * vec2f(size.x / size.y, -1.0);
   let d = normalize(vec3f(screen, 1.25));
-  var t = march(origin, d, 9, 260);
   let water = select(-1.0, -origin.y / d.y, d.y < 0.0);
+  let primary_limit = select(FAR, min(FAR, water), water > 0.0);
+  var t = march(origin, d, 9, 260, primary_limit);
   var c: vec3f;
   if (water > 0.0 && (t < 0.0 || water < t)) {
     let p = origin + d * water;
     let n = waves(p.xz, water);
     var r = reflect(d, n);
     r.y = abs(r.y);
-    let hit = march(p + vec3f(0.0, 0.02, 0.0), r, 7, 130);
-    var mirror = sky(r);
+    let hit = march(p + vec3f(0.0, 0.02, 0.0), r, 7, 130, FAR);
+    var mirror: vec3f;
     if (hit > 0.0) { let q = p + r * hit; mirror = air(ground(q, hit + water), r, hit); }
+    else { mirror = sky(r); }
     let fresnel = 0.03 + 0.97 * pow(1.0 - max(dot(n, -d), 0.0), 5.0);
     let deep = vec3f(0.006, 0.018, 0.026) + linear(sky_high) * 0.05;
     c = air(mix(deep, mirror, fresnel), d, water * 0.6);

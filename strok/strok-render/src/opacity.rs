@@ -12,6 +12,7 @@
 
 use resvg::tiny_skia::{self as sk, IntRect, Pixmap, Transform};
 use resvg::usvg::{self, Group, Node, Path};
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::blur::{self, Blur};
@@ -189,6 +190,51 @@ fn draw_children(parent: &Group, transform: Transform, scene: Scene<'_>, target:
     }
 }
 
+thread_local! {
+    static LAYER_POOL: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn acquire_layer(width: u32, height: u32) -> Option<Pixmap> {
+    let size = sk::IntSize::from_wh(width, height)?;
+    let needed = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    let reused = LAYER_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        // Prefer the smallest pooled buffer that fits without reallocating.
+        let best = pool
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.capacity() >= needed)
+            .min_by_key(|(_, b)| b.capacity())
+            .map(|(idx, _)| idx);
+        match best {
+            Some(idx) => Some(pool.swap_remove(idx)),
+            None => pool.pop(),
+        }
+    });
+    if let Some(mut buf) = reused {
+        buf.clear();
+        buf.resize(needed, 0);
+        if let Some(pixmap) = Pixmap::from_vec(buf, size) {
+            return Some(pixmap);
+        }
+    }
+    Pixmap::new(width, height)
+}
+
+fn release_layer(pixmap: Pixmap) {
+    let buf = pixmap.take();
+    // Only pool layers up to ~8 MB so peak memory stays bounded.
+    if buf.capacity() > 8 * 1024 * 1024 {
+        return;
+    }
+    LAYER_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        if pool.len() < 8 {
+            pool.push(buf);
+        }
+    });
+}
+
 fn draw_layer(
     group: &Group,
     transform: Transform,
@@ -212,11 +258,23 @@ fn draw_layer(
     }
     .intersect(&scene.limits)?;
     let visible = target.visible.intersect(&rect)?;
-    let dx = bounds.x() - (bounds.x() - rect.x() as f32);
-    let dy = bounds.y() - (bounds.y() - rect.y() as f32);
-    let local = Transform::from_translate(-dx, -dy).pre_concat(transform);
+    let local =
+        Transform::from_translate(-(rect.x() as f32), -(rect.y() as f32)).pre_concat(transform);
 
-    let mut layer = Pixmap::new(rect.width(), rect.height())?;
+    // Fast path: single solid-color fill-only or stroke-only path with Normal
+    // blend and no filter/clip/mask -> rasterize into a 1-byte pooled Mask
+    // (4x smaller to zero and 4x faster to scan than a 4-byte Pixmap) and blend
+    // with the exact `mix::cover` f32 opacity formula (0 LSB difference).
+    if filter.is_none()
+        && group.clip_path().is_none()
+        && group.mask().is_none()
+        && group.blend_mode() == usvg::BlendMode::Normal
+        && try_draw_single_solid_mask(group, local, rect, visible, target.pixels)
+    {
+        return Some(());
+    }
+
+    let mut layer = acquire_layer(rect.width(), rect.height())?;
     let shown = IntRect::from_xywh(
         visible.x() - rect.x(),
         visible.y() - rect.y(),
@@ -247,16 +305,238 @@ fn draw_layer(
         blur.apply(&mut layer, shown);
     }
     if let Some(clip) = group.clip_path() {
-        let window = window(clip, local, &layer)?;
+        let Some(window) = window(clip, local, &layer) else {
+            release_layer(layer);
+            return None;
+        };
         cut(&mut layer, &window, shown);
     }
     if let Some(mask) = group.mask() {
-        apply_mask(mask, local, scene, &mut layer, shown)?;
+        if apply_mask(mask, local, scene, &mut layer, shown).is_none() {
+            release_layer(layer);
+            return None;
+        }
     }
     let mode = blend_mode(group.blend_mode());
     let opacity = group.opacity().get();
     mix::stack(target.pixels, &layer, rect, visible, opacity, mode);
+    release_layer(layer);
     Some(())
+}
+
+thread_local! {
+    static MASK_POOL: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn acquire_mask(width: u32, height: u32) -> Option<sk::Mask> {
+    let size = sk::IntSize::from_wh(width, height)?;
+    let needed = (width as usize).checked_mul(height as usize)?;
+    let reused = MASK_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        let best = pool
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.capacity() >= needed)
+            .min_by_key(|(_, b)| b.capacity())
+            .map(|(idx, _)| idx);
+        match best {
+            Some(idx) => Some(pool.swap_remove(idx)),
+            None => pool.pop(),
+        }
+    });
+    if let Some(mut buf) = reused {
+        buf.clear();
+        buf.resize(needed, 0);
+        if let Some(mask) = sk::Mask::from_vec(buf, size) {
+            return Some(mask);
+        }
+    }
+    sk::Mask::new(width, height)
+}
+
+fn release_mask(mask: sk::Mask) {
+    let buf = mask.take();
+    if buf.capacity() > 4 * 1024 * 1024 {
+        return;
+    }
+    MASK_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        if pool.len() < 8 {
+            pool.push(buf);
+        }
+    });
+}
+
+enum SolePath<'a> {
+    Empty,
+    One(&'a Path, Transform),
+    Complex,
+}
+
+fn sole_visible_path<'a>(group: &'a Group, transform: Transform) -> SolePath<'a> {
+    let mut found = SolePath::Empty;
+    for child in group.children() {
+        match child {
+            Node::Path(path) => {
+                if !path.is_visible() {
+                    continue;
+                }
+                match found {
+                    SolePath::Empty => found = SolePath::One(path, transform),
+                    SolePath::One(..) | SolePath::Complex => return SolePath::Complex,
+                }
+            }
+            Node::Group(sub) => {
+                if sub.should_isolate() {
+                    return SolePath::Complex;
+                }
+                match sole_visible_path(sub, transform.pre_concat(sub.transform())) {
+                    SolePath::Empty => {}
+                    SolePath::One(p, t) => match found {
+                        SolePath::Empty => found = SolePath::One(p, t),
+                        SolePath::One(..) | SolePath::Complex => return SolePath::Complex,
+                    },
+                    SolePath::Complex => return SolePath::Complex,
+                }
+            }
+            Node::Text(_) | Node::Image(_) => return SolePath::Complex,
+        }
+    }
+    found
+}
+
+/// Bit-exact solid-color single-path opacity layer using a 1-byte coverage `Mask`.
+fn try_draw_single_solid_mask(
+    group: &Group,
+    local: Transform,
+    layer_rect: IntRect,
+    visible: IntRect,
+    target: &mut Pixmap,
+) -> bool {
+    let SolePath::One(path, path_t) = sole_visible_path(group, local) else {
+        return false;
+    };
+    let fill_opt = filling(path);
+    let stroke_opt = path.stroke();
+    let (usvg_color, paint_opacity, filled_path_owned, rule, smooth) = match (fill_opt, stroke_opt)
+    {
+        (Some((fill, rule)), None) => {
+            let usvg::Paint::Color(c) = fill.paint() else {
+                return false;
+            };
+            (
+                *c,
+                fill.opacity(),
+                None,
+                rule,
+                path.rendering_mode().use_shape_antialiasing(),
+            )
+        }
+        (None, Some(stroke)) => {
+            let usvg::Paint::Color(c) = stroke.paint() else {
+                return false;
+            };
+            let line = stroke.to_tiny_skia();
+            // Match tiny-skia's stroke resolution scale so the stroked outline is identical.
+            let res_scale = sk::PathStroker::compute_resolution_scale(&path_t);
+            let Some(stroked) = path.data().stroke(&line, res_scale) else {
+                return true;
+            };
+            (
+                *c,
+                stroke.opacity(),
+                Some(stroked),
+                sk::FillRule::Winding,
+                path.rendering_mode().use_shape_antialiasing(),
+            )
+        }
+        _ => return false,
+    };
+
+    let Some(mut mask) = acquire_mask(layer_rect.width(), layer_rect.height()) else {
+        return false;
+    };
+    let draw_path_ref = filled_path_owned.as_ref().unwrap_or(path.data());
+    mask.fill_path(draw_path_ref, rule, smooth, path_t);
+
+    // Pre-compute the premultiplied solid color of the layer (tiny-skia lowp
+    // stores `[share(c, a), a]` before multiplying by mask coverage `cov`).
+    let a_u8 = paint_opacity.to_u8();
+    let base_rgba = [
+        share(usvg_color.red, a_u8),
+        share(usvg_color.green, a_u8),
+        share(usvg_color.blue, a_u8),
+        a_u8,
+    ];
+    let opacity = group.opacity().get();
+    const SCALE: f32 = 1.0 / 255.0;
+    const WHOLE: f32 = (1 << 23) as f32;
+
+    let t_stride = 4 * target.width() as usize;
+    let m_stride = mask.width() as usize;
+    let cols = visible.width() as usize;
+    let dst_x = 4 * visible.x() as usize;
+    let src_x = (visible.x() - layer_rect.x()) as usize;
+    let dst_rows = target.data_mut()[visible.y() as usize * t_stride..].chunks_mut(t_stride);
+    let src_rows = mask.data()[(visible.y() - layer_rect.y()) as usize * m_stride..].chunks(m_stride);
+
+    for (dst_row, cov_row) in dst_rows.zip(src_rows).take(visible.height() as usize) {
+        let dst_slice = &mut dst_row[dst_x..dst_x + 4 * cols];
+        let cov_slice = &cov_row[src_x..src_x + cols];
+        // Scan 8 pixels (1 u64) at a time to skip transparent regions cheaply.
+        let (cov_chunks, cov_rem) = cov_slice.as_chunks::<8>();
+        let (dst_chunks, dst_rem) = dst_slice.as_chunks_mut::<32>();
+        for (cov8, dst8) in cov_chunks.iter().zip(dst_chunks.iter_mut()) {
+            if u64::from_ne_bytes(*cov8) == 0 {
+                continue;
+            }
+            for (c, px) in cov8.iter().zip(dst8.as_chunks_mut::<4>().0.iter_mut()) {
+                let cov = *c;
+                if cov == 0 {
+                    continue;
+                }
+                let src = if cov == 255 {
+                    base_rgba
+                } else {
+                    [
+                        share(base_rgba[0], cov),
+                        share(base_rgba[1], cov),
+                        share(base_rgba[2], cov),
+                        share(base_rgba[3], cov),
+                    ]
+                };
+                let left = 1.0 - f32::from(src[3]) * SCALE * opacity;
+                for k in 0..4 {
+                    let v = f32::from(px[k]) * SCALE * left + f32::from(src[k]) * SCALE * opacity;
+                    px[k] = (v * 255.0 + WHOLE).to_bits() as u8;
+                }
+            }
+        }
+        for (c, px) in cov_rem.iter().zip(dst_rem.as_chunks_mut::<4>().0.iter_mut()) {
+            let cov = *c;
+            if cov == 0 {
+                continue;
+            }
+            let src = if cov == 255 {
+                base_rgba
+            } else {
+                [
+                    share(base_rgba[0], cov),
+                    share(base_rgba[1], cov),
+                    share(base_rgba[2], cov),
+                    share(base_rgba[3], cov),
+                ]
+            };
+            let left = 1.0 - f32::from(src[3]) * SCALE * opacity;
+            for k in 0..4 {
+                let v = f32::from(px[k]) * SCALE * left + f32::from(src[k]) * SCALE * opacity;
+                px[k] = (v * 255.0 + WHOLE).to_bits() as u8;
+            }
+        }
+    }
+
+    release_mask(mask);
+    true
 }
 
 /// How much of each pixel is inside the paths of a clip.
@@ -429,37 +709,226 @@ fn draw_picture(picture: &Pixmap, transform: Transform, target: &mut Pixmap) {
 fn draw_path(path: &Path, transform: Transform, scene: Scene<'_>, target: &mut Canvas<'_>) {
     let fill_first = path.paint_order() == usvg::PaintOrder::FillAndStroke;
     if fill_first {
-        fill_path(path, transform, scene, target);
+        fill_path_with_opacity(path, transform, scene, target, usvg::Opacity::ONE);
     }
+    stroke_path_with_opacity(path, transform, scene, target, usvg::Opacity::ONE);
+    if !fill_first {
+        fill_path_with_opacity(path, transform, scene, target, usvg::Opacity::ONE);
+    }
+}
+
+fn stroke_path_with_opacity(
+    path: &Path,
+    transform: Transform,
+    scene: Scene<'_>,
+    target: &mut Canvas<'_>,
+    extra_opacity: usvg::Opacity,
+) {
     if let Some(stroke) = path.stroke() {
+        let opacity = stroke.opacity() * extra_opacity;
         let tile = tile(stroke.paint(), transform, scene);
-        if let Some(paint) = paint(path, stroke.paint(), stroke.opacity(), &tile) {
+        if let Some(paint) = paint(path, stroke.paint(), opacity, &tile) {
             let line = stroke.to_tiny_skia();
             let pixels = &mut target.pixels;
             pixels.stroke_path(path.data(), &paint, &line, transform, None);
         }
     }
-    if !fill_first {
-        fill_path(path, transform, scene, target);
-    }
 }
 
-fn fill_path(path: &Path, transform: Transform, scene: Scene<'_>, target: &mut Canvas<'_>) {
+fn fill_path_with_opacity(
+    path: &Path,
+    transform: Transform,
+    scene: Scene<'_>,
+    target: &mut Canvas<'_>,
+    extra_opacity: usvg::Opacity,
+) {
     let Some((fill, rule)) = filling(path) else {
         return;
     };
-    if let Some(gradient) = gradient(fill.paint(), fill.opacity(), transform) {
+    let opacity = fill.opacity() * extra_opacity;
+    if let Some(gradient) = gradient(fill.paint(), opacity, transform) {
         let smooth = path.rendering_mode().use_shape_antialiasing();
         let (visible, pixels) = (target.visible, &mut *target.pixels);
         if gradient.fill(path.data(), rule, smooth, transform, visible, pixels) {
             return;
         }
     }
+    if try_fill_painted_pattern(path, rule, fill.paint(), opacity, transform, scene, target) {
+        return;
+    }
     let tile = tile(fill.paint(), transform, scene);
-    if let Some(paint) = paint(path, fill.paint(), fill.opacity(), &tile) {
+    if let Some(paint) = paint(path, fill.paint(), opacity, &tile) {
         let pixels = &mut target.pixels;
         pixels.fill_path(path.data(), &paint, rule, transform, None);
     }
+}
+
+/// Fast path when filling an axis-aligned pixel-snapped rectangle with a
+/// pattern that wraps a single pixel-aligned GPU-rendered `Painted` image
+/// (e.g., `fill shader(...)` or `fill world(...)` on a rectangle).
+/// Skips allocating an intermediate pattern `Pixmap` and 16-tap Bicubic sampling.
+fn try_fill_painted_pattern(
+    path: &Path,
+    _rule: sk::FillRule,
+    source: &usvg::Paint,
+    opacity: usvg::Opacity,
+    transform: Transform,
+    scene: Scene<'_>,
+    target: &mut Canvas<'_>,
+) -> bool {
+    let usvg::Paint::Pattern(pattern) = source else {
+        return false;
+    };
+    let Some((picture, img_transform)) = sole_painted_image(pattern.root(), scene.painted) else {
+        return false;
+    };
+    // Pattern space -> target pixel space.
+    let rect = pattern.rect();
+    let pat_to_target = transform
+        .pre_concat(pattern.transform())
+        .pre_translate(rect.x(), rect.y())
+        .pre_concat(img_transform);
+    let (w, h) = (picture.width(), picture.height());
+    let (px, py) = (pat_to_target.tx.round(), pat_to_target.ty.round());
+    let off = [
+        (pat_to_target.sx - 1.0) * w as f32,
+        (pat_to_target.sy - 1.0) * h as f32,
+        pat_to_target.kx * h as f32,
+        pat_to_target.ky * w as f32,
+        pat_to_target.tx - px,
+        pat_to_target.ty - py,
+    ];
+    if !off.iter().all(|d| d.abs() < 0.02) {
+        return false;
+    }
+    // Check that the filled path in target coordinates is an axis-aligned
+    // integer rectangle contained inside the pattern image (no tiling needed).
+    let Some(path_rect) = axis_aligned_int_rect(path.data(), transform) else {
+        return false;
+    };
+    let Some(img_rect) = IntRect::from_xywh(px as i32, py as i32, w, h) else {
+        return false;
+    };
+    if path_rect.x() < img_rect.x()
+        || path_rect.y() < img_rect.y()
+        || path_rect.right() > img_rect.right()
+        || path_rect.bottom() > img_rect.bottom()
+    {
+        return false;
+    }
+    if let Some(visible) = target.visible.intersect(&path_rect) {
+        mix::stack(
+            target.pixels,
+            picture,
+            img_rect,
+            visible,
+            opacity.get(),
+            sk::BlendMode::SourceOver,
+        );
+    }
+    true
+}
+
+fn sole_painted_image<'a>(
+    group: &'a Group,
+    painted: &'a Painted,
+) -> Option<(&'a Pixmap, Transform)> {
+    let mut found: Option<(&'a Pixmap, Transform)> = None;
+    for child in group.children() {
+        match child {
+            Node::Image(img) => {
+                if !img.is_visible() {
+                    continue;
+                }
+                let pic = painted.get(img)?;
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((pic, Transform::identity()));
+            }
+            Node::Group(sub) => {
+                if sub.should_isolate() {
+                    return None;
+                }
+                if let Some((pic, t)) = sole_painted_image(sub, painted) {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some((pic, sub.transform().pre_concat(t)));
+                }
+            }
+            _ => return None,
+        }
+    }
+    found
+}
+
+/// If `path` under `transform` is an exact axis-aligned integer rectangle,
+/// return its `IntRect`.
+fn axis_aligned_int_rect(path: &sk::Path, transform: Transform) -> Option<IntRect> {
+    if transform.kx.abs() > 1e-5 || transform.ky.abs() > 1e-5 {
+        return None;
+    }
+    let mut pts = [sk::Point::zero(); 5];
+    let mut n = 0usize;
+    let mut closed = false;
+    for seg in path.segments() {
+        match seg {
+            sk::PathSegment::MoveTo(p) if n == 0 => {
+                pts[0] = p;
+                n = 1;
+            }
+            sk::PathSegment::LineTo(p) if (1..5).contains(&n) => {
+                pts[n] = p;
+                n += 1;
+            }
+            sk::PathSegment::Close if !closed => {
+                closed = true;
+            }
+            _ => return None,
+        }
+    }
+    if !closed {
+        return None;
+    }
+    let mut t_pts: [sk::Point; 4] = match n {
+        4 => [pts[0], pts[1], pts[2], pts[3]],
+        5 if (pts[4].x - pts[0].x).abs() < 1e-4 && (pts[4].y - pts[0].y).abs() < 1e-4 => {
+            [pts[0], pts[1], pts[2], pts[3]]
+        }
+        _ => return None,
+    };
+    transform.map_points(&mut t_pts);
+    let min_x = t_pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+    let max_x = t_pts.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+    let min_y = t_pts.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let max_y = t_pts.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+    // Every vertex must sit on one of the 4 bounding-box corners, and all 4
+    // edges must align cleanly to integer pixels.
+    for p in &t_pts {
+        let on_x = (p.x - min_x).abs() < 1e-3 || (p.x - max_x).abs() < 1e-3;
+        let on_y = (p.y - min_y).abs() < 1e-3 || (p.y - max_y).abs() < 1e-3;
+        if !on_x || !on_y {
+            return None;
+        }
+    }
+    let x0 = min_x.round();
+    let y0 = min_y.round();
+    let x1 = max_x.round();
+    let y1 = max_y.round();
+    if (min_x - x0).abs() > 0.02
+        || (min_y - y0).abs() > 0.02
+        || (max_x - x1).abs() > 0.02
+        || (max_y - y1).abs() > 0.02
+    {
+        return None;
+    }
+    let w = (x1 - x0) as i32;
+    let h = (y1 - y0) as i32;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    IntRect::from_xywh(x0 as i32, y0 as i32, w as u32, h as u32)
 }
 
 /// The picture that a pattern repeats.

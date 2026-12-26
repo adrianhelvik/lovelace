@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::ImageEncoder;
@@ -87,14 +87,41 @@ impl std::fmt::Debug for RenderOptions {
     }
 }
 
-/// Reusable rasterization context that caches system fonts once across many
+/// Cached rasterization of byte-identical leading SVG elements across frames
+/// of a 2D animation (e.g., static background gradients/shapes).
+struct BackdropCache {
+    /// Target size, transform bits, background, and `<svg ...>\n` opening line.
+    key: (u32, u32, [u32; 6], Option<String>, String),
+    /// First-seen frame's `<defs>` entries and top-level body elements (used to
+    /// discover the shared static prefix once the second frame arrives).
+    first_defs: Vec<String>,
+    first_elements: Vec<String>,
+    /// Once confirmed across >= 2 frames: exact byte prefix of body + defs it
+    /// depends on + pre-rendered `Pixmap` of that prefix.
+    cached_prefix: Option<CachedBackdrop>,
+}
+
+struct CachedBackdrop {
+    prefix_body: String,
+    needed_defs: Vec<String>,
+    pixmap: Arc<resvg::tiny_skia::Pixmap>,
+}
+
+/// Reusable rasterization context that caches system fonts lazily across many
 /// frames (essential for fast multi-frame video & filmstrip rendering).
 ///
-/// `RenderContext` is `Send + Sync` and can be shared across worker threads
-/// without locking.
+/// Scenes without `<text>` / `<tspan>` elements never pay the ~20ms system font
+/// scan cost. `RenderContext` is `Send + Sync` and can be shared across worker
+/// threads without locking.
 #[derive(Clone)]
 pub struct RenderContext {
-    fontdb: Arc<resvg::usvg::fontdb::Database>,
+    fontdb: Arc<OnceLock<Arc<resvg::usvg::fontdb::Database>>>,
+    backdrop: Arc<Mutex<Option<BackdropCache>>>,
+}
+
+fn empty_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
+    static EMPTY: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::new(resvg::usvg::fontdb::Database::new())))
 }
 
 impl Default for RenderContext {
@@ -104,12 +131,28 @@ impl Default for RenderContext {
 }
 
 impl RenderContext {
-    /// Load system fonts once and build a reusable render context.
+    /// Build a reusable render context. System fonts are loaded on first use by
+    /// a scene that actually contains text.
     pub fn new() -> Self {
-        let mut db = resvg::usvg::fontdb::Database::new();
-        db.load_system_fonts();
         Self {
-            fontdb: Arc::new(db),
+            fontdb: Arc::new(OnceLock::new()),
+            backdrop: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn system_fontdb(&self) -> Arc<resvg::usvg::fontdb::Database> {
+        Arc::clone(self.fontdb.get_or_init(|| {
+            let mut db = resvg::usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            Arc::new(db)
+        }))
+    }
+
+    fn fontdb_for_svg(&self, svg: &str) -> Arc<resvg::usvg::fontdb::Database> {
+        if svg.contains("<text") || svg.contains("<tspan") {
+            self.system_fontdb()
+        } else {
+            empty_fontdb()
         }
     }
 
@@ -152,9 +195,7 @@ impl RenderContext {
         opts: &RenderOptions,
     ) -> Result<Vec<u8>, RenderError> {
         let pixmap = self.render_svg_to_pixmap(svg, target_w, target_h, doc_w, doc_h, opts)?;
-        pixmap
-            .encode_png()
-            .map_err(|e| RenderError::PngEncode(e.to_string()))
+        encode_pixmap_png(&pixmap)
     }
 
     /// Render an SVG string to straight-alpha RGBA8 bytes (`target_w * target_h * 4`).
@@ -169,6 +210,26 @@ impl RenderContext {
     ) -> Result<Vec<u8>, RenderError> {
         let pixmap = self.render_svg_to_pixmap(svg, target_w, target_h, doc_w, doc_h, opts)?;
         Ok(unpremultiply_rgba(pixmap.take()))
+    }
+
+    /// Render an SVG string directly to BT.601 limited-range YUV420p bytes
+    /// (`target_w * target_h * 3 / 2`) for piping straight into H.264 encoders.
+    /// `target_w` and `target_h` must be even.
+    pub fn render_svg_to_yuv420p(
+        &self,
+        svg: &str,
+        target_w: u32,
+        target_h: u32,
+        doc_w: f64,
+        doc_h: f64,
+        opts: &RenderOptions,
+    ) -> Result<Vec<u8>, RenderError> {
+        let pixmap = self.render_svg_to_pixmap(svg, target_w, target_h, doc_w, doc_h, opts)?;
+        Ok(premultiplied_rgba_to_yuv420p(
+            pixmap.data(),
+            target_w as usize,
+            target_h as usize,
+        ))
     }
 
     fn render_svg_to_pixmap(
@@ -295,8 +356,40 @@ impl RenderContext {
             });
         }
 
+        let sx = target_w as f32 / source_w as f32;
+        let sy = target_h as f32 / source_h as f32;
+        let transform = resvg::tiny_skia::Transform::from_row(
+            sx,
+            0.0,
+            0.0,
+            sy,
+            -(source_x as f32) * sx,
+            -(source_y as f32) * sy,
+        );
+
+        // Fast path for pure-2D multi-frame animations: cache the rasterized
+        // Pixmap of byte-identical leading top-level SVG elements (e.g. static
+        // background gradients) and only parse & draw the changing suffix.
+        if !in_files
+            && finish.is_none()
+            && opts.region.is_none()
+            && !svg.contains(SHADER_HREF)
+            && !svg.contains(WORLD_HREF)
+            && !svg.contains("<image")
+        {
+            if let Some(pixmap) = self.try_draw_with_backdrop_cache(
+                svg,
+                target_w,
+                target_h,
+                transform,
+                opts,
+            )? {
+                return Ok(Some(pixmap));
+            }
+        }
+
         let opt = resvg::usvg::Options {
-            fontdb: Arc::clone(&self.fontdb),
+            fontdb: self.fontdb_for_svg(svg),
             resources_dir: opts.resources_dir.clone(),
             image_href_resolver,
             ..Default::default()
@@ -316,17 +409,6 @@ impl RenderContext {
             }
         }
 
-        let sx = target_w as f32 / source_w as f32;
-        let sy = target_h as f32 / source_h as f32;
-        let transform = resvg::tiny_skia::Transform::from_row(
-            sx,
-            0.0,
-            0.0,
-            sy,
-            -(source_x as f32) * sx,
-            -(source_y as f32) * sy,
-        );
-
         let drawn = {
             let painted = painted
                 .lock()
@@ -341,6 +423,328 @@ impl RenderContext {
         }
         Ok(Some(pixmap))
     }
+
+    fn try_draw_with_backdrop_cache(
+        &self,
+        svg: &str,
+        target_w: u32,
+        target_h: u32,
+        transform: resvg::tiny_skia::Transform,
+        opts: &RenderOptions,
+    ) -> Result<Option<resvg::tiny_skia::Pixmap>, RenderError> {
+        let Some((svg_open, defs_block, body)) = split_strok_svg(svg) else {
+            return Ok(None);
+        };
+        let t_bits = [
+            transform.sx.to_bits(),
+            transform.kx.to_bits(),
+            transform.ky.to_bits(),
+            transform.sy.to_bits(),
+            transform.tx.to_bits(),
+            transform.ty.to_bits(),
+        ];
+
+        // 1. Fast cache hit check (holds lock for < 2 us).
+        let hit = if let Ok(guard) = self.backdrop.lock() {
+            if let Some(cache) = guard.as_ref() {
+                if cache.key.0 == target_w
+                    && cache.key.1 == target_h
+                    && cache.key.2 == t_bits
+                    && cache.key.3 == opts.background
+                    && cache.key.4 == svg_open
+                {
+                    if let Some(cb) = cache.cached_prefix.as_ref() {
+                        if body.starts_with(cb.prefix_body.as_str())
+                            && cb.needed_defs.iter().all(|d| defs_block.contains(d.as_str()))
+                        {
+                            Some((cb.prefix_body.len(), Arc::clone(&cb.pixmap)))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some((prefix_len, base_pixmap)) = hit {
+            let mut pixmap = (*base_pixmap).clone();
+            let suffix = &body[prefix_len..];
+            if !suffix.trim().is_empty() {
+                let mut suffix_svg =
+                    String::with_capacity(svg_open.len() + defs_block.len() + suffix.len() + 8);
+                suffix_svg.push_str(svg_open);
+                suffix_svg.push_str(defs_block);
+                suffix_svg.push_str(suffix);
+                suffix_svg.push_str("</svg>\n");
+                let opt = resvg::usvg::Options {
+                    fontdb: self.fontdb_for_svg(&suffix_svg),
+                    resources_dir: opts.resources_dir.clone(),
+                    ..Default::default()
+                };
+                let tree = resvg::usvg::Tree::from_str(&suffix_svg, &opt)
+                    .map_err(|e| RenderError::SvgParse(e.to_string()))?;
+                let empty_painted = Painted::default();
+                if !crate::opacity::render(&tree, transform, &empty_painted, &mut pixmap) {
+                    return Ok(None);
+                }
+            }
+            return Ok(Some(pixmap));
+        }
+
+        // 2. Cold path: record frame 0 or discover shared static prefix on frame 1.
+        let elements = split_top_level_elements(body);
+        if elements.len() < 2 {
+            return Ok(None);
+        }
+        let defs_lines: Vec<String> = defs_block
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && *l != "<defs>" && *l != "</defs>")
+            .map(ToOwned::to_owned)
+            .collect();
+
+        let prefix_to_build = if let Ok(mut guard) = self.backdrop.lock() {
+            match guard.as_mut() {
+                Some(cache)
+                    if cache.key.0 == target_w
+                        && cache.key.1 == target_h
+                        && cache.key.2 == t_bits
+                        && cache.key.3 == opts.background
+                        && cache.key.4 == svg_open
+                        && cache.cached_prefix.is_none() =>
+                {
+                    let mut prefix_body = String::new();
+                    let mut needed_defs = Vec::new();
+                    let mut matched = 0usize;
+                    for (a, b) in cache.first_elements.iter().zip(&elements) {
+                        if a != *b {
+                            break;
+                        }
+                        // Ensure every url(#id) referenced by this element has the
+                        // exact same definition in both frames.
+                        let mut ok = true;
+                        let mut rest = a.as_str();
+                        while let Some(pos) = rest.find("url(#") {
+                            let after = &rest[pos + 5..];
+                            let Some(end) = after.find(')') else {
+                                ok = false;
+                                break;
+                            };
+                            let id_needle = format!("id=\"{}\"", &after[..end]);
+                            let def_a = cache.first_defs.iter().find(|l| l.contains(&id_needle));
+                            let def_b = defs_lines.iter().find(|l| l.contains(&id_needle));
+                            match (def_a, def_b) {
+                                (Some(da), Some(db)) if da == db => {
+                                    if !needed_defs.iter().any(|d| d == da) {
+                                        needed_defs.push(da.clone());
+                                    }
+                                }
+                                _ => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            rest = &after[end + 1..];
+                        }
+                        if !ok {
+                            break;
+                        }
+                        prefix_body.push_str(a);
+                        matched += 1;
+                    }
+                    if matched >= 1 && matched < elements.len() {
+                        Some((prefix_body, needed_defs))
+                    } else {
+                        None
+                    }
+                }
+                _ => {
+                    *guard = Some(BackdropCache {
+                        key: (
+                            target_w,
+                            target_h,
+                            t_bits,
+                            opts.background.clone(),
+                            svg_open.to_owned(),
+                        ),
+                        first_defs: defs_lines,
+                        first_elements: elements.into_iter().map(ToOwned::to_owned).collect(),
+                        cached_prefix: None,
+                    });
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let Some((prefix_body, needed_defs)) = prefix_to_build else {
+            return Ok(None);
+        };
+
+        // Render the discovered static prefix once, store in cache, and draw the suffix.
+        let mut prefix_svg =
+            String::with_capacity(svg_open.len() + defs_block.len() + prefix_body.len() + 8);
+        prefix_svg.push_str(svg_open);
+        prefix_svg.push_str(defs_block);
+        prefix_svg.push_str(&prefix_body);
+        prefix_svg.push_str("</svg>\n");
+        let opt = resvg::usvg::Options {
+            fontdb: self.fontdb_for_svg(&prefix_svg),
+            resources_dir: opts.resources_dir.clone(),
+            ..Default::default()
+        };
+        let tree = resvg::usvg::Tree::from_str(&prefix_svg, &opt)
+            .map_err(|e| RenderError::SvgParse(e.to_string()))?;
+        let mut base = resvg::tiny_skia::Pixmap::new(target_w, target_h)
+            .ok_or_else(|| RenderError::Render("failed to create pixmap".to_string()))?;
+        if let Some(ref bg) = opts.background {
+            if let Some(color) = parse_color(bg) {
+                base.fill(color);
+            }
+        }
+        let empty_painted = Painted::default();
+        if !crate::opacity::render(&tree, transform, &empty_painted, &mut base) {
+            return Ok(None);
+        }
+        let base_arc = Arc::new(base);
+        let prefix_len = prefix_body.len();
+        if let Ok(mut guard) = self.backdrop.lock() {
+            if let Some(cache) = guard.as_mut() {
+                if cache.key.0 == target_w
+                    && cache.key.1 == target_h
+                    && cache.key.2 == t_bits
+                    && cache.key.3 == opts.background
+                    && cache.key.4 == svg_open
+                    && cache.cached_prefix.is_none()
+                {
+                    cache.cached_prefix = Some(CachedBackdrop {
+                        prefix_body,
+                        needed_defs,
+                        pixmap: Arc::clone(&base_arc),
+                    });
+                }
+            }
+        }
+
+        let mut pixmap = (*base_arc).clone();
+        let suffix = &body[prefix_len..];
+        let mut suffix_svg =
+            String::with_capacity(svg_open.len() + defs_block.len() + suffix.len() + 8);
+        suffix_svg.push_str(svg_open);
+        suffix_svg.push_str(defs_block);
+        suffix_svg.push_str(suffix);
+        suffix_svg.push_str("</svg>\n");
+        let opt = resvg::usvg::Options {
+            fontdb: self.fontdb_for_svg(&suffix_svg),
+            resources_dir: opts.resources_dir.clone(),
+            ..Default::default()
+        };
+        let tree = resvg::usvg::Tree::from_str(&suffix_svg, &opt)
+            .map_err(|e| RenderError::SvgParse(e.to_string()))?;
+        if !crate::opacity::render(&tree, transform, &empty_painted, &mut pixmap) {
+            return Ok(None);
+        }
+        Ok(Some(pixmap))
+    }
+}
+
+/// Split a Strøk-emitted SVG into `(svg_open, defs_block, body)` before `</svg>`.
+fn split_strok_svg(svg: &str) -> Option<(&str, &str, &str)> {
+    let open_end = svg.find('>')? + 1;
+    let open_end = if svg.as_bytes().get(open_end) == Some(&b'\n') {
+        open_end + 1
+    } else {
+        open_end
+    };
+    let close_start = svg.rfind("</svg>")?;
+    if close_start < open_end {
+        return None;
+    }
+    let svg_open = &svg[..open_end];
+    let inner = &svg[open_end..close_start];
+    let trimmed = inner.trim_start();
+    if trimmed.starts_with("<defs>") {
+        let defs_end = inner.find("</defs>")? + "</defs>".len();
+        let defs_end = if inner.as_bytes().get(defs_end) == Some(&b'\n') {
+            defs_end + 1
+        } else {
+            defs_end
+        };
+        Some((svg_open, &inner[..defs_end], &inner[defs_end..]))
+    } else {
+        Some((svg_open, "", inner))
+    }
+}
+
+/// Split a Strøk-emitted SVG body into top-level XML element slices.
+fn split_top_level_elements(body: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    let mut elem_start: Option<usize> = None;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            if depth == 0 && elem_start.is_none() {
+                // Include leading indentation on this line for exact prefix matching.
+                let line_start = body[..i].rfind('\n').map_or(0, |p| p + 1);
+                elem_start = Some(line_start);
+            }
+            if bytes[i..].starts_with(b"<!--") {
+                if let Some(end) = body[i + 4..].find("-->") {
+                    i += 4 + end + 3;
+                    continue;
+                }
+                break;
+            }
+            let is_close = bytes.get(i + 1) == Some(&b'/');
+            let mut j = i + 1;
+            let mut in_quote: Option<u8> = None;
+            while j < bytes.len() {
+                let b = bytes[j];
+                if let Some(q) = in_quote {
+                    if b == q {
+                        in_quote = None;
+                    }
+                } else if b == b'"' || b == b'\'' {
+                    in_quote = Some(b);
+                } else if b == b'>' {
+                    break;
+                }
+                j += 1;
+            }
+            if j >= bytes.len() {
+                break;
+            }
+            let self_closing = j > i + 1 && bytes[j - 1] == b'/';
+            if is_close {
+                depth = depth.saturating_sub(1);
+            } else if !self_closing {
+                depth += 1;
+            }
+            i = j + 1;
+            if depth == 0 {
+                if bytes.get(i) == Some(&b'\n') {
+                    i += 1;
+                }
+                if let Some(start) = elem_start.take() {
+                    out.push(&body[start..i]);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
 }
 
 impl RenderContext {
@@ -388,7 +792,8 @@ impl RenderContext {
             rasterize: &rasterize,
             media: opts.media_resolver.clone(),
         };
-        crate::world::run(job, samples, [width, height], &self.fontdb, &painter)
+        let fontdb = self.system_fontdb();
+        crate::world::run(job, samples, [width, height], &fontdb, &painter)
     }
 }
 
@@ -423,6 +828,155 @@ fn as_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
     .map_err(|e| e.to_string())?;
     Ok(png)
+}
+
+/// Encode a premultiplied pixmap to lossless PNG with fast zlib compression.
+fn encode_pixmap_png(pixmap: &resvg::tiny_skia::Pixmap) -> Result<Vec<u8>, RenderError> {
+    let w = pixmap.width();
+    let h = pixmap.height();
+    let raw = unpremultiply_rgba(pixmap.data().to_vec());
+    let mut png = Vec::with_capacity((w as usize * h as usize).min(1 << 20));
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub)
+        .write_image(&raw, w, h, image::ExtendedColorType::Rgba8)
+        .map_err(|e| RenderError::PngEncode(e.to_string()))?;
+    Ok(png)
+}
+
+/// Convert premultiplied RGBA8 directly to BT.601 limited-range YUV420p
+/// (matching ffmpeg `swscale` default RGB->yuv420p).
+pub fn premultiplied_rgba_to_yuv420p(pixels: &[u8], width: usize, height: usize) -> Vec<u8> {
+    rgba_to_yuv420p_impl::<true>(pixels, width, height)
+}
+
+/// Convert straight-alpha RGBA8 directly to BT.601 limited-range YUV420p
+/// (matching ffmpeg `swscale` default RGB->yuv420p).
+pub fn straight_rgba_to_yuv420p(pixels: &[u8], width: usize, height: usize) -> Vec<u8> {
+    rgba_to_yuv420p_impl::<false>(pixels, width, height)
+}
+
+fn rgba_to_yuv420p_impl<const PREMUL: bool>(pixels: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let y_len = width * height;
+    let uv_w = width / 2;
+    let uv_h = height / 2;
+    let uv_len = uv_w * uv_h;
+    let mut out = vec![0u8; y_len + 2 * uv_len];
+    let (y_plane, uv_planes) = out.split_at_mut(y_len);
+    let (u_plane, v_plane) = uv_planes.split_at_mut(uv_len);
+
+    // Exact BT.601 studio-swing coefficients matching ffmpeg libswscale (Q16).
+    // Y = (0.256788*R + 0.504129*G + 0.097906*B) + 16
+    // U = (-0.148223*R - 0.290993*G + 0.439216*B) + 128
+    // V = (0.439216*R - 0.367788*G - 0.071427*B) + 128
+    // For 2x2 chroma averages, the Q16 coefficient per summed channel is Q14:
+    // U: -2428, -4768, +7196 (sum = 0); V: +7196, -6026, -1170 (sum = 0).
+    const Y_R: i32 = 16829;
+    const Y_G: i32 = 33039;
+    const Y_B: i32 = 6416;
+    const Y_OFF: i32 = (16 << 16) + 32768;
+    const U_R: i32 = -2428;
+    const U_G: i32 = -4768;
+    const U_B: i32 = 7196;
+    const V_R: i32 = 7196;
+    const V_G: i32 = -6026;
+    const V_B: i32 = -1170;
+    const UV_OFF: i32 = (128 << 16) + 32768;
+
+    #[inline(always)]
+    fn rgb_unpremul(px: &[u8]) -> (i32, i32, i32) {
+        let a = u32::from(px[3]);
+        if a == 255 {
+            (i32::from(px[0]), i32::from(px[1]), i32::from(px[2]))
+        } else if a == 0 {
+            (0, 0, 0)
+        } else {
+            let half = a >> 1;
+            let r = ((u32::from(px[0]) * 255 + half) / a).min(255) as i32;
+            let g = ((u32::from(px[1]) * 255 + half) / a).min(255) as i32;
+            let b = ((u32::from(px[2]) * 255 + half) / a).min(255) as i32;
+            (r, g, b)
+        }
+    }
+
+    let row_bytes = width * 4;
+    for by in 0..uv_h {
+        let y0 = by * 2;
+        let y1 = y0 + 1;
+        let row0 = &pixels[y0 * row_bytes..(y0 + 1) * row_bytes];
+        let row1 = &pixels[y1 * row_bytes..(y1 + 1) * row_bytes];
+        let (y_out0, y_out1) = {
+            let two_rows = &mut y_plane[y0 * width..(y1 + 1) * width];
+            two_rows.split_at_mut(width)
+        };
+        let u_out = &mut u_plane[by * uv_w..(by + 1) * uv_w];
+        let v_out = &mut v_plane[by * uv_w..(by + 1) * uv_w];
+
+        // Check if both rows are fully opaque (true for >99% of video frames).
+        // Branchless opaque loop auto-vectorizes cleanly with NEON.
+        let opaque = if PREMUL {
+            let mut all_a = 0xffu8;
+            for px in row0.as_chunks::<4>().0 {
+                all_a &= px[3];
+            }
+            for px in row1.as_chunks::<4>().0 {
+                all_a &= px[3];
+            }
+            all_a == 255
+        } else {
+            true
+        };
+
+        if opaque {
+            let p0 = row0.as_chunks::<8>().0;
+            let p1 = row1.as_chunks::<8>().0;
+            let yo0 = y_out0.as_chunks_mut::<2>().0;
+            let yo1 = y_out1.as_chunks_mut::<2>().0;
+            for ((((a, b), y0p), y1p), (uo, vo)) in p0
+                .iter()
+                .zip(p1.iter())
+                .zip(yo0.iter_mut())
+                .zip(yo1.iter_mut())
+                .zip(u_out.iter_mut().zip(v_out.iter_mut()))
+            {
+                let (r00, g00, b00) = (i32::from(a[0]), i32::from(a[1]), i32::from(a[2]));
+                let (r01, g01, b01) = (i32::from(a[4]), i32::from(a[5]), i32::from(a[6]));
+                let (r10, g10, b10) = (i32::from(b[0]), i32::from(b[1]), i32::from(b[2]));
+                let (r11, g11, b11) = (i32::from(b[4]), i32::from(b[5]), i32::from(b[6]));
+
+                y0p[0] = ((Y_R * r00 + Y_G * g00 + Y_B * b00 + Y_OFF) >> 16) as u8;
+                y0p[1] = ((Y_R * r01 + Y_G * g01 + Y_B * b01 + Y_OFF) >> 16) as u8;
+                y1p[0] = ((Y_R * r10 + Y_G * g10 + Y_B * b10 + Y_OFF) >> 16) as u8;
+                y1p[1] = ((Y_R * r11 + Y_G * g11 + Y_B * b11 + Y_OFF) >> 16) as u8;
+
+                let rs = r00 + r01 + r10 + r11;
+                let gs = g00 + g01 + g10 + g11;
+                let bs = b00 + b01 + b10 + b11;
+                *uo = ((U_R * rs + U_G * gs + U_B * bs + UV_OFF) >> 16) as u8;
+                *vo = ((V_R * rs + V_G * gs + V_B * bs + UV_OFF) >> 16) as u8;
+            }
+        } else {
+            for bx in 0..uv_w {
+                let x0 = bx * 2;
+                let o0 = x0 * 4;
+                let o1 = o0 + 4;
+                let (r00, g00, b00) = rgb_unpremul(&row0[o0..o0 + 4]);
+                let (r01, g01, b01) = rgb_unpremul(&row0[o1..o1 + 4]);
+                let (r10, g10, b10) = rgb_unpremul(&row1[o0..o0 + 4]);
+                let (r11, g11, b11) = rgb_unpremul(&row1[o1..o1 + 4]);
+
+                y_out0[x0] = ((Y_R * r00 + Y_G * g00 + Y_B * b00 + Y_OFF) >> 16) as u8;
+                y_out0[x0 + 1] = ((Y_R * r01 + Y_G * g01 + Y_B * b01 + Y_OFF) >> 16) as u8;
+                y_out1[x0] = ((Y_R * r10 + Y_G * g10 + Y_B * b10 + Y_OFF) >> 16) as u8;
+                y_out1[x0 + 1] = ((Y_R * r11 + Y_G * g11 + Y_B * b11 + Y_OFF) >> 16) as u8;
+
+                let rs = r00 + r01 + r10 + r11;
+                let gs = g00 + g01 + g10 + g11;
+                let bs = b00 + b01 + b10 + b11;
+                u_out[bx] = ((U_R * rs + U_G * gs + U_B * bs + UV_OFF) >> 16) as u8;
+                v_out[bx] = ((V_R * rs + V_G * gs + V_B * bs + UV_OFF) >> 16) as u8;
+            }
+        }
+    }
+    out
 }
 
 /// Reuse the pixmap allocation for straight-alpha RGBA8 video frames.
