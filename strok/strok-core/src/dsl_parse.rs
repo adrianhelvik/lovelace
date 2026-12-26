@@ -22,15 +22,84 @@ use std::time::SystemTime;
 
 type ImportCacheEntry = (Option<SystemTime>, Arc<String>);
 type ImportCacheMap = HashMap<PathBuf, ImportCacheEntry>;
+type CanonicalCacheMap = HashMap<(PathBuf, String), PathBuf>;
+type StaticModuleCacheEntry = (Option<SystemTime>, Arc<Scene>);
+type StaticModuleCacheMap = HashMap<PathBuf, StaticModuleCacheEntry>;
+type TokenCacheEntry = (Arc<String>, Arc<Vec<Line>>);
 
-fn read_import_cached(canonical: &Path) -> std::io::Result<Arc<String>> {
+/// Returns true if `input` references any runtime animation or audio variable
+/// (`$t`, `$p`, `$frame`, `$fps`, `$duration`, `$bpm`, `$beat`, `$bar`, `$rms`,
+/// `$peak`, `$bass`, `$mid`, `$high`, `$onset`, `$stem...`). Static modules
+/// without any of these produce the exact same [`Scene`] on every frame.
+fn has_dynamic_runtime_vars(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'-')
+            {
+                end += 1;
+            }
+            let name = &input[start..end];
+            if matches!(
+                name,
+                "t" | "p"
+                    | "frame"
+                    | "fps"
+                    | "duration"
+                    | "bpm"
+                    | "beat"
+                    | "bar"
+                    | "rms"
+                    | "peak"
+                    | "bass"
+                    | "mid"
+                    | "high"
+                    | "onset"
+                    | "time"
+            ) || name.starts_with("stem_")
+                || name.starts_with("stem-")
+            {
+                return true;
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn canonicalize_import_cached(base_dir: &Path, raw: &str) -> std::io::Result<PathBuf> {
+    static CACHE: OnceLock<Mutex<CanonicalCacheMap>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (base_dir.to_path_buf(), raw.to_string());
+    if let Ok(guard) = cache.lock() {
+        if let Some(found) = guard.get(&key) {
+            return Ok(found.clone());
+        }
+    }
+    let resolved = base_dir.join(raw).canonicalize()?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 512 {
+            guard.clear();
+        }
+        guard.insert(key, resolved.clone());
+    }
+    Ok(resolved)
+}
+
+fn read_import_cached(canonical: &Path) -> std::io::Result<(Option<SystemTime>, Arc<String>)> {
     static CACHE: OnceLock<Mutex<ImportCacheMap>> = OnceLock::new();
     let mtime = std::fs::metadata(canonical).ok().and_then(|m| m.modified().ok());
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock() {
         if let Some((cached_mtime, text)) = guard.get(canonical) {
             if *cached_mtime == mtime && mtime.is_some() {
-                return Ok(Arc::clone(text));
+                return Ok((*cached_mtime, Arc::clone(text)));
             }
         }
     }
@@ -41,7 +110,78 @@ fn read_import_cached(canonical: &Path) -> std::io::Result<Arc<String>> {
         }
         guard.insert(canonical.to_path_buf(), (mtime, Arc::clone(&text)));
     }
-    Ok(text)
+    Ok((mtime, text))
+}
+
+fn tokenize_lines_cached(input: &str) -> Arc<Vec<Line>> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, TokenCacheEntry>>> = OnceLock::new();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in input.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((src, lines)) = guard.get(&hash) {
+            if src.as_str() == input {
+                return Arc::clone(lines);
+            }
+        }
+    }
+    let lines = Arc::new(tokenize_lines(input));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 128 {
+            guard.clear();
+        }
+        guard.insert(hash, (Arc::new(input.to_string()), Arc::clone(&lines)));
+    }
+    lines
+}
+
+fn parse_std_module_cached(module_name: &str, source: &str) -> Result<Arc<Scene>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<Scene>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(scene) = guard.get(module_name) {
+            return Ok(Arc::clone(scene));
+        }
+    }
+    let mut scene = parse_module(source, &TimeContext::default())?;
+    let marker = PathBuf::from(format!("std::{}", module_name));
+    let mut visited = HashSet::new();
+    resolve_imports(&mut scene, &marker, &mut visited, &TimeContext::default())?;
+    let arc = Arc::new(scene);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(module_name.to_string(), Arc::clone(&arc));
+    }
+    Ok(arc)
+}
+
+fn get_static_file_module_cached(canonical: &Path, mtime: Option<SystemTime>) -> Option<Arc<Scene>> {
+    static CACHE: OnceLock<Mutex<StaticModuleCacheMap>> = OnceLock::new();
+    let mtime = mtime?;
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let guard = cache.lock().ok()?;
+    let (cached_mtime, scene) = guard.get(canonical)?;
+    if *cached_mtime == Some(mtime) {
+        Some(Arc::clone(scene))
+    } else {
+        None
+    }
+}
+
+fn put_static_file_module_cached(canonical: PathBuf, mtime: Option<SystemTime>, scene: Scene) {
+    static CACHE: OnceLock<Mutex<StaticModuleCacheMap>> = OnceLock::new();
+    let Some(mtime) = mtime else {
+        return;
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(canonical, (Some(mtime), Arc::new(scene)));
+    }
 }
 
 mod place;
@@ -136,7 +276,7 @@ pub fn parse_file(input: &str) -> Result<Scene> {
 /// evaluated against `time` (with `duration` and `fps` inferred from any
 /// top-level `timeline` block when `time.duration == 0`).
 pub fn parse_file_at(input: &str, time: TimeContext) -> Result<Scene> {
-    let lines = tokenize_lines(input);
+    let lines = tokenize_lines_cached(input);
     let eval_time = time.t;
     let (eval_frame, eval_moment) = frame_index(&time);
     let mut parser = LineParser::new_with_time(lines, time);
@@ -150,7 +290,7 @@ pub fn parse_file_at(input: &str, time: TimeContext) -> Result<Scene> {
 
 /// Parse a document that another one uses. Its own timeline has no say there.
 fn parse_module(input: &str, time: &TimeContext) -> Result<Scene> {
-    LineParser::new_with_time(tokenize_lines(input), time.clone()).parse_scene()
+    LineParser::new_with_time(tokenize_lines_cached(input), time.clone()).parse_scene()
 }
 
 /// The frame whose exposure contains `time`. A moment inside the exposure
@@ -169,7 +309,7 @@ fn frame_index(time: &TimeContext) -> (u64, u32) {
 /// scene to render). `parse_file` keeps its fail-fast contract for callers that
 /// want the first error as a single `Result`.
 pub fn parse_file_recover(input: &str) -> (Scene, Vec<Diagnostic>) {
-    let lines = tokenize_lines(input);
+    let lines = tokenize_lines_cached(input);
     let mut parser = LineParser::new(lines);
     parser.parse_scene_recover()
 }
@@ -181,7 +321,7 @@ pub fn parse_file_with_path(input: &str, file_path: &Path) -> Result<Scene> {
 
 /// Parse a .strok file with a known file path at a specific [`TimeContext`].
 pub fn parse_file_with_path_at(input: &str, file_path: &Path, time: TimeContext) -> Result<Scene> {
-    let lines = tokenize_lines(input);
+    let lines = tokenize_lines_cached(input);
     let eval_time = time.t;
     let (eval_frame, eval_moment) = frame_index(&time);
     let mut parser = LineParser::new_with_time(lines, time.clone());
@@ -191,9 +331,18 @@ pub fn parse_file_with_path_at(input: &str, file_path: &Path, time: TimeContext)
     scene.runtime.eval_moment = eval_moment;
 
     // Resolve imports
-    let canonical = file_path
-        .canonicalize()
-        .unwrap_or_else(|_| file_path.to_path_buf());
+    let canonical = canonicalize_import_cached(
+        file_path.parent().unwrap_or(Path::new(".")),
+        file_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(""),
+    )
+    .unwrap_or_else(|_| {
+        file_path
+            .canonicalize()
+            .unwrap_or_else(|_| file_path.to_path_buf())
+    });
     scene.runtime.base_dir = canonical.parent().map(|p| p.to_path_buf());
     let mut visited = HashSet::new();
     visited.insert(canonical.clone());
@@ -227,11 +376,14 @@ fn resolve_imports(
                 )));
             };
 
-            // Std modules are self-contained (no further imports), but reuse
-            // the same recursive resolver for consistency/future-proofing.
-            let mut imported_scene = parse_module(source, time)?;
-            let marker = PathBuf::from(format!("std::{}", module_name));
-            resolve_imports(&mut imported_scene, &marker, visited, time)?;
+            let mut imported_scene = if !has_dynamic_runtime_vars(source) {
+                (*parse_std_module_cached(module_name, source)?).clone()
+            } else {
+                let mut s = parse_module(source, time)?;
+                let marker = PathBuf::from(format!("std::{}", module_name));
+                resolve_imports(&mut s, &marker, visited, time)?;
+                s
+            };
             merge_shaders(scene, &mut imported_scene, import.namespace.as_deref());
             merge_solids(scene, &mut imported_scene, import.namespace.as_deref());
 
@@ -247,8 +399,7 @@ fn resolve_imports(
             continue;
         }
 
-        let import_path = base_dir.join(&import.path);
-        let canonical = import_path.canonicalize().map_err(|e| {
+        let canonical = canonicalize_import_cached(base_dir, &import.path).map_err(|e| {
             StrokError::ParseError(format!("cannot resolve import '{}': {}", import.path, e))
         })?;
 
@@ -259,42 +410,86 @@ fn resolve_imports(
             )));
         }
 
-        let content = read_import_cached(&canonical).map_err(|e| {
+        let (mtime, content) = read_import_cached(&canonical).map_err(|e| {
             StrokError::ParseError(format!("cannot read import '{}': {}", import.path, e))
         })?;
 
-        let mut imported_scene = parse_module(&content, time)?;
-        resolve_imports(&mut imported_scene, &canonical, visited, time)?;
-        // Allow diamond imports (e.g. shot -> assets -> palette AND shot -> palette).
-        visited.remove(&canonical);
-        merge_shaders(scene, &mut imported_scene, import.namespace.as_deref());
-        let import_dir = canonical.parent();
-        for solid in &mut imported_scene.solids {
-            use crate::world::model::SolidKind;
-            if let (SolidKind::Model { src, .. }, Some(dir)) = (&mut solid.kind, import_dir) {
-                *src = dir.join(src.as_str()).to_string_lossy().into_owned();
+        let is_static_file = !has_dynamic_runtime_vars(&content);
+        let mut imported_scene = if is_static_file {
+            if let Some(cached) = get_static_file_module_cached(&canonical, mtime) {
+                (*cached).clone()
+            } else {
+                let mut s = parse_module(&content, time)?;
+                let no_sub_imports = s.imports.is_empty();
+                resolve_imports(&mut s, &canonical, visited, time)?;
+                let import_dir = canonical.parent();
+                for solid in &mut s.solids {
+                    use crate::world::model::SolidKind;
+                    if let (SolidKind::Model { src, .. }, Some(dir)) = (&mut solid.kind, import_dir)
+                    {
+                        *src = dir.join(src.as_str()).to_string_lossy().into_owned();
+                    }
+                }
+                for shape in &mut s.shapes {
+                    if let Some(dir) = import_dir {
+                        for op in &mut shape.operations {
+                            if let Operation::Src(ref mut raw_src) = op {
+                                if !raw_src.is_empty()
+                                    && !raw_src.starts_with("http://")
+                                    && !raw_src.starts_with("https://")
+                                    && !raw_src.starts_with("data:")
+                                    && !Path::new(raw_src.as_str()).is_absolute()
+                                {
+                                    let joined = dir.join(raw_src.as_str());
+                                    let resolved = joined.canonicalize().unwrap_or(joined);
+                                    *raw_src = resolved.to_string_lossy().into_owned();
+                                }
+                            }
+                        }
+                    }
+                }
+                if no_sub_imports {
+                    put_static_file_module_cached(canonical.clone(), mtime, s.clone());
+                }
+                s
             }
-        }
-        merge_solids(scene, &mut imported_scene, import.namespace.as_deref());
-
-        // Merge shapes (not nodes) from imported scene.
-        for mut shape in imported_scene.shapes {
-            if let Some(dir) = import_dir {
-                for op in &mut shape.operations {
-                    if let Operation::Src(ref mut raw_src) = op {
-                        if !raw_src.is_empty()
-                            && !raw_src.starts_with("http://")
-                            && !raw_src.starts_with("https://")
-                            && !raw_src.starts_with("data:")
-                            && !Path::new(raw_src.as_str()).is_absolute()
-                        {
-                            let joined = dir.join(raw_src.as_str());
-                            let resolved = joined.canonicalize().unwrap_or(joined);
-                            *raw_src = resolved.to_string_lossy().into_owned();
+        } else {
+            let mut s = parse_module(&content, time)?;
+            resolve_imports(&mut s, &canonical, visited, time)?;
+            let import_dir = canonical.parent();
+            for solid in &mut s.solids {
+                use crate::world::model::SolidKind;
+                if let (SolidKind::Model { src, .. }, Some(dir)) = (&mut solid.kind, import_dir) {
+                    *src = dir.join(src.as_str()).to_string_lossy().into_owned();
+                }
+            }
+            for shape in &mut s.shapes {
+                if let Some(dir) = import_dir {
+                    for op in &mut shape.operations {
+                        if let Operation::Src(ref mut raw_src) = op {
+                            if !raw_src.is_empty()
+                                && !raw_src.starts_with("http://")
+                                && !raw_src.starts_with("https://")
+                                && !raw_src.starts_with("data:")
+                                && !Path::new(raw_src.as_str()).is_absolute()
+                            {
+                                let joined = dir.join(raw_src.as_str());
+                                let resolved = joined.canonicalize().unwrap_or(joined);
+                                *raw_src = resolved.to_string_lossy().into_owned();
+                            }
                         }
                     }
                 }
             }
+            s
+        };
+        // Allow diamond imports (e.g. shot -> assets -> palette AND shot -> palette).
+        visited.remove(&canonical);
+        merge_shaders(scene, &mut imported_scene, import.namespace.as_deref());
+        merge_solids(scene, &mut imported_scene, import.namespace.as_deref());
+
+        // Merge shapes (not nodes) from imported scene.
+        for mut shape in imported_scene.shapes {
             if let Some(ns) = &import.namespace {
                 shape.name = format!("{}.{}", ns, shape.name);
             }
@@ -573,7 +768,7 @@ fn tokenize_line(line: &str) -> Vec<String> {
 // ── Line parser ───────────────────────────────────────────────────────
 
 struct LineParser {
-    lines: Vec<Line>,
+    lines: Arc<Vec<Line>>,
     pos: usize,
     /// Expression environment built from `let` bindings (C13). Scalar
     /// expressions on scene-node / shape-op lines resolve `$name` against this.
@@ -583,11 +778,11 @@ struct LineParser {
 }
 
 impl LineParser {
-    fn new(lines: Vec<Line>) -> Self {
+    fn new(lines: Arc<Vec<Line>>) -> Self {
         Self::new_with_time(lines, TimeContext::default())
     }
 
-    fn new_with_time(lines: Vec<Line>, mut time: TimeContext) -> Self {
+    fn new_with_time(lines: Arc<Vec<Line>>, mut time: TimeContext) -> Self {
         // Pre-scan any top-level `timeline` header so `$duration`, `$fps`, and
         // `$p` resolve accurately even when `timeline` appears near the end of
         // the file.

@@ -87,24 +87,27 @@ impl std::fmt::Debug for RenderOptions {
     }
 }
 
-/// Cached rasterization of byte-identical leading SVG elements across frames
-/// of a 2D animation (e.g., static background gradients/shapes).
+/// Cached rasterization of byte-identical leading and trailing SVG elements
+/// across frames of a 2D animation (e.g., static background gradients and
+/// foreground overlays).
 struct BackdropCache {
     /// Target size, transform bits, background, and `<svg ...>\n` opening line.
     key: (u32, u32, [u32; 6], Option<String>, String),
     /// First-seen frame's `<defs>` entries and top-level body elements (used to
-    /// discover the shared static prefix once the second frame arrives).
+    /// discover shared static prefix and suffix once the second frame arrives).
     first_defs: Vec<String>,
     first_elements: Vec<String>,
-    /// Once confirmed across >= 2 frames: exact byte prefix of body + defs it
-    /// depends on + pre-rendered `Pixmap` of that prefix.
+    /// Once confirmed across >= 2 frames: static leading backdrop + optional
+    /// static trailing foreground overlay.
     cached_prefix: Option<CachedBackdrop>,
 }
 
 struct CachedBackdrop {
     prefix_body: String,
+    suffix_body: String,
     needed_defs: Vec<String>,
     pixmap: Arc<resvg::tiny_skia::Pixmap>,
+    overlay: Option<Arc<resvg::tiny_skia::Pixmap>>,
 }
 
 /// Reusable rasterization context that caches system fonts lazily across many
@@ -228,6 +231,29 @@ impl RenderContext {
         doc_h: f64,
         opts: &RenderOptions,
     ) -> Result<Vec<u8>, RenderError> {
+        // GPU-resident fast path for full-canvas shader stacks (with optional
+        // Bloom/Grade/Vignette/Grain finish): keeps shader compositing, finish
+        // passes, and BT.601 YUV420p conversion completely on the GPU.
+        if opts.region.is_none()
+            && opts.background.is_none()
+            && svg.contains(SHADER_HREF)
+            && !svg.contains(WORLD_HREF)
+        {
+            if let Some((jobs, finish)) = try_extract_full_canvas_shader_stack(svg, doc_w, doc_h) {
+                let scale = f64::from(target_w) / doc_w;
+                if let Some(yuv) = crate::shader::run_stack_finish_yuv420p(
+                    &jobs,
+                    finish.as_ref(),
+                    target_w,
+                    target_h,
+                    scale,
+                )
+                .map_err(RenderError::Shader)?
+                {
+                    return Ok(yuv);
+                }
+            }
+        }
         let pixmap = self.render_svg_to_pixmap(svg, target_w, target_h, doc_w, doc_h, opts)?;
         let yuv = premultiplied_rgba_to_yuv420p(
             pixmap.data(),
@@ -467,9 +493,15 @@ impl RenderContext {
                 {
                     if let Some(cb) = cache.cached_prefix.as_ref() {
                         if body.starts_with(cb.prefix_body.as_str())
+                            && body[cb.prefix_body.len()..].ends_with(cb.suffix_body.as_str())
                             && cb.needed_defs.iter().all(|d| defs_block.contains(d.as_str()))
                         {
-                            Some((cb.prefix_body.len(), Arc::clone(&cb.pixmap)))
+                            Some((
+                                cb.prefix_body.len(),
+                                body.len() - cb.suffix_body.len(),
+                                Arc::clone(&cb.pixmap),
+                                cb.overlay.as_ref().map(Arc::clone),
+                            ))
                         } else {
                             None
                         }
@@ -486,22 +518,24 @@ impl RenderContext {
             None
         };
 
-        if let Some((prefix_len, base_pixmap)) = hit {
-            let mut pixmap = (*base_pixmap).clone();
-            let suffix = &body[prefix_len..];
-            if !suffix.trim().is_empty() {
-                let mut suffix_svg =
-                    String::with_capacity(svg_open.len() + defs_block.len() + suffix.len() + 8);
-                suffix_svg.push_str(svg_open);
-                suffix_svg.push_str(defs_block);
-                suffix_svg.push_str(suffix);
-                suffix_svg.push_str("</svg>\n");
+        if let Some((prefix_len, mid_end, base_pixmap, overlay_pixmap)) = hit {
+            let mut pixmap = crate::opacity::acquire_layer(target_w, target_h)
+                .ok_or_else(|| RenderError::Render("failed to create pixmap".to_string()))?;
+            pixmap.data_mut().copy_from_slice(base_pixmap.data());
+            let middle = &body[prefix_len..mid_end];
+            if !middle.trim().is_empty() {
+                let mut mid_svg =
+                    String::with_capacity(svg_open.len() + defs_block.len() + middle.len() + 8);
+                mid_svg.push_str(svg_open);
+                mid_svg.push_str(defs_block);
+                mid_svg.push_str(middle);
+                mid_svg.push_str("</svg>\n");
                 let opt = resvg::usvg::Options {
-                    fontdb: self.fontdb_for_svg(&suffix_svg),
+                    fontdb: self.fontdb_for_svg(&mid_svg),
                     resources_dir: opts.resources_dir.clone(),
                     ..Default::default()
                 };
-                let tree = resvg::usvg::Tree::from_str(&suffix_svg, &opt)
+                let tree = resvg::usvg::Tree::from_str(&mid_svg, &opt)
                     .map_err(|e| RenderError::SvgParse(e.to_string()))?;
                 let empty_painted = Painted::default();
                 if !crate::opacity::render_with_cache(
@@ -514,10 +548,13 @@ impl RenderContext {
                     return Ok(None);
                 }
             }
+            if let Some(overlay) = overlay_pixmap {
+                blend_premul_over(pixmap.data_mut(), overlay.data());
+            }
             return Ok(Some(pixmap));
         }
 
-        // 2. Cold path: record frame 0 or discover shared static prefix on frame 1.
+        // 2. Cold path: record frame 0 or discover shared static prefix + suffix on frame 1.
         let elements = split_top_level_elements(body);
         if elements.len() < 2 {
             return Ok(None);
@@ -529,7 +566,31 @@ impl RenderContext {
             .map(ToOwned::to_owned)
             .collect();
 
-        let prefix_to_build = if let Ok(mut guard) = self.backdrop.lock() {
+        let check_element_defs =
+            |elem: &str, first_defs: &[String], cur_defs: &[String], needed: &mut Vec<String>| -> bool {
+                let mut rest = elem;
+                while let Some(pos) = rest.find("url(#") {
+                    let after = &rest[pos + 5..];
+                    let Some(end) = after.find(')') else {
+                        return false;
+                    };
+                    let id_needle = format!("id=\"{}\"", &after[..end]);
+                    let def_a = first_defs.iter().find(|l| l.contains(&id_needle));
+                    let def_b = cur_defs.iter().find(|l| l.contains(&id_needle));
+                    match (def_a, def_b) {
+                        (Some(da), Some(db)) if da == db => {
+                            if !needed.iter().any(|d| d == da) {
+                                needed.push(da.clone());
+                            }
+                        }
+                        _ => return false,
+                    }
+                    rest = &after[end + 1..];
+                }
+                true
+            };
+
+        let cached_to_build = if let Ok(mut guard) = self.backdrop.lock() {
             match guard.as_mut() {
                 Some(cache)
                     if cache.key.0 == target_w
@@ -541,45 +602,38 @@ impl RenderContext {
                 {
                     let mut prefix_body = String::new();
                     let mut needed_defs = Vec::new();
-                    let mut matched = 0usize;
+                    let mut matched_prefix = 0usize;
                     for (a, b) in cache.first_elements.iter().zip(&elements) {
                         if a != *b {
                             break;
                         }
-                        // Ensure every url(#id) referenced by this element has the
-                        // exact same definition in both frames.
-                        let mut ok = true;
-                        let mut rest = a.as_str();
-                        while let Some(pos) = rest.find("url(#") {
-                            let after = &rest[pos + 5..];
-                            let Some(end) = after.find(')') else {
-                                ok = false;
-                                break;
-                            };
-                            let id_needle = format!("id=\"{}\"", &after[..end]);
-                            let def_a = cache.first_defs.iter().find(|l| l.contains(&id_needle));
-                            let def_b = defs_lines.iter().find(|l| l.contains(&id_needle));
-                            match (def_a, def_b) {
-                                (Some(da), Some(db)) if da == db => {
-                                    if !needed_defs.iter().any(|d| d == da) {
-                                        needed_defs.push(da.clone());
-                                    }
-                                }
-                                _ => {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                            rest = &after[end + 1..];
-                        }
-                        if !ok {
+                        if !check_element_defs(a, &cache.first_defs, &defs_lines, &mut needed_defs) {
                             break;
                         }
                         prefix_body.push_str(a);
-                        matched += 1;
+                        matched_prefix += 1;
                     }
-                    if matched >= 1 && matched < elements.len() {
-                        Some((prefix_body, needed_defs))
+                    // Also discover byte-identical trailing static elements (overlay).
+                    let mut suffix_elems: Vec<&str> = Vec::new();
+                    let rem_first = &cache.first_elements[matched_prefix..];
+                    let rem_cur = &elements[matched_prefix..];
+                    for (a, b) in rem_first.iter().rev().zip(rem_cur.iter().rev()) {
+                        if a != *b {
+                            break;
+                        }
+                        if !check_element_defs(a, &cache.first_defs, &defs_lines, &mut needed_defs) {
+                            break;
+                        }
+                        suffix_elems.push(a.as_str());
+                    }
+                    suffix_elems.reverse();
+                    let mut suffix_body = String::new();
+                    for s in &suffix_elems {
+                        suffix_body.push_str(s);
+                    }
+                    let total_matched = matched_prefix + suffix_elems.len();
+                    if total_matched >= 1 && total_matched < elements.len() {
+                        Some((prefix_body, suffix_body, needed_defs))
                     } else {
                         None
                     }
@@ -604,24 +658,11 @@ impl RenderContext {
             None
         };
 
-        let Some((prefix_body, needed_defs)) = prefix_to_build else {
+        let Some((prefix_body, suffix_body, needed_defs)) = cached_to_build else {
             return Ok(None);
         };
 
-        // Render the discovered static prefix once, store in cache, and draw the suffix.
-        let mut prefix_svg =
-            String::with_capacity(svg_open.len() + defs_block.len() + prefix_body.len() + 8);
-        prefix_svg.push_str(svg_open);
-        prefix_svg.push_str(defs_block);
-        prefix_svg.push_str(&prefix_body);
-        prefix_svg.push_str("</svg>\n");
-        let opt = resvg::usvg::Options {
-            fontdb: self.fontdb_for_svg(&prefix_svg),
-            resources_dir: opts.resources_dir.clone(),
-            ..Default::default()
-        };
-        let tree = resvg::usvg::Tree::from_str(&prefix_svg, &opt)
-            .map_err(|e| RenderError::SvgParse(e.to_string()))?;
+        // Render the discovered static prefix once.
         let mut base = resvg::tiny_skia::Pixmap::new(target_w, target_h)
             .ok_or_else(|| RenderError::Render("failed to create pixmap".to_string()))?;
         if let Some(ref bg) = opts.background {
@@ -630,11 +671,53 @@ impl RenderContext {
             }
         }
         let empty_painted = Painted::default();
-        if !crate::opacity::render(&tree, transform, &empty_painted, &mut base) {
-            return Ok(None);
+        if !prefix_body.is_empty() {
+            let mut prefix_svg =
+                String::with_capacity(svg_open.len() + defs_block.len() + prefix_body.len() + 8);
+            prefix_svg.push_str(svg_open);
+            prefix_svg.push_str(defs_block);
+            prefix_svg.push_str(&prefix_body);
+            prefix_svg.push_str("</svg>\n");
+            let opt = resvg::usvg::Options {
+                fontdb: self.fontdb_for_svg(&prefix_svg),
+                resources_dir: opts.resources_dir.clone(),
+                ..Default::default()
+            };
+            let tree = resvg::usvg::Tree::from_str(&prefix_svg, &opt)
+                .map_err(|e| RenderError::SvgParse(e.to_string()))?;
+            if !crate::opacity::render(&tree, transform, &empty_painted, &mut base) {
+                return Ok(None);
+            }
         }
+
+        // Render the discovered static suffix overlay once (transparent backdrop).
+        let overlay_arc = if !suffix_body.is_empty() {
+            let mut suffix_svg =
+                String::with_capacity(svg_open.len() + defs_block.len() + suffix_body.len() + 8);
+            suffix_svg.push_str(svg_open);
+            suffix_svg.push_str(defs_block);
+            suffix_svg.push_str(&suffix_body);
+            suffix_svg.push_str("</svg>\n");
+            let opt = resvg::usvg::Options {
+                fontdb: self.fontdb_for_svg(&suffix_svg),
+                resources_dir: opts.resources_dir.clone(),
+                ..Default::default()
+            };
+            let tree = resvg::usvg::Tree::from_str(&suffix_svg, &opt)
+                .map_err(|e| RenderError::SvgParse(e.to_string()))?;
+            let mut over = resvg::tiny_skia::Pixmap::new(target_w, target_h)
+                .ok_or_else(|| RenderError::Render("failed to create pixmap".to_string()))?;
+            if !crate::opacity::render(&tree, transform, &empty_painted, &mut over) {
+                return Ok(None);
+            }
+            Some(Arc::new(over))
+        } else {
+            None
+        };
+
         let base_arc = Arc::new(base);
         let prefix_len = prefix_body.len();
+        let mid_end = body.len() - suffix_body.len();
         if let Ok(mut guard) = self.backdrop.lock() {
             if let Some(cache) = guard.as_mut() {
                 if cache.key.0 == target_w
@@ -646,33 +729,135 @@ impl RenderContext {
                 {
                     cache.cached_prefix = Some(CachedBackdrop {
                         prefix_body,
+                        suffix_body,
                         needed_defs,
                         pixmap: Arc::clone(&base_arc),
+                        overlay: overlay_arc.as_ref().map(Arc::clone),
                     });
                 }
             }
         }
 
-        let mut pixmap = (*base_arc).clone();
-        let suffix = &body[prefix_len..];
-        let mut suffix_svg =
-            String::with_capacity(svg_open.len() + defs_block.len() + suffix.len() + 8);
-        suffix_svg.push_str(svg_open);
-        suffix_svg.push_str(defs_block);
-        suffix_svg.push_str(suffix);
-        suffix_svg.push_str("</svg>\n");
-        let opt = resvg::usvg::Options {
-            fontdb: self.fontdb_for_svg(&suffix_svg),
-            resources_dir: opts.resources_dir.clone(),
-            ..Default::default()
-        };
-        let tree = resvg::usvg::Tree::from_str(&suffix_svg, &opt)
-            .map_err(|e| RenderError::SvgParse(e.to_string()))?;
-        if !crate::opacity::render(&tree, transform, &empty_painted, &mut pixmap) {
-            return Ok(None);
+        let mut pixmap = crate::opacity::acquire_layer(target_w, target_h)
+            .ok_or_else(|| RenderError::Render("failed to create pixmap".to_string()))?;
+        pixmap.data_mut().copy_from_slice(base_arc.data());
+        let middle = &body[prefix_len..mid_end];
+        if !middle.trim().is_empty() {
+            let mut mid_svg =
+                String::with_capacity(svg_open.len() + defs_block.len() + middle.len() + 8);
+            mid_svg.push_str(svg_open);
+            mid_svg.push_str(defs_block);
+            mid_svg.push_str(middle);
+            mid_svg.push_str("</svg>\n");
+            let opt = resvg::usvg::Options {
+                fontdb: self.fontdb_for_svg(&mid_svg),
+                resources_dir: opts.resources_dir.clone(),
+                ..Default::default()
+            };
+            let tree = resvg::usvg::Tree::from_str(&mid_svg, &opt)
+                .map_err(|e| RenderError::SvgParse(e.to_string()))?;
+            if !crate::opacity::render(&tree, transform, &empty_painted, &mut pixmap) {
+                return Ok(None);
+            }
+        }
+        if let Some(overlay) = overlay_arc {
+            blend_premul_over(pixmap.data_mut(), overlay.data());
         }
         Ok(Some(pixmap))
     }
+}
+
+/// Fast premultiplied SourceOver composite of `src` onto `dst`, skipping
+/// transparent pixels with single-word zero checks.
+fn blend_premul_over(dst: &mut [u8], src: &[u8]) {
+    let (dst_px, _) = dst.as_chunks_mut::<4>();
+    let (src_px, _) = src.as_chunks::<4>();
+    for (d, s) in dst_px.iter_mut().zip(src_px.iter()) {
+        if u32::from_ne_bytes(*s) == 0 {
+            continue;
+        }
+        let sa = u32::from(s[3]);
+        if sa == 0 {
+            continue;
+        }
+        if sa == 255 {
+            *d = *s;
+            continue;
+        }
+        let inv = 255 - sa;
+        d[0] = (u32::from(s[0]) + ((u32::from(d[0]) * inv + 127) / 255)).min(255) as u8;
+        d[1] = (u32::from(s[1]) + ((u32::from(d[1]) * inv + 127) / 255)).min(255) as u8;
+        d[2] = (u32::from(s[2]) + ((u32::from(d[2]) * inv + 127) / 255)).min(255) as u8;
+        d[3] = (sa + ((u32::from(d[3]) * inv + 127) / 255)).min(255) as u8;
+    }
+}
+
+/// Detect an SVG whose entire visible scene is a stack of full-canvas
+/// shader-filled rectangles (`<path ... d="M0 0 L{W} 0 L{W} {H} L0 {H}Z" fill="url(#...)"/>`)
+/// plus optional `<metadata id="strok-finish">`.
+fn try_extract_full_canvas_shader_stack(
+    svg: &str,
+    doc_w: f64,
+    doc_h: f64,
+) -> Option<(Vec<ShaderJob>, Option<FinishJob>)> {
+    if let Some((vx, vy, vw, vh)) = parse_svg_viewbox(svg) {
+        if vx.abs() > 1e-6 || vy.abs() > 1e-6 || (vw - doc_w).abs() > 1e-4 || (vh - doc_h).abs() > 1e-4
+        {
+            return None;
+        }
+    }
+    let (_, defs_block, body) = split_strok_svg(svg)?;
+    let w_str = strok_core::types::fmt_num(doc_w);
+    let h_str = strok_core::types::fmt_num(doc_h);
+    let expected_d = format!("d=\"M0 0 L{w_str} 0 L{w_str} {h_str} L0 {h_str}Z\"");
+
+    let elements = split_top_level_elements(body);
+    let mut jobs = Vec::new();
+    for elem in elements {
+        let t = elem.trim();
+        if t.is_empty() || t.starts_with("<metadata") {
+            continue;
+        }
+        if !t.starts_with("<path ") || !t.ends_with("/>") {
+            return None;
+        }
+        if !t.contains(&expected_d) {
+            return None;
+        }
+        // Reject any extra paint/compositing attributes that would change rendering.
+        for forbidden in [
+            "stroke=",
+            "opacity=",
+            "fill-opacity=",
+            "transform=",
+            "filter=",
+            "clip-path=",
+            "mask=",
+            "style=",
+            "mix-blend-mode",
+        ] {
+            if t.contains(forbidden) {
+                return None;
+            }
+        }
+        let fill_start = t.find("fill=\"url(#")? + "fill=\"url(#".len();
+        let fill_end = fill_start + t[fill_start..].find(")\"")?;
+        let pat_id = &t[fill_start..fill_end];
+
+        let pat_prefix = format!(
+            "<pattern id=\"{pat_id}\" patternUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{w_str}\" height=\"{h_str}\"><image width=\"{w_str}\" height=\"{h_str}\" preserveAspectRatio=\"none\" href=\""
+        );
+        let href_start = defs_block.find(&pat_prefix)? + pat_prefix.len();
+        let href_end = href_start + defs_block[href_start..].find('"')?;
+        let href = &defs_block[href_start..href_end];
+        let job = ShaderJob::from_href(href)?;
+        jobs.push(job);
+    }
+    if jobs.is_empty() {
+        return None;
+    }
+    let finish = FinishJob::from_svg(svg);
+    Some((jobs, finish))
 }
 
 /// Split a Strøk-emitted SVG into `(svg_open, defs_block, body)` before `</svg>`.

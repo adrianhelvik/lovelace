@@ -1708,7 +1708,7 @@ fn encode_plan(
     })?;
 
     let mut stdin = BufWriter::with_capacity(
-        4 * 1024 * 1024,
+        256 * 1024,
         child
             .stdin
             .take()
@@ -1747,6 +1747,9 @@ fn encode_plan(
             stdin
                 .write_all(&frame_bytes)
                 .map_err(|e| anyhow::anyhow!("failed writing frame to ffmpeg: {e}"))?;
+            if done == 0 {
+                let _ = stdin.flush();
+            }
             done += 1;
             if let Some(progress) = opts.progress {
                 progress(done, total_frames, began.elapsed().as_secs_f64());
