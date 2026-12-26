@@ -155,15 +155,38 @@ impl Interpolator {
         self.history[self.pos + 64] = x;
         let window = &self.history[self.pos..self.pos + PHASE_TAPS];
         let taps = interpolator_taps();
-        let mut out = [window[Self::DELAY], 0.0, 0.0, 0.0];
-        for (p, phase) in taps.phases.iter().enumerate() {
-            let mut sum = 0.0;
-            for (tap, value) in phase.iter().zip(window) {
-                sum += tap * value;
-            }
-            out[p + 1] = sum;
+        // phases[0] and phases[2] are exact reversals of each other and
+        // phases[1] is symmetric; pair mirrored samples and unroll 4-wide
+        // so LLVM emits pipelined NEON f64 FMAs with half the loads.
+        let p0 = &taps.phases[0];
+        let p1 = &taps.phases[1];
+        let mut s0a = 0.0;
+        let mut s0b = 0.0;
+        let mut s1a = 0.0;
+        let mut s1b = 0.0;
+        let mut s2a = 0.0;
+        let mut s2b = 0.0;
+        let mut j = 0;
+        while j < PHASE_TAPS / 2 {
+            let w_lo0 = window[j];
+            let w_hi0 = window[PHASE_TAPS - 1 - j];
+            let w_lo1 = window[j + 1];
+            let w_hi1 = window[PHASE_TAPS - 2 - j];
+
+            let t0_lo0 = p0[j];
+            let t0_hi0 = p0[PHASE_TAPS - 1 - j];
+            let t0_lo1 = p0[j + 1];
+            let t0_hi1 = p0[PHASE_TAPS - 2 - j];
+
+            s0a += t0_lo0 * w_lo0 + t0_hi0 * w_hi0;
+            s0b += t0_lo1 * w_lo1 + t0_hi1 * w_hi1;
+            s2a += t0_hi0 * w_lo0 + t0_lo0 * w_hi0;
+            s2b += t0_hi1 * w_lo1 + t0_lo1 * w_hi1;
+            s1a += p1[j] * (w_lo0 + w_hi0);
+            s1b += p1[j + 1] * (w_lo1 + w_hi1);
+            j += 2;
         }
-        out
+        [window[Self::DELAY], s0a + s0b, s1a + s1b, s2a + s2b]
     }
 
     pub fn clear(&mut self) {

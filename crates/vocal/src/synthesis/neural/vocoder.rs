@@ -45,6 +45,8 @@ unsafe extern "C" {
         ldc: i32,
     );
     fn vvsinf(out: *mut f32, input: *const f32, count: *const i32);
+    fn vvexpf(out: *mut f32, input: *const f32, count: *const i32);
+    fn vvsincosf(sin_out: *mut f32, cos_out: *mut f32, input: *const f32, count: *const i32);
 }
 
 #[inline]
@@ -309,7 +311,10 @@ impl Vocoder {
         let cpus = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
-        let concurrency = cpus.clamp(2, 8);
+        // Each synthesize wave now parallelizes its 3 ResBlocks across cores;
+        // capping concurrent waves to 2 avoids L2/AMX contention while allowing
+        // source-preamble overlap across phrases.
+        let concurrency = (cpus / 3).clamp(1, 2);
 
         Some(Self {
             source_sessions,
@@ -380,118 +385,111 @@ impl Vocoder {
 
         let _permit = self.permits.acquire();
 
-        // 2. Stage 0: ups.0 (512 -> 256, L = 10*t) + noise_res.0(noise_convs.0(har))
-        let mut x0_in = acoustic.to_vec();
-        leaky_relu(&mut x0_in, 0.1);
-        let mut x = conv_transpose_1d(&self.ups[0], &x0_in, t);
+        // 2. Stage 0: run ups.0 (512 -> 256, L = 10*t) and noise_res.0(noise_convs.0(har))
+        //    in parallel across threads.
         let l1 = 10 * t;
-
-        let mut x_src = conv1d_strided(&self.noise_convs[0], &har, l_har, 6, 3);
-        let mut scratch_a = vec![0.0f32; 256 * l1];
-        let mut scratch_b = vec![0.0f32; 256 * l1];
-        let mut sin_buf = vec![0.0f32; l1];
-        run_resblock(
-            &self.noise_res[0],
-            &mut x_src,
-            l1,
-            style_s,
-            &mut scratch_a,
-            &mut scratch_b,
-            &mut sin_buf,
-        );
-        for (dst, &src) in x.iter_mut().zip(&x_src) {
-            *dst += src;
-        }
-        drop(x_src);
-
-        // 3. Stage 0 ResBlocks 0, 1, 2 averaged
-        let mut acc = vec![0.0f32; 256 * l1];
-        let mut tmp = vec![0.0f32; 256 * l1];
-        for rb in &self.resblocks[0..3] {
-            tmp.copy_from_slice(&x);
+        let (mut x, x_src) = std::thread::scope(|s| {
+            let h_up = s.spawn(|| {
+                let mut x0_in = acoustic.to_vec();
+                leaky_relu(&mut x0_in, 0.1);
+                conv_transpose_1d(&self.ups[0], &x0_in, t)
+            });
+            let mut x_src = conv1d_strided(&self.noise_convs[0], &har, l_har, 6, 3);
+            let mut scratch_a = vec![0.0f32; 256 * l1];
+            let mut scratch_b = vec![0.0f32; 256 * l1];
+            let mut sin_buf = vec![0.0f32; l1];
             run_resblock(
-                rb,
-                &mut tmp,
+                &self.noise_res[0],
+                &mut x_src,
                 l1,
                 style_s,
                 &mut scratch_a,
                 &mut scratch_b,
                 &mut sin_buf,
             );
-            for (a, &v) in acc.iter_mut().zip(&tmp) {
-                *a += v;
-            }
-        }
-        let inv_3 = 1.0f32 / 3.0;
-        for a in &mut acc {
-            *a *= inv_3;
-        }
-        drop(x);
-        drop(tmp);
-        drop(scratch_a);
-        drop(scratch_b);
-        drop(sin_buf);
-
-        // 4. Stage 1: LeakyRelu(0.1) -> ups.1 (256 -> 128, L = 60*t) -> reflect pad left 1 (L = 60*t + 1)
-        leaky_relu(&mut acc, 0.1);
-        let up1 = conv_transpose_1d(&self.ups[1], &acc, l1);
-        drop(acc);
-        let l2 = 60 * t + 1;
-        let mut x2 = vec![0.0f32; 128 * l2];
-        let up1_len = 60 * t;
-        for c in 0..128 {
-            let src = &up1[c * up1_len..(c + 1) * up1_len];
-            let dst = &mut x2[c * l2..(c + 1) * l2];
-            dst[0] = if up1_len > 1 { src[1] } else { src[0] };
-            dst[1..].copy_from_slice(src);
-        }
-        drop(up1);
-
-        let mut scratch_a = vec![0.0f32; 128 * l2];
-        let mut scratch_b = vec![0.0f32; 128 * l2];
-        let mut sin_buf = vec![0.0f32; l2];
-        let mut x_src2 = conv1d_stride1(&self.noise_convs[1], &har, l_har, 1, 0);
-        run_resblock(
-            &self.noise_res[1],
-            &mut x_src2,
-            l2,
-            style_s,
-            &mut scratch_a,
-            &mut scratch_b,
-            &mut sin_buf,
-        );
-        for (dst, &src) in x2.iter_mut().zip(&x_src2) {
+            let x = h_up.join().unwrap_or_else(|_| vec![0.0f32; 256 * l1]);
+            (x, x_src)
+        });
+        for (dst, &src) in x.iter_mut().zip(&x_src) {
             *dst += src;
         }
-        drop(x_src2);
-        drop(har);
+        drop(x_src);
 
-        // 5. Stage 1 ResBlocks 3, 4, 5 averaged
-        let mut acc2 = vec![0.0f32; 128 * l2];
-        let mut tmp2 = vec![0.0f32; 128 * l2];
-        for rb in &self.resblocks[3..6] {
-            tmp2.copy_from_slice(&x2);
+        // 3. Stage 0 ResBlocks 0, 1, 2 in parallel, then averaged.
+        let x_ref = &x;
+        let rb0_outs: [Vec<f32>; 3] = std::thread::scope(|s| {
+            let h1 = s.spawn(|| run_resblock_owned(&self.resblocks[1], x_ref, l1, style_s));
+            let h2 = s.spawn(|| run_resblock_owned(&self.resblocks[2], x_ref, l1, style_s));
+            let r0 = run_resblock_owned(&self.resblocks[0], x_ref, l1, style_s);
+            let r1 = h1.join().unwrap_or_else(|_| vec![0.0f32; 256 * l1]);
+            let r2 = h2.join().unwrap_or_else(|_| vec![0.0f32; 256 * l1]);
+            [r0, r1, r2]
+        });
+        let inv_3 = 1.0f32 / 3.0;
+        let [mut acc, r1, r2] = rb0_outs;
+        for ((a, &b), &c) in acc.iter_mut().zip(&r1).zip(&r2) {
+            *a = (*a + b + c) * inv_3;
+        }
+        drop(r1);
+        drop(r2);
+        drop(x);
+
+        // 4. Stage 1: run ups.1 + reflect-pad in parallel with noise_res.1(noise_convs.1(har)).
+        let l2 = 60 * t + 1;
+        let (mut x2, x_src2) = std::thread::scope(|s| {
+            let h_up = s.spawn(|| {
+                leaky_relu(&mut acc, 0.1);
+                let up1 = conv_transpose_1d(&self.ups[1], &acc, l1);
+                let mut x2 = vec![0.0f32; 128 * l2];
+                let up1_len = 60 * t;
+                for c in 0..128 {
+                    let src = &up1[c * up1_len..(c + 1) * up1_len];
+                    let dst = &mut x2[c * l2..(c + 1) * l2];
+                    dst[0] = if up1_len > 1 { src[1] } else { src[0] };
+                    dst[1..].copy_from_slice(src);
+                }
+                x2
+            });
+            let mut x_src2 = conv1d_stride1(&self.noise_convs[1], &har, l_har, 1, 0);
+            let mut scratch_a = vec![0.0f32; 128 * l2];
+            let mut scratch_b = vec![0.0f32; 128 * l2];
+            let mut sin_buf = vec![0.0f32; l2];
             run_resblock(
-                rb,
-                &mut tmp2,
+                &self.noise_res[1],
+                &mut x_src2,
                 l2,
                 style_s,
                 &mut scratch_a,
                 &mut scratch_b,
                 &mut sin_buf,
             );
-            for (a, &v) in acc2.iter_mut().zip(&tmp2) {
-                *a += v;
-            }
+            let x2 = h_up.join().unwrap_or_else(|_| vec![0.0f32; 128 * l2]);
+            (x2, x_src2)
+        });
+        drop(acc);
+        drop(har);
+        for (dst, &src) in x2.iter_mut().zip(&x_src2) {
+            *dst += src;
         }
-        for a in &mut acc2 {
-            *a *= inv_3;
+        drop(x_src2);
+
+        // 5. Stage 1 ResBlocks 3, 4, 5 in parallel, then averaged.
+        let x2_ref = &x2;
+        let rb1_outs: [Vec<f32>; 3] = std::thread::scope(|s| {
+            let h4 = s.spawn(|| run_resblock_owned(&self.resblocks[4], x2_ref, l2, style_s));
+            let h5 = s.spawn(|| run_resblock_owned(&self.resblocks[5], x2_ref, l2, style_s));
+            let r3 = run_resblock_owned(&self.resblocks[3], x2_ref, l2, style_s);
+            let r4 = h4.join().unwrap_or_else(|_| vec![0.0f32; 128 * l2]);
+            let r5 = h5.join().unwrap_or_else(|_| vec![0.0f32; 128 * l2]);
+            [r3, r4, r5]
+        });
+        let [mut acc2, r4, r5] = rb1_outs;
+        for ((a, &b), &c) in acc2.iter_mut().zip(&r4).zip(&r5) {
+            *a = (*a + b + c) * inv_3;
         }
+        drop(r4);
+        drop(r5);
         drop(x2);
-        drop(tmp2);
-        drop(scratch_a);
-        drop(scratch_b);
-        drop(sin_buf);
 
         // 6. Post conv + ISTFT
         leaky_relu(&mut acc2, 0.01);
@@ -501,20 +499,23 @@ impl Vocoder {
     }
 
     fn istft(&self, post: &[f32], l: usize) -> Vec<f32> {
+        let half = 11 * l;
+        let mut mag = vec![0.0f32; half];
+        let mut ph = vec![0.0f32; half];
         let mut spec = vec![0.0f32; 22 * l];
-        let (re_all, im_all) = spec.split_at_mut(11 * l);
-        for k in 0..11 {
-            let mag_row = &post[k * l..(k + 1) * l];
-            let ph_row = &post[(11 + k) * l..(12 + k) * l];
-            let re_out = &mut re_all[k * l..(k + 1) * l];
-            let im_out = &mut im_all[k * l..(k + 1) * l];
-            for i in 0..l {
-                let mag = mag_row[i].exp();
-                let ph = ph_row[i].sin();
-                let (s, c) = ph.sin_cos();
-                re_out[i] = mag * c;
-                im_out[i] = mag * s;
+        let (re_all, im_all) = spec.split_at_mut(half);
+        let n = half as i32;
+        if n > 0 {
+            unsafe {
+                vvexpf(mag.as_mut_ptr(), post.as_ptr(), &n);
+                vvsinf(ph.as_mut_ptr(), post[half..].as_ptr(), &n);
+                vvsincosf(im_all.as_mut_ptr(), re_all.as_mut_ptr(), ph.as_ptr(), &n);
             }
+        }
+        for i in 0..half {
+            let m = mag[i];
+            re_all[i] *= m;
+            im_all[i] *= m;
         }
 
         // Single GEMM: frames_out[20, l] = istft_basis_t[20, 22] @ spec[22, l]
@@ -687,8 +688,18 @@ fn run_resblock(
     }
 }
 
-/// Zero-im2col Conv1d for `stride == 1`: pre-fills `out` with `bias` and runs
-/// `K` shifted `cblas_sgemm` calls accumulating directly into `out`.
+fn run_resblock_owned(rb: &ResBlock, x_in: &[f32], l: usize, style_s: &[f32]) -> Vec<f32> {
+    let mut x = x_in.to_vec();
+    let mut scratch_a = vec![0.0f32; x_in.len()];
+    let mut scratch_b = vec![0.0f32; x_in.len()];
+    let mut sin_buf = vec![0.0f32; l];
+    run_resblock(rb, &mut x, l, style_s, &mut scratch_a, &mut scratch_b, &mut sin_buf);
+    x
+}
+
+/// Zero-im2col L2-tiled Conv1d for `stride == 1`: tiles along time `l` so
+/// `[c_out, TILE]` and `[c_in, TILE]` stay hot in L2 cache across all `K`
+/// shifted `cblas_sgemm` taps instead of streaming the full tensor `K` times.
 fn conv1d_stride1_into(
     conv: &Conv1d,
     input: &[f32],
@@ -699,36 +710,44 @@ fn conv1d_stride1_into(
 ) {
     let c_out = conv.c_out;
     let c_in = conv.c_in;
-    for ch in 0..c_out {
-        out[ch * l..(ch + 1) * l].fill(conv.bias[ch]);
-    }
-    for k in 0..conv.kernel {
-        let shift = (k * dilation) as isize - pad as isize;
-        let (in_off, out_off, len) = if shift >= 0 {
-            let s = shift as usize;
-            if s >= l {
+    // Tile width chosen so `c_out * tile * 4 <= 256 KB` (hot in L2 across K taps).
+    let tile = if conv.kernel <= 1 || l <= 1024 {
+        l
+    } else if c_out >= 256 {
+        256
+    } else {
+        512
+    };
+    let mut t0 = 0;
+    while t0 < l {
+        let t1 = (t0 + tile).min(l);
+        for ch in 0..c_out {
+            out[ch * l + t0..ch * l + t1].fill(conv.bias[ch]);
+        }
+        for k in 0..conv.kernel {
+            let shift = (k * dilation) as isize - pad as isize;
+            // Output positions `o` in `[t0, t1)` read input positions `o + shift` in `[0, l)`.
+            let valid_start = (t0 as isize).max(-shift) as usize;
+            let valid_end = (t1 as isize).min(l as isize - shift) as usize;
+            if valid_start >= valid_end {
                 continue;
             }
-            (s, 0, l - s)
-        } else {
-            let s = (-shift) as usize;
-            if s >= l {
-                continue;
-            }
-            (0, s, l - s)
-        };
-        sgemm(
-            c_out,
-            len,
-            c_in,
-            &conv.taps[k],
-            c_in,
-            &input[in_off..],
-            l,
-            1.0,
-            &mut out[out_off..],
-            l,
-        );
+            let in_off = (valid_start as isize + shift) as usize;
+            let len = valid_end - valid_start;
+            sgemm(
+                c_out,
+                len,
+                c_in,
+                &conv.taps[k],
+                c_in,
+                &input[in_off..],
+                l,
+                1.0,
+                &mut out[valid_start..],
+                l,
+            );
+        }
+        t0 = t1;
     }
 }
 

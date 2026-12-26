@@ -981,8 +981,12 @@ struct PoolShared {
     next_task: AtomicUsize,
     done_tasks: AtomicUsize,
     finished_workers: AtomicUsize,
+    sleeping_workers: AtomicUsize,
+    main_waiting: AtomicUsize,
     wake_lock: Mutex<usize>,
     wake_cv: Condvar,
+    done_lock: Mutex<()>,
+    done_cv: Condvar,
 }
 
 // SAFETY: `BatchJob` is only written by the owning thread while all workers are
@@ -1009,8 +1013,12 @@ impl GraphWorkerPool {
             next_task: AtomicUsize::new(0),
             done_tasks: AtomicUsize::new(0),
             finished_workers: AtomicUsize::new(0),
+            sleeping_workers: AtomicUsize::new(0),
+            main_waiting: AtomicUsize::new(0),
             wake_lock: Mutex::new(0),
             wake_cv: Condvar::new(),
+            done_lock: Mutex::new(()),
+            done_cv: Condvar::new(),
         });
         let mut workers = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
@@ -1021,8 +1029,9 @@ impl GraphWorkerPool {
                 loop {
                     let mut cur_gen = shared_w.generation.load(Ordering::Acquire);
                     if cur_gen == seen_gen {
-                        // Brief spin keeps consecutive 256-sample offline blocks sub-microsecond.
-                        for _ in 0..256 {
+                        // Brief spin keeps consecutive 256-sample offline blocks sub-microsecond
+                        // without touching the wake mutex.
+                        for _ in 0..1024 {
                             std::hint::spin_loop();
                             cur_gen = shared_w.generation.load(Ordering::Acquire);
                             if cur_gen != seen_gen {
@@ -1031,6 +1040,7 @@ impl GraphWorkerPool {
                         }
                     }
                     if cur_gen == seen_gen {
+                        shared_w.sleeping_workers.fetch_add(1, Ordering::SeqCst);
                         let mut guard = shared_w.wake_lock.lock().unwrap();
                         while {
                             cur_gen = shared_w.generation.load(Ordering::Acquire);
@@ -1038,13 +1048,21 @@ impl GraphWorkerPool {
                         } {
                             guard = shared_w.wake_cv.wait(guard).unwrap();
                         }
+                        drop(guard);
+                        shared_w.sleeping_workers.fetch_sub(1, Ordering::Relaxed);
                     }
                     if cur_gen == usize::MAX {
                         break;
                     }
                     seen_gen = cur_gen;
                     Self::run_work(&shared_w, &mut pool);
-                    shared_w.finished_workers.fetch_add(1, Ordering::Release);
+                    let prev_done = shared_w.finished_workers.fetch_add(1, Ordering::SeqCst);
+                    if prev_done + 1 == worker_count
+                        && shared_w.main_waiting.load(Ordering::SeqCst) != 0
+                    {
+                        let _g = shared_w.done_lock.lock().unwrap();
+                        shared_w.done_cv.notify_one();
+                    }
                 }
             }));
         }
@@ -1117,20 +1135,36 @@ impl GraphWorkerPool {
         }
         self.generation += 1;
         let next_gen = self.generation;
-        self.shared.generation.store(next_gen, Ordering::Release);
-        {
+        self.shared.generation.store(next_gen, Ordering::SeqCst);
+        // Only lock the wake mutex if at least one worker actually went to sleep.
+        if self.shared.sleeping_workers.load(Ordering::SeqCst) > 0 {
             let mut guard = self.shared.wake_lock.lock().unwrap();
             *guard = next_gen;
+            drop(guard);
+            self.shared.wake_cv.notify_all();
         }
-        self.shared.wake_cv.notify_all();
 
         // Main thread also steals and executes tasks.
         Self::run_work(&self.shared, main_pool);
 
+        let target_workers = self.workers.len();
+        let mut spins = 0u32;
         while self.shared.done_tasks.load(Ordering::Acquire) < len
-            || self.shared.finished_workers.load(Ordering::Acquire) < self.workers.len()
+            || self.shared.finished_workers.load(Ordering::Acquire) < target_workers
         {
-            std::hint::spin_loop();
+            if spins < 2048 {
+                std::hint::spin_loop();
+                spins += 1;
+            } else {
+                self.shared.main_waiting.store(1, Ordering::SeqCst);
+                let mut guard = self.shared.done_lock.lock().unwrap();
+                while self.shared.finished_workers.load(Ordering::Acquire) < target_workers {
+                    guard = self.shared.done_cv.wait(guard).unwrap();
+                }
+                drop(guard);
+                self.shared.main_waiting.store(0, Ordering::Relaxed);
+                break;
+            }
         }
         // SAFETY: Every worker has exited `run_work` for this generation.
         unsafe {
@@ -1527,12 +1561,10 @@ impl SignalGraph {
         }
 
         let has_parallel_stage = self.stages.iter().any(|s| s.len() >= 2);
-        if has_parallel_stage && self.blocks_processed >= 8 {
-            if self.worker_pool.is_none() {
-                let avail = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-                if avail >= 2 {
-                    self.worker_pool = Some(GraphWorkerPool::new((avail.min(6) - 1).max(1)));
-                }
+        if has_parallel_stage && self.blocks_processed >= 8 && self.worker_pool.is_none() {
+            let avail = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+            if avail >= 2 {
+                self.worker_pool = Some(GraphWorkerPool::new((avail.min(6) - 1).max(1)));
             }
         }
 
@@ -1575,12 +1607,27 @@ impl SignalGraph {
                     inputs.clear();
                     self.input_scratch = inputs;
                 } else {
-                    tasks.clear();
-                    for chain in stage {
-                        let mut steps = Vec::with_capacity(chain.len());
+                    // Reuse existing `ChainTask` / `StepTask` / `inputs` Vec capacities
+                    // so steady-state 256-sample blocks do zero heap allocations.
+                    if tasks.len() < stage.len() {
+                        tasks.resize_with(stage.len(), || ChainTask { steps: Vec::new() });
+                    }
+                    let task_count = stage.len();
+                    for (task_slot, chain) in tasks[..task_count].iter_mut().zip(stage.iter()) {
+                        let mut step_count = 0usize;
                         for &id in chain {
                             if let Some(node_ref) = self.nodes.get(&id) {
-                                let mut step_inputs = Vec::with_capacity(node_ref.inputs.len());
+                                let node_ptr = node_ref as *const SignalNode as *mut SignalNode;
+                                if step_count >= task_slot.steps.len() {
+                                    task_slot.steps.push(StepTask {
+                                        node: node_ptr,
+                                        inputs: Vec::with_capacity(node_ref.inputs.len()),
+                                    });
+                                } else {
+                                    task_slot.steps[step_count].node = node_ptr;
+                                    task_slot.steps[step_count].inputs.clear();
+                                }
+                                let step_inputs = &mut task_slot.steps[step_count].inputs;
                                 for input_id in &node_ref.inputs {
                                     if let Some(input_node) = self.nodes.get(input_id) {
                                         let slice: &'static [f32] = unsafe {
@@ -1592,19 +1639,19 @@ impl SignalGraph {
                                         step_inputs.push(slice);
                                     }
                                 }
-                                let node_ptr = node_ref as *const SignalNode as *mut SignalNode;
-                                steps.push(StepTask {
-                                    node: node_ptr,
-                                    inputs: step_inputs,
-                                });
+                                step_count += 1;
                             }
                         }
-                        tasks.push(ChainTask { steps });
+                        task_slot.steps.truncate(step_count);
                     }
-                    pool.execute(&tasks, shared_ctx, ctx.buffers);
+                    pool.execute(&tasks[..task_count], shared_ctx, ctx.buffers);
                 }
             }
-            tasks.clear();
+            for task in &mut tasks {
+                for step in &mut task.steps {
+                    step.inputs.clear();
+                }
+            }
             pool.task_scratch = tasks;
             self.worker_pool = Some(pool);
         } else {

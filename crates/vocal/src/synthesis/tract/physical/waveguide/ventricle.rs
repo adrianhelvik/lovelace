@@ -24,6 +24,8 @@ pub(super) struct Ventricle {
     pressure: f32,
     flow: f32,
     width: f32,
+    inv_width: f32,
+    imp_inv_width: f32,
     fraction: f32,
     impedance: f32,
 }
@@ -34,6 +36,8 @@ impl Ventricle {
             pressure: 0.0,
             flow: 0.0,
             width,
+            inv_width: 1.0,
+            imp_inv_width: IMPEDANCE,
             fraction: 0.0,
             impedance: 0.0,
         };
@@ -41,12 +45,19 @@ impl Ventricle {
         chamber
     }
 
+    #[inline(always)]
+    pub(super) fn imp_inv_width(&self) -> f32 {
+        self.imp_inv_width
+    }
+
     pub(super) fn shape(&mut self, width: f32) {
         self.width = width;
+        self.inv_width = 1.0 / width;
+        self.imp_inv_width = IMPEDANCE * self.inv_width;
         // Eliminate the outlet flow u from
         //   p = 2 b + Z u + R u + M (u - u_prev) / dt
         //   q = u + C (p - p_prev) / dt.
-        let load = IMPEDANCE / (width * width) + RESISTANCE + INERTANCE;
+        let load = self.imp_inv_width * self.inv_width + RESISTANCE + INERTANCE;
         self.fraction = 1.0 / (1.0 + STORAGE * load);
         self.impedance = self.fraction * load;
     }
@@ -54,24 +65,26 @@ impl Ventricle {
     /// The driver sees a load line p = offset + impedance * q and returns
     /// the glottal flow q. The second result is the outward pressure wave
     /// normalized by the square root of the entrance area.
+    #[inline(always)]
     pub(super) fn exchange(
         &mut self,
         returning: f32,
         drive: impl FnOnce(f32, f32) -> f32,
     ) -> (f32, f32) {
         let Self {
-            width,
+            inv_width,
+            imp_inv_width,
             fraction,
             impedance,
             ..
         } = *self;
-        let source = 2.0 * returning / width - INERTANCE * self.flow;
+        let source = 2.0 * returning * inv_width - INERTANCE * self.flow;
         let offset = fraction * source + (1.0 - fraction) * self.pressure;
         let glottal = drive(offset, impedance);
 
         self.flow = fraction * (glottal + STORAGE * (self.pressure - source));
         self.pressure = offset + impedance * glottal;
-        let outward = returning + IMPEDANCE * self.flow / width;
+        let outward = returning + imp_inv_width * self.flow;
         (glottal, outward)
     }
 }

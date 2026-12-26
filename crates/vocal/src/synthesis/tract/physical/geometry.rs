@@ -488,11 +488,11 @@ pub(super) struct Geometry {
 }
 
 impl Geometry {
-    pub(super) fn approach(&mut self, target: &Self) {
+    pub(super) fn approach_rate(&mut self, target: &Self, rate: f32) {
         for (width, &goal) in self.width.iter_mut().zip(&target.width) {
-            *width = mix(*width, goal, 0.094);
+            *width = mix(*width, goal, rate);
         }
-        self.velum = mix(self.velum, target.velum, 0.094);
+        self.velum = mix(self.velum, target.velum, rate);
     }
 
     pub(super) fn new(shape: Shape, port: f32) -> Self {

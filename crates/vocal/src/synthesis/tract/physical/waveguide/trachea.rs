@@ -36,7 +36,7 @@ impl Trachea {
         let mut wall = SideBranch::new(6.6 * RATE, 2_200_000.0 / RATE, 4900.0);
         let perimeter = 0.02 * (std::f32::consts::PI * AREA).sqrt();
         let length = (NECK + DISTAL / 2) as f32 * 350.0 / RATE;
-        wall.coupling = (LOAD * perimeter * length).sqrt();
+        wall.set_coupling((LOAD * perimeter * length).sqrt(), 1.0, 1.0);
         Self {
             downward: [0.0; NECK],
             upward: [0.0; NECK],

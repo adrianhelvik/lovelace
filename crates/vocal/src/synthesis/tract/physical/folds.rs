@@ -140,14 +140,25 @@ impl Posture {
         // effects together determine the natural frequency sqrt(k/m).
         let modal_ratio = hz / (136.0 + 29.0 * (adduction - 0.6));
         let strain = modal_ratio.clamp(0.25, 12.0);
-        let stiffness = strain.sqrt() * (1.0 + 0.15 * weight);
-        let effective_mass = stiffness / modal_ratio.powi(2);
-        let stiffness = stiffness * stiffness_trim;
-        let speed = (stiffness / effective_mass).sqrt();
-        let inverse_mass = 1.0 / effective_mass;
+        let base_stiffness = strain.sqrt() * (1.0 + 0.15 * weight);
+        let modal_ratio_sq = modal_ratio * modal_ratio;
+        let inv_base = 1.0 / base_stiffness;
+        let stiffness = base_stiffness * stiffness_trim;
+        // `stiffness / effective_mass == modal_ratio^2 * stiffness_trim`.
+        let speed = if stiffness_trim == 1.0 {
+            modal_ratio
+        } else {
+            modal_ratio * stiffness_trim.sqrt()
+        };
+        let inverse_mass = modal_ratio_sq * inv_base;
+        let inv_stiffness = if stiffness_trim == 1.0 {
+            inv_base
+        } else {
+            inv_base / stiffness_trim
+        };
         // A wider cover offers a larger surface for aerodynamic loading.
         // Allow a larger displacement and prephonatory opening in that range.
-        let width_scale = ((length / 0.014) * thickness / stiffness)
+        let width_scale = ((length * (1.0 / 0.014)) * thickness * inv_stiffness)
             .sqrt()
             .clamp(0.38, 1.9);
         // Rotate the medial edges apart around the anterior attachment.
@@ -175,7 +186,7 @@ impl Posture {
             coupling: COUPLING * stiffness * (1.0 + 0.22 * tension) / thickness,
             stiffness,
             inverse_mass,
-            damping: (1.0 + 1.4 * abduction - 0.055 * high) * effective_mass * speed,
+            damping: (1.0 + 1.4 * abduction - 0.055 * high) * (base_stiffness / modal_ratio_sq) * speed,
             speed,
         }
     }
@@ -223,8 +234,6 @@ impl Folds {
             stiffness_trim,
         ];
         let controls = values.map(f32::to_bits);
-        // The live renderer holds these controls for two acoustic samples.
-        // A new pitch observation can change the stiffness between them.
         if let Some(prepared) = self.prepared {
             if prepared.controls == controls {
                 return Some(prepared);
@@ -239,8 +248,6 @@ impl Folds {
         let pose =
             Posture::with_surface(hz, adduction, tension, tissue, stiffness_trim, self.surface);
 
-        // Bound the step by the mechanical frequency. Even with subdivision,
-        // both air and tissue advance by exactly one 48 kHz sample.
         let steps = (pose.speed / (0.000_073 * RATE)).ceil() as usize;
         let dt = 1.0 / (RATE * steps as f32);
         let prepared = PreparedStep {

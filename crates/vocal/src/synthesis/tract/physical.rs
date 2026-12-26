@@ -344,7 +344,7 @@ impl Physical {
         if self.clock == 0 {
             self.current = self.target;
         } else {
-            self.current.approach(&self.target);
+            self.current.approach_rate(&self.target, 0.094);
         }
         self.airway
             .shape(&self.current.width, self.current.velum, self.clock == 0);

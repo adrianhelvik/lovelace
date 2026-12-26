@@ -16,6 +16,7 @@ const STEP: f32 = 1.0 / (RATE * COMPLIANCE);
 pub(super) struct MouthPressure {
     pressure: f32,
     width: f32,
+    width_norm: f32,
     leak: f32,
     speed: f32,
     jet: f32,
@@ -34,6 +35,7 @@ impl MouthPressure {
     /// velum vents the cavity through the resistance of the nasal passage.
     pub(super) fn shape(&mut self, oral: &[f32], velum_area: f32) {
         self.width = oral.iter().copied().fold(f32::INFINITY, f32::min);
+        self.width_norm = self.width * (1.0 / 0.204);
         let outlet = 1.0e-4 * (self.width * self.width + 0.56 * velum_area);
         self.leak = STEP * DISCHARGE_SPEED * outlet;
     }
@@ -60,7 +62,8 @@ impl MouthPressure {
         // with the cube of low-pass jet speed times the square root of area.
         // Normalize to a narrow dental jet at 25 m/s.
         self.speed = mix(self.speed, DISCHARGE_SPEED * root, 0.064);
-        let strength = (self.speed / 25.0).powi(3) * (self.width / 0.204);
+        let sp = self.speed * (1.0 / 25.0);
+        let strength = (sp * sp * sp) * self.width_norm;
         self.jet = mix(self.jet, strength, 0.065);
     }
 
